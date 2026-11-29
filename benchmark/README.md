@@ -10,7 +10,21 @@
 
 Before collecting timings, verify the effective KV format reported by the engine. Qwen, Gemma, Clover and Tiel must keep GPU Vision active during the text tests and run the canonical image test. LFM is text-only. Record the protocol, KV policy and input SHA-256 hashes with the results.
 
-The Windows Intel text route has an explicit **`--intel-text`** variant:
+For Windows Intel application-default v3, use **`--intel`** from the source directory. Install the models, their matching SYCL runtimes and any required image projectors first. Unload the model in the regular app before measuring.
+
+```powershell
+$python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.exe"
+& $python .\benchmark\run.py --intel --model all --prepare-only
+& $python .\benchmark\run.py --intel --model all
+```
+
+Select `qwen`, `gemma`, `lfm`, `clover` or `tiel` to measure one model. `all` selects all five. The runner reads profiles from `%LOCALAPPDATA%\TinyStrata-Intel-work\runtime\.tinystrata\` by default. Use `--config-dir` for another installation and `--output` to choose a results directory.
+
+`--prepare-only` writes the plan without loading a model. Measurement uses temporary profiles with the app's automatic context and chunk settings, plus its model-specific KV, MTP, sampling and thinking defaults. Qwen, Gemma, Clover and Tiel keep GPU Vision resident during text tests and run the canonical image test. LFM is text-only.
+
+The report uses **`tinystrata-bench-v3-intel`** and `kv_policy: application-default`. A completed four-start run is standard. Other run counts and incomplete runs are diagnostic. The report records actual capacity, KV, Attention routes and workspace memory when available, and flags workloads that exceeded the selected capacity.
+
+The historical Windows Intel fixed-context text diagnostic remains available as **`--intel-text`**:
 
 ```powershell
 & $python .\benchmark\run.py --intel-text --model qwen --config-dir PATH_TO_CONFIG_DIRECTORY
@@ -20,13 +34,13 @@ The Windows Intel text route has an explicit **`--intel-text`** variant:
 & $python .\benchmark\run.py --intel-text --model clover --config-dir PATH_TO_CONFIG_DIRECTORY
 ```
 
-It retains the canonical input hashes, seed 1234, excluded warm-up, four starts, two passes over the three generation texts, exact 4K/16K inputs, fresh-input requirement (`reused=0`) and timing boundaries. Each model uses its fixed-v1 sampler; Tiel uses its own official sampler and is an extension to the original model set. Results use `tinystrata-bench-v1-intel-text`, **`standard: false`**: images are unsupported, context is explicitly fixed at 32,768 instead of dynamically grown, and UMA has no separate Expert cache. Qwen/Tiel retain actual INT8 KV, MTP3, chunk1024 and draft2048. The dedicated Gemma/LFM/Clover profiles use INT8 KV and MTP0, with no assistant or image projector; Clover is causal D0 with draft0 and LFM thinking is mandatory. Their current source-profile auto chunk is 512; Gemma/LFM accept at most512, while Clover's profile can later adopt a separately measured auto choice. The runner fixes and records the actual resolved source-profile chunk/native arguments, requires a matching current per-model native capability contract, and rejects generic, unknown or incompatible profiles. Native INFO and exact owned `--serve` arguments are checked; a chunk absent from INFO is recorded as unreported, rather than claimed as an observed counter. Saved settings are unchanged; actual executable/stage hashes and backend/profile identity are recorded. Stop the ordinary model before running measurements. Use `--prepare-only` to inspect the plan without loading another model. Earlier Qwen/Tiel chunk512 measurements remain separately labelled diagnostics. Preparing a plan does not establish hardware quality, speed or availability of a new-model runtime package.
+It retains the canonical input hashes, seed 1234, excluded warm-up, four starts, two passes over the three generation texts, exact 4K/16K inputs, fresh-input requirement (`reused=0`) and timing boundaries. Each model uses its fixed-v1 sampler; Tiel uses its own official sampler and is an extension to the original model set. Results use `tinystrata-bench-v1-intel-text`, **`standard: false`**: images are unsupported, context is explicitly fixed at 32,768 instead of dynamically grown, and UMA has no separate Expert cache. Qwen/Tiel retain actual INT8 KV, MTP3, chunk1024 and draft2048. The dedicated Gemma/LFM/Clover profiles use INT8 KV and MTP0, with no assistant or image projector; Clover is causal D0 with draft0 and LFM thinking is mandatory. Their current text-profile auto chunk is 512 for Gemma/LFM and 1024 for Clover. The runner fixes and records the actual resolved source-profile chunk/native arguments, requires a matching current per-model native capability contract, and rejects generic, unknown or incompatible profiles. Native INFO and exact owned `--serve` arguments are checked; a chunk absent from INFO is recorded as unreported, rather than claimed as an observed counter. Saved settings are unchanged; actual executable/stage hashes and backend/profile identity are recorded. Stop the ordinary model before running measurements. Use `--prepare-only` to inspect the plan without loading another model. Earlier Qwen/Tiel chunk512 measurements remain separately labelled diagnostics. Preparing a plan does not establish hardware quality, speed or availability of a new-model runtime package.
 
 ### Run
 
 The default controlled protocol is **`tinystrata-bench-v3`** with `kv_policy: application-default`. It measures Qwen, Gemma, LFM, Clover and Tiel Coder, with four fresh starts per model. The current Clover profile uses causal D0, INT8 KV and `STRATA_IQ_MT_MIN=1`. Its shared Qwen projector uses 1,024–4,096 image tokens. Tiel uses its installed Ornith projector and currently defaults to MTP 3. The Tiel weights are `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf`.
 
-Use `--protocol v2` to reproduce historical fixed-INT8 v2 and its Clover settings. Use `--protocol v1` to reproduce the four-model baseline with text-only Clover. The saved-profile, Intel and Clover diagnostic protocols use their original v1 labels.
+Use `--protocol v2` to reproduce historical fixed-INT8 v2 and its Clover settings. Use `--protocol v1` to reproduce the four-model baseline with text-only Clover. The saved-profile, `--intel-text` and Clover diagnostic protocols use their original v1 labels.
 
 Run Inkling 2 Mini on its own with `--model inkling` and an installed `config-inkling2.json`. The **`tinystrata-bench-v3-inkling`** extension uses the same workloads and timing rules, including four fresh starts, two passes over the three generation texts, the exact 4K/16K inputs, and the canonical image. Inkling currently defaults to drafting off, automatic KV selection and an in-process Vision encoder that can use the CPU. Results use `standard: false` and `kv_policy: application-default`. The historical `--protocol v2 --model inkling` uses `tinystrata-bench-v2-inkling` and `kv_policy: engine-auto`. Use `--prepare-only` to inspect the plan or `--saved-profile --model inkling` to measure saved settings.
 
@@ -225,15 +239,29 @@ Use the same protocol, input hashes, model files and effective KV format when co
 
 計測前にエンジンが報告する実効 KV 形式を確認します。Qwen・Gemma・Clover・Tiel はテキスト測定中も GPU Vision を有効にし、規定の画像テストを実施します。LFM はテキスト専用です。結果には規約バージョン、KV の選択方針、入力の SHA-256 を残します。
 
-Intel実験版は **`--intel-text`** を明示して測定します。`--model qwen` は `config-sycl.json`、`--model tiel` は `config-tiel-coder-sycl.json`、新しい専用runtimeの `--model gemma` / `lfm` / `clover` はそれぞれ `config-gemma4-sycl.json` / `config-lfm2-sycl.json` / `config-clover-sycl.json` を読みます。必要に応じて `--config-dir` で導入済み設定のフォルダーを指定してください。
+Windows Intel のアプリ既定 v3 は **`--intel`** で測定します。モデル、対応する SYCL ランタイム、必要な画像プロジェクターを導入し、ソースフォルダーから実行します。計測前に通常のアプリでモデルをアンロードします。
 
-固定入力・seed1234・除外ウォームアップ・4回起動・生成3課題各2回・正確な4K/16K入力・fresh入力（`reused=0`）・計測境界は維持します。各モデルは固定v1のモデル別サンプラー、追加モデルのTielは公式Tiel設定を使います。ただし画像未対応、動的KVの代わりに私有設定でcontext32768固定、UMAの独立Expert cacheは該当なしです。このため規約名は `tinystrata-bench-v1-intel-text`、**`standard: false`** とし、標準v1の結果へ混ぜません。Qwen/Tielは実INT8 KV/MTP3/chunk1024/draft2048を保持します。専用Gemma/LFM/Cloverは実INT8 KV/MTP0、assistant/projectorなし、Cloverはcausal D0/draft0、LFMは思考必須です。新3モデルの現source profile auto chunkは512（Gemma/LFM上限512）、Cloverのauto変更は後続実測の採否と分けます。runnerはsource profileの実解決chunkと全native引数を固定記録し、新3モデルは対応する現native能力契約を必須にします。generic・不明profile・他モデルruntimeは拒否します。native INFOと正確な所有`--serve`引数を照合し、INFOで未報告のchunkを実counterとして扱いません。実行ファイル／stageのSHA・backend/profileを記録し、保存済み設定は変更しません。旧Qwen/Tiel chunk512の結果は別の診断として残します。`--prepare-only` はモデルを追加読込せず計画だけ確認し、新runtimeの実機品質・速度・配布の採用を意味しません。
+```powershell
+$python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.exe"
+& $python .\benchmark\run.py --intel --model all --prepare-only
+& $python .\benchmark\run.py --intel --model all
+```
+
+`qwen`・`gemma`・`lfm`・`clover`・`tiel` を個別に指定でき、`all` は5モデルすべてを選びます。既定の設定フォルダーは `%LOCALAPPDATA%\TinyStrata-Intel-work\runtime\.tinystrata\` です。別の導入先は `--config-dir`、結果の保存先は `--output` で指定します。
+
+`--prepare-only` はモデルを読み込まず計画を書き出します。測定用の一時プロファイルでは、アプリと同じコンテキスト・チャンクの自動設定と、モデル別の KV・MTP・サンプラー・思考の既定値を使います。Qwen・Gemma・Clover・Tiel はテキスト測定中も GPU Vision を常駐させ、規定画像も測定します。LFM はテキスト専用です。
+
+結果には **`tinystrata-bench-v3-intel`** と `kv_policy: application-default` を記録します。4起動を完了した結果が標準で、起動回数が異なる結果や未完了の結果は診断扱いです。実際のコンテキスト容量・KV・Attention 経路・作業領域のメモリ量を報告に含め、容量に収まらなかった課題も記録します。
+
+従来の固定 context・テキスト専用診断は **`--intel-text`** で引き続き測定できます。`--model qwen` は `config-sycl.json`、`--model tiel` は `config-tiel-coder-sycl.json`、新しい専用runtimeの `--model gemma` / `lfm` / `clover` はそれぞれ `config-gemma4-sycl.json` / `config-lfm2-sycl.json` / `config-clover-sycl.json` を読みます。必要に応じて `--config-dir` で導入済み設定のフォルダーを指定してください。
+
+固定入力・seed1234・除外ウォームアップ・4回起動・生成3課題各2回・正確な4K/16K入力・fresh入力（`reused=0`）・計測境界は維持します。各モデルは固定v1のモデル別サンプラー、追加モデルのTielは公式Tiel設定を使います。ただし画像未対応、動的KVの代わりに私有設定でcontext32768固定、UMAの独立Expert cacheは該当なしです。このため規約名は `tinystrata-bench-v1-intel-text`、**`standard: false`** とし、標準v1の結果へ混ぜません。Qwen/Tielは実INT8 KV/MTP3/chunk1024/draft2048を保持します。専用Gemma/LFM/Cloverは実INT8 KV/MTP0、assistant/projectorなし、Cloverはcausal D0/draft0、LFMは思考必須です。現行のテキスト用 source profile の auto chunk は Gemma/LFM が512、Clover が1024です。runnerはsource profileの実解決chunkと全native引数を固定記録し、新3モデルは対応する現native能力契約を必須にします。generic・不明profile・他モデルruntimeは拒否します。native INFOと正確な所有`--serve`引数を照合し、INFOで未報告のchunkを実counterとして扱いません。実行ファイル／stageのSHA・backend/profileを記録し、保存済み設定は変更しません。旧Qwen/Tiel chunk512の結果は別の診断として残します。`--prepare-only` はモデルを追加読込せず計画だけ確認し、新runtimeの実機品質・速度・配布の採用を意味しません。
 
 ### 実行方法
 
 既定は **`tinystrata-bench-v3`**（`kv_policy: application-default`）です。Qwen・Gemma・LFM・Clover・Tiel Coder を各4起動で計測します。現行の Clover は因果 D0・INT8 KV・`STRATA_IQ_MT_MIN=1` を使い、共有 Qwen プロジェクターで画像を1,024〜4,096トークンに設定します。Tiel は専用の Ornith プロジェクターと、現行の既定 MTP 3 を使います。モデルファイルは `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf` です。
 
-旧 v2 の INT8 固定と当時の Clover 設定は `--protocol v2` で再現できます。4モデルで Clover をテキストのみで測る旧規約は `--protocol v1` を指定します。保存済み設定・Intel・Clover の診断モードには従来の v1 ラベルを使います。
+旧 v2 の INT8 固定と当時の Clover 設定は `--protocol v2` で再現できます。4モデルで Clover をテキストのみで測る旧規約は `--protocol v1` を指定します。保存済み設定・`--intel-text`・Clover の診断モードには従来の v1 ラベルを使います。
 
 Inkling 2 Mini は、導入済みの `config-inkling2.json` を使って `--model inkling` で個別に測定できます。**`tinystrata-bench-v3-inkling`** は同じ計時方法で、4起動、短文3件を各2回、正確な4K／16K入力、規定画像を測ります。現行の Inkling は投機生成なし、KV 自動選択が既定です。画像には CPU も使用できる内蔵エンコーダーを使います。結果には `standard: false` と `kv_policy: application-default` を記録します。旧 `tinystrata-bench-v2-inkling`（`kv_policy: engine-auto`）は `--protocol v2 --model inkling` で再現できます。計画の確認は `--prepare-only`、保存済み設定での計測は `--saved-profile --model inkling` を使います。
 

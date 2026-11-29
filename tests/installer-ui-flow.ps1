@@ -90,6 +90,55 @@ try {
     Assert-Flow ($script:transfers -eq 2 -and $failure.Exception.Message -like '*-DownloadModel*') 'failed opt-in points to an explicit retry'
     Invoke-TinyStrataInstaller @argsForApi
     Assert-Flow ($script:transfers -eq 2) 'the same API stays usable after a load failure without triggering a download retry'
+
+    # Live state on disk used to send a normal CUDA/HIP WithUI rerun through
+    # the shared-root update path before it had a chance to reuse the API.
+    function Get-TinyStrataBackend {
+        param($Requested,$Configuration)
+        if ($Requested -ne 'auto') { return $Requested }
+        return $Configuration.backend
+    }
+    function Get-Process {
+        param($Id,$ErrorAction)
+        if ($Id -eq 71) { return $script:liveApi }
+    }
+    function Get-TinyStrataSavedProcess {
+        param($StatePath,$ConfigPath,$SourcePath,$ApiPort)
+        $state = Get-TinyStrataConfig -Path $StatePath
+        if ($state.pid -eq 71 -and $state.config -eq $ConfigPath -and $state.source -eq $SourcePath -and $state.port -eq $ApiPort) {
+            return $script:liveApi
+        }
+    }
+    function Enter-TinyStrataInstallationGuard { throw 'A current WithUI rerun must reuse the API before requesting an update guard.' }
+    function Initialize-TinyStrataOptionalUI {
+        param($SourceRoot,$WorkRoot,$ApiPort,$UiPort,$Family,[switch]$ConfigureOnly)
+        $script:uiSelection = @($ApiPort, $UiPort, $Family, $ConfigureOnly.IsPresent)
+    }
+    $script:liveApi = [pscustomobject]@{ Id=71; HasExited=$false }
+    foreach ($backend in @('cuda','hip')) {
+        $caseWork = Join-Path $fixtureRoot ($backend + '-live')
+        $runtime = Join-Path $caseWork 'runtime'
+        $configs = Join-Path $runtime '.tinystrata'
+        [IO.Directory]::CreateDirectory($configs) | Out-Null
+        $configPath = Join-Path $configs 'config-gemma4.json'
+        $statePath = Join-Path $runtime 'server-state-gemma4.json'
+        $config = @{ backend=$backend; arch='gemma4'; vision_mode='no'; port=19082 } | ConvertTo-Json
+        $state = @{ pid=71; config=$configPath; source=$source; port=19082 } | ConvertTo-Json
+        [IO.File]::WriteAllText($configPath, $config)
+        [IO.File]::WriteAllText($statePath, $state)
+        $script:installed = $backend -eq 'cuda'
+        $argsForUi = @{ SourceDirectory=$source; WorkingDirectory=$caseWork; Family='gemma4'; IncludeUI=$true; UiPort=3902;
+                        Backend=$(if ($backend -eq 'hip') { 'auto' } else { $backend }) }
+        foreach ($noStart in @($false,$true)) {
+            $script:uiSelection = $null
+            Invoke-TinyStrataInstaller @argsForUi -DoNotStart $noStart
+            Assert-Flow (($script:uiSelection -join ',') -eq (@(19082, 3902, 'gemma4', $noStart) -join ',')) "$backend reuses the live API and preserves the family and ports with WithUI (NoStart=$noStart)"
+            Assert-Flow (([IO.File]::ReadAllText($configPath) -ceq $config) -and ([IO.File]::ReadAllText($statePath) -ceq $state)) "$backend reuse preserves configuration and process state"
+        }
+        $failure = $null
+        try { Invoke-TinyStrataInstaller @argsForUi -ApiPort 19092 } catch { $failure = $_ }
+        Assert-Flow ($failure.Exception.Message -like '*already runs on port 19082*') "$backend refuses a conflicting port without draining the existing API"
+    }
     [pscustomobject]@{ Result='passed'; Checks=$checks; RealNetworkRequests=0; NativeProcesses=0; RealModelTransfers=0 } | ConvertTo-Json -Compress
 } finally {
     $target=[IO.Path]::GetFullPath($fixtureRoot)

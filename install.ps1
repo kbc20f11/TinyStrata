@@ -2942,7 +2942,18 @@ function Invoke-TinyStrataInstaller {
             $baseUrl = "http://127.0.0.1:$ApiPort"
         }
     }
-    if ($sourceReady -and -not $runningTarget -and -not $updateServices -and (Test-Path -LiteralPath $runtimeRoot -PathType Container)) {
+    # CUDA/HIP WithUI uses the selected settings directly instead of scanning
+    # profiles. Resolve its API before testing whether preparation needs to
+    # quiesce the other consumers of the shared installation.
+    $previousServer = $null
+    if (-not $updateServices -and (Test-Path -LiteralPath $statePath -PathType Leaf)) {
+        try {
+            $savedState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+            $previousServer = Get-TinyStrataSavedProcess -StatePath $statePath -ConfigPath $configPath -SourcePath $sourceRoot -ApiPort $savedState.port
+        } catch { $previousServer = $null }
+        if ($previousServer -and $savedState.port -ne $ApiPort) { throw "This installation already runs on port $($savedState.port). Stop that instance before changing its port." }
+    }
+    if ($sourceReady -and -not $runningTarget -and -not $previousServer -and -not $updateServices -and (Test-Path -LiteralPath $runtimeRoot -PathType Container)) {
         # A UI-only installation, or the other backend on a shared work root,
         # still consumes the same sources/venv. Presence only requests the
         # strict inspector; a PID alone never authorizes stopping a service.
@@ -2985,14 +2996,6 @@ function Invoke-TinyStrataInstaller {
         if ($ownedUi -and -not $UiPortExplicit) { $UiPort = [int]$ownedUi.Port }
         if ($IncludeUI -and $ApiPort -eq $UiPort) { throw 'The UI and API must use different ports.' }
         $baseUrl = "http://127.0.0.1:$ApiPort"
-    }
-    # Inspect occupied ports before changing configuration or installing anything.
-    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-        try {
-            $savedState = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-            $previousServer = Get-TinyStrataSavedProcess -StatePath $statePath -ConfigPath $configPath -SourcePath $sourceRoot -ApiPort $savedState.port
-        } catch { $previousServer = $null }
-        if ($previousServer -and $savedState.port -ne $ApiPort) { throw "This installation already runs on port $($savedState.port). Stop that instance before changing its port." }
     }
     $server = if ($runningTarget -and -not $updateServices -and $runningTarget.OriginalConfigPath) {
         Get-TinyStrataSavedProcess -StatePath $runningTarget.OriginalStatePath -ConfigPath $runningTarget.OriginalConfigPath -SourcePath $sourceRoot -ApiPort $ApiPort
