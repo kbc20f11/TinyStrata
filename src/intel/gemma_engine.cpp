@@ -43,7 +43,7 @@ class GemmaEngine {
     std::unique_ptr<PrefillGemm> gemm_;
 #endif
     int context_,chunk_,workspace_=0,position_=0;
-    bool logits_valid_=false,pv_split_=false,vision_=false;
+    bool logits_valid_=false,pv_split_=false,vision_=false,decode_gqa_=false;
     std::shared_ptr<const gemma_vision::Input> pictures_;
     float *residual_=nullptr,*norm_=nullptr,*query_raw_=nullptr,*key_raw_=nullptr,*value_raw_=nullptr;
     float *query_=nullptr,*key_=nullptr,*value_=nullptr,*attended_=nullptr,*attention_out_=nullptr;
@@ -108,7 +108,9 @@ public:
 #ifdef TINYSTRATA_INTEL_AOT_TARGET
         measured_runtime=std::string(TINYSTRATA_INTEL_AOT_TARGET)=="intel_gpu_ptl_h";
 #endif
-        pv_split_=measured_runtime&&device_.vendor_id==0x8086&&device_.device_id==0xB082&&device_.integrated&&device_.ptl_h_aot;
+        const bool arc_b390=measured_runtime&&device_.vendor_id==0x8086&&device_.device_id==0xB082&&device_.integrated&&device_.ptl_h_aot;
+        pv_split_=arc_b390;
+        decode_gqa_=arc_b390;
         if(const char* value=std::getenv("TINYSTRATA_INTEL_GEMMA_SPLIT_PV")){
             const std::string mode(value);
             if(!mode.empty()&&mode!="0"&&mode!="1")throw std::runtime_error("Gemma PV candidate accepts only0/1");
@@ -182,7 +184,7 @@ public:
         queue_.wait_and_throw();--position_;logits_valid_=false;
     }
     const float* logits(){if(!logits_valid_)throw std::runtime_error("Gemma logits are not available");return logits_;}
-    const float* step_many(const int* tokens,int count,bool final=true,const std::atomic<bool>* cancelled=nullptr){
+    const float* step_many(const int* tokens,int count,bool final=true,const std::atomic<bool>* cancelled=nullptr,bool decoding=false){
         const auto* picture=pictures_?gemma_vision::image_at(*pictures_,size_t(position_)):nullptr;
         if(count<1||count>workspace_||position_+count>context_||(count>chunk_&&(!picture||picture->cell!=size_t(position_)||picture->rows!=size_t(count))))throw std::runtime_error("Gemma step exceeds context/chunk or splits a picture");
         if(pictures_)for(const auto& im:pictures_->images)if(im.cell<size_t(position_+count)&&im.cell+im.rows>size_t(position_)&&
@@ -209,7 +211,8 @@ public:
             gemma_head_norm_rope(queue_,key_raw_,f32(p+"attn_k_norm.weight"),key_,kv,dim,g.rotation(l),position_,count,g.epsilon,g.base(l),frequency);
             gemma_head_norm_rope(queue_,raw_value,nullptr,value_,kv,dim,0,position_,count,g.epsilon,1.f);
             gemma_store_q8(queue_,key_,value_,cache_[l],position_,count,quant_error_);
-            attention_->run(query_,cache_[l],attended_,heads,position_,count,1.f,picture!=nullptr);matrix(p+"attn_output.weight",attended_,attention_out_,count);
+            attention_->run(query_,cache_[l],attended_,heads,position_,count,1.f,picture!=nullptr,decoding&&decode_gqa_);
+            matrix(p+"attn_output.weight",attended_,attention_out_,count);
             rms_norm(queue_,attention_out_,f32(p+"post_attention_norm.weight"),norm_,count,width,g.epsilon);add(norm_,residual_,all);
             // Router, dense MLP and routed FFN read differently normalized
             // copies of this same post-attention residual.
@@ -342,7 +345,7 @@ int serve(GemmaEngine& e){
             if(n==0)logits=e.logits();
             const int token=sampling_policy::sample(logits,e.vocabulary(),sampling,history,random);++produced;history.push_back(token);
             std::printf("T %d\n",token);std::fflush(stdout);if(e.terminal(token)){finish="stop";break;}
-            if(n+1<count){logits=e.step_many(&token,1,true,&inbox.cancelled());if(!logits){finish="cancel";break;}live.push_back(token);report_position();}
+            if(n+1<count){logits=e.step_many(&token,1,true,&inbox.cancelled(),true);if(!logits){finish="cancel";break;}live.push_back(token);report_position();}
         }
         if(inbox.cancelled().load()){e.reset();live.clear();saved.clear();}
         report_position();

@@ -23,6 +23,7 @@ public:
     GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false);
     ~GemmaAttention();
     unsigned take_attention_usage();
-    sycl::event run(const float* queries,GemmaKv,float* output,int heads,int position,int tokens,float scale=1.f,bool whole_image=false);
+    // Explicit private decode candidate; false retains the original QK path.
+    sycl::event run(const float* queries,GemmaKv,float* output,int heads,int position,int tokens,float scale=1.f,bool whole_image=false,bool decode_gqa=false);
 };
 }

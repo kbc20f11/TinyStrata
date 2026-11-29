@@ -43,7 +43,10 @@ template<class T>struct DeviceBuffer{
     }
 };
 struct Shape{int dim,heads,kv,window,position,tokens;float scale;int distribution;};
-struct Measurement{Shape shape;double control_ms=0,candidate_ms=0;size_t elements=0;bool active=false;};
+struct Measurement{
+    Shape shape;double control_ms=0,candidate_ms=0;size_t elements=0;bool active=false;
+    bool gqa_checked=false,gqa_active=false;double gqa_control_ms=0,gqa_candidate_ms=0;
+};
 
 Measurement test(sycl::queue& q,Shape s,bool timing){
     const int context=std::max(32768,s.position+s.tokens),capacity=s.window?std::min(context,s.window+512):context;
@@ -51,7 +54,14 @@ Measurement test(sycl::queue& q,Shape s,bool timing){
     const size_t cells=size_t(s.kv)*capacity*s.dim,n=size_t(s.tokens)*s.heads*s.dim;
     DeviceBuffer<int8_t> k(q,cells),v(q,cells);
     DeviceBuffer<sycl::half> ks(q,cells/32),vs(q,cells/32);
-    DeviceBuffer<float> query(q,n),control(q,n),candidate(q,n);
+    DeviceBuffer<float> query(q,n),control(q,n),candidate(q,n),grouped(q,n);
+    // Reuse the existing modest-context cases: pinned D512/GQA8 full
+    // attention and D256/GQA2 rings, the GQA4 scale case, and multi-token
+    // fallback cases. Do not multiply the existing 128K/256K work.
+    const bool check_gqa=s.position<=32767;
+    const int group_heads=s.heads/s.kv;
+    const bool gqa_active=check_gqa&&s.tokens==1&&span>=1024&&
+        (group_heads==2||group_heads==4||group_heads==8);
     for(int logical=first;logical<s.position+s.tokens;++logical)for(int h=0;h<s.kv;++h)for(int col=0;col<s.dim;++col){
         const size_t at=(size_t(h)*capacity+logical%capacity)*s.dim+col;
         k.at(at)=int8_t((logical*3+h*5+col*7)%255-127);
@@ -60,7 +70,7 @@ Measurement test(sycl::queue& q,Shape s,bool timing){
         vs.at(at/32)=sycl::half(.003f*float(1+(logical+h+col/32)%5));
     }
     for(size_t i=0;i<n;++i)query.at(i)=s.distribution==1?0.f:float(std::sin(i*.037)*(.04*(s.distribution==2?80:1)));
-    k.upload();v.upload();ks.upload();vs.upload();query.upload();control.upload();candidate.upload();
+    k.upload();v.upload();ks.upload();vs.upload();query.upload();control.upload();candidate.upload();grouped.upload();
     si::GemmaKv cache{k.data,v.data,ks.data,vs.data,capacity,s.kv,s.dim,s.window};
     // Both scratch sets are bounded by the same context. Only the candidate
     // has an additional 4 MiB at 32K or 32 MiB at 256K for real Gemma geometry.
@@ -68,7 +78,12 @@ Measurement test(sycl::queue& q,Shape s,bool timing){
     si::GemmaAttention split(q,context,s.tokens,s.heads,s.dim,cells,false,true);
     base.run(query.data,cache,control.data,s.heads,s.position,s.tokens,s.scale).wait_and_throw();
     split.run(query.data,cache,candidate.data,s.heads,s.position,s.tokens,s.scale).wait_and_throw();
+    // The old/default call above omits decode_gqa. Hold the split-PV policy
+    // fixed here so this comparison isolates only grouped QK. The flag also
+    // exercises the below1024 and multi-token fallback guards.
+    if(check_gqa)split.run(query.data,cache,grouped.data,s.heads,s.position,s.tokens,s.scale,false,true).wait_and_throw();
     control.download();candidate.download();
+    if(check_gqa)grouped.download();
     // Every output, each causal tail, all GQA heads, and all value columns are
     // independently evaluated. Using the original host codes also catches
     // wrong ring indexing and accidental future-token visibility.
@@ -92,11 +107,17 @@ Measurement test(sycl::queue& q,Shape s,bool timing){
             }
             const size_t out=(size_t(token)*s.heads+head)*s.dim+col;
             close(control.at(out),expected);close(candidate.at(out),expected);close(candidate.at(out),control.at(out));
+            if(check_gqa){
+                close(grouped.at(out),expected);
+                require(std::memcmp(&grouped.at(out),&candidate.at(out),sizeof(float))==0,
+                    "Grouped QK changed a per-head FP32 output");
+            }
         }
     }
     k.unchanged();v.unchanged();ks.unchanged();vs.unchanged();query.unchanged();
-    control.guards();candidate.guards();
+    control.guards();candidate.guards();grouped.guards();
     Measurement result{s,0,0,n,s.tokens==1&&span>=1024};
+    result.gqa_checked=check_gqa;result.gqa_active=gqa_active;
     if(timing&&s.tokens==1&&s.distribution==0){
         auto run=[&](bool alternate){auto& a=alternate?split:base;float* out=alternate?candidate.data:control.data;
             const auto start=std::chrono::steady_clock::now();
@@ -112,8 +133,22 @@ Measurement test(sycl::queue& q,Shape s,bool timing){
         }
         result.control_ms/=repeats;result.candidate_ms/=repeats;
     }
-    std::printf("PASS D%d H%d KV%d W%d P%d T%d scale%.3f dist%d split_active%d all%zu control%.6fms candidate%.6fms\n",
-        s.dim,s.heads,s.kv,s.window,s.position,s.tokens,s.scale,s.distribution,int(result.active),n,result.control_ms,result.candidate_ms);
+    if(timing&&gqa_active&&s.distribution==0){
+        auto run=[&](bool gqa){float* out=gqa?grouped.data:candidate.data;
+            const auto start=std::chrono::steady_clock::now();
+            split.run(query.data,cache,out,s.heads,s.position,s.tokens,s.scale,false,gqa).wait_and_throw();
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();};
+        for(int i=0;i<3;++i){run(false);run(true);}
+        constexpr int repeats=8;
+        for(int i=0;i<repeats;++i){
+            if(i%2){result.gqa_candidate_ms+=run(true);result.gqa_control_ms+=run(false);}
+            else{result.gqa_control_ms+=run(false);result.gqa_candidate_ms+=run(true);}
+        }
+        result.gqa_control_ms/=repeats;result.gqa_candidate_ms/=repeats;
+    }
+    std::printf("PASS D%d H%d KV%d W%d P%d T%d scale%.3f dist%d split_active%d all%zu control%.6fms candidate%.6fms gqa_checked%d gqa_active%d gqa_control%.6fms gqa_candidate%.6fms\n",
+        s.dim,s.heads,s.kv,s.window,s.position,s.tokens,s.scale,s.distribution,int(result.active),n,result.control_ms,result.candidate_ms,
+        int(result.gqa_checked),int(result.gqa_active),result.gqa_control_ms,result.gqa_candidate_ms);
     std::fflush(stdout);return result;
 }
 }
@@ -149,7 +184,9 @@ int main(int argc,char** argv){try{
         std::ofstream out(json);if(!out)throw std::runtime_error("Cannot save split fixture JSON");
         out.precision(12);out<<"{\"passed\":true,\"model_loaded\":false,\"checks\":"<<checks<<",\"maximum_absolute_error\":"<<maximum_error<<",\"timing\":\"alternating host submit-to-completion, eight samples per path after three warmups\",\"shapes\":[";
         for(size_t i=0;i<results.size();++i){const auto& r=results[i];const auto& s=r.shape;if(i)out<<',';
-            out<<"{\"dim\":"<<s.dim<<",\"heads\":"<<s.heads<<",\"kv_heads\":"<<s.kv<<",\"window\":"<<s.window<<",\"position\":"<<s.position<<",\"tokens\":"<<s.tokens<<",\"scale\":"<<s.scale<<",\"distribution\":"<<s.distribution<<",\"candidate_active\":"<<(r.active?"true":"false")<<",\"output_elements\":"<<r.elements<<",\"control_mean_ms\":"<<r.control_ms<<",\"candidate_mean_ms\":"<<r.candidate_ms<<'}';
+            out<<"{\"dim\":"<<s.dim<<",\"heads\":"<<s.heads<<",\"kv_heads\":"<<s.kv<<",\"window\":"<<s.window<<",\"position\":"<<s.position<<",\"tokens\":"<<s.tokens<<",\"scale\":"<<s.scale<<",\"distribution\":"<<s.distribution<<",\"candidate_active\":"<<(r.active?"true":"false")<<",\"output_elements\":"<<r.elements<<",\"control_mean_ms\":"<<r.control_ms<<",\"candidate_mean_ms\":"<<r.candidate_ms
+               <<",\"gqa_checked\":"<<(r.gqa_checked?"true":"false")<<",\"gqa_active\":"<<(r.gqa_active?"true":"false")
+               <<",\"gqa_control_mean_ms\":"<<r.gqa_control_ms<<",\"gqa_candidate_mean_ms\":"<<r.gqa_candidate_ms<<'}';
         }
         out<<"]}\n";
     }

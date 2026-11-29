@@ -20,6 +20,40 @@ void cache_shape(GemmaKv c) {
         throw std::invalid_argument("Invalid Gemma INT8 cache");
 }
 float gelu(float x) { return .5f*x*(1.f+sycl::tanh(.79788456080286535588f*x*(1.f+.044715f*x*x))); }
+// One subgroup owns a KV head/cell and shares its exact dequantized key
+// across the corresponding query heads. Each query keeps the original
+// lane-strided FP32 FMA chain and the same SG16 reduction. No score layout,
+// softmax, masking, value reduction, cache representation or weights change.
+template<int GroupHeads,bool Ring>
+sycl::event gemma_decode_grouped_qk(sycl::queue& q,const float* queries,GemmaKv c,
+    float* scores,int first,int span,float scale){
+    static_assert(GroupHeads==2||GroupHeads==4||GroupHeads==8);
+    const size_t entries=size_t(c.heads)*span;
+    return q.parallel_for(sycl::nd_range<1>(((entries+7)/8)*128,128),
+        [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+        const auto sg=it.get_sub_group();
+        const size_t entry=it.get_group_linear_id()*8+sg.get_group_linear_id();
+        if(entry>=entries)return; // Uniform within this subgroup.
+        const size_t cell=entry%size_t(span),kv=entry/size_t(span),lane=sg.get_local_linear_id();
+        size_t physical=size_t(first)+cell;
+        if constexpr(Ring)physical%=size_t(c.capacity);
+        const size_t source=(kv*size_t(c.capacity)+physical)*size_t(c.dim);
+        float sum[GroupHeads]={};
+        for(size_t col=lane;col<size_t(c.dim);col+=16){
+            const float key=float(c.key[source+col])*float(c.key_scale[(source+col)/32]);
+#pragma unroll
+            for(int h=0;h<GroupHeads;++h){
+                const size_t head=kv*GroupHeads+size_t(h);
+                sum[h]=sycl::fma(queries[head*size_t(c.dim)+col],key,sum[h]);
+            }
+        }
+#pragma unroll
+        for(int h=0;h<GroupHeads;++h){
+            const float dot=sycl::reduce_over_group(sg,sum[h],sycl::plus<float>());
+            if(lane==0)scores[(kv*GroupHeads+size_t(h))*size_t(span)+cell]=dot*scale;
+        }
+    });
+}
 }
 sycl::event gemma_head_norm_rope(sycl::queue& q,const float* x,const float* w,float* y,
     int heads,int dim,int rotation,int position,int tokens,float epsilon,float base,const float* freq) {
@@ -143,7 +177,7 @@ struct GemmaAttention::Impl {
 GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split):impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split)){}
 GemmaAttention::~GemmaAttention()=default;
 unsigned GemmaAttention::take_attention_usage(){return std::exchange(impl_->active_attention,0);}
-sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image){
+sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image,bool decode_gqa){
     auto& p=*impl_;auto& q=p.q;cache_shape(c);
     if(heads<1||heads>p.heads||heads%c.heads||c.dim>p.dim||tokens<1||
        (tokens>p.tokens&&(!whole_image||tokens>gemma_vision::max_image_rows))||position<0||position+tokens>p.context||!std::isfinite(scale)||!(scale>0))
@@ -182,6 +216,18 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
         const int n=std::min(8,tokens-begin),base=position+begin;
         const float* queries=query+size_t(begin)*heads*c.dim;float* out=output+size_t(begin)*heads*c.dim;
         const size_t entries=size_t(n)*heads*span;
+        const int grouped_heads=heads/c.heads;
+        if(decode_gqa&&tokens==1&&span>=1024&&(grouped_heads==2||grouped_heads==4||grouped_heads==8)){
+            // Non-ring caches have first==0 and span<=capacity (validated
+            // above), so their logical cell is already its physical offset.
+            const auto launch=[&]<int GroupHeads>(){
+                if(c.window)return gemma_decode_grouped_qk<GroupHeads,true>(q,queries,c,scores,first,span,scale);
+                return gemma_decode_grouped_qk<GroupHeads,false>(q,queries,c,scores,first,span,scale);
+            };
+            if(grouped_heads==2)launch.template operator()<2>();
+            else if(grouped_heads==4)launch.template operator()<4>();
+            else launch.template operator()<8>();
+        }else{
         q.parallel_for(sycl::nd_range<1>(((entries+7)/8)*128,128),[=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
             const auto sg=it.get_sub_group();const size_t entry=it.get_group_linear_id()*8+sg.get_group_linear_id();if(entry>=entries)return;
             const size_t cell=entry%span,head=(entry/span)%heads,token=entry/span/heads,lane=sg.get_local_linear_id(),kv=head/(heads/c.heads);
@@ -189,6 +235,7 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
             for(size_t col=lane;col<size_t(c.dim);col+=16)sum=sycl::fma(queries[(token*heads+head)*c.dim+col],float(c.key[source+col])*float(c.key_scale[(source+col)/32]),sum);
             sum=sycl::reduce_over_group(sg,sum,sycl::plus<float>());if(lane==0)scores[entry]=sum*scale;
         });
+        }
         q.parallel_for(sycl::nd_range<1>(size_t(n)*heads*128,128),[=](sycl::nd_item<1> it){
             const size_t row=it.get_group_linear_id(),token=row/heads,lane=it.get_local_linear_id();const int own=base+int(token),end=sees_all?image_end:own,low=c.window?sycl::max(0,own-c.window+1):0;
             float maximum=-INFINITY;for(int col=int(lane);col<span;col+=128)if(first+col>=low&&first+col<=end)maximum=sycl::fmax(maximum,scores[row*span+col]);
