@@ -1,4 +1,5 @@
 #include "strata/intel/speculative_distribution.hpp"
+#include "strata/intel/sampling_policy.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,26 @@
 #include <stdexcept>
 using strata::intel::speculative_distribution::Distribution;
 using strata::intel::speculative_distribution::verify;
+void check_sampling_scratch() {
+    namespace sampling=strata::intel::sampling_policy;
+    const std::array<float,8> logits{2,2,1,-1,3,.5f,.5f,0};
+    const std::vector<int> history{1,5,5,3,0};
+    sampling::Scratch scratch;
+    for(const float temperature:{0.f,.8f})for(const bool penalties:{false,true}) {
+        sampling::Sampling s;
+        s.temperature=temperature;s.top_k=4;s.top_p=.9f;
+        if(penalties){s.last_n=5;s.repeat=1.1f;s.frequency=.15f;}
+        std::mt19937_64 original(1234),reused(1234);
+        for(int run=0;run<4;++run) {
+            const auto a=sampling::sampling_distribution(logits.data(),int(logits.size()),s,history);
+            const auto b=sampling::sampling_distribution(logits.data(),int(logits.size()),s,history,nullptr,&scratch);
+            if(a.tokens!=b.tokens||a.probabilities!=b.probabilities||
+               sampling::sample(logits.data(),int(logits.size()),s,history,original)!=
+               sampling::sample(logits.data(),int(logits.size()),s,history,reused,nullptr,&scratch))
+                throw std::runtime_error("Shared sampling buffers changed the sampler");
+        }
+    }
+}
 void check(const Distribution& p, const Distribution& q, unsigned seed) {
     constexpr int count = 400000;
     std::mt19937_64 proposal(seed), target(seed ^ 0x9e3779b9u);
@@ -28,6 +49,7 @@ void check(const Distribution& p, const Distribution& q, unsigned seed) {
     std::printf("seed=%u samples=%d acceptance=%.6f expected=%.6f result=passed\n",seed,count,double(accepted)/count,expected_acceptance);
 }
 int main(){try{
+    check_sampling_scratch();
     // Different ordering, partial/disjoint support, zero weights and identical
     // distributions: output frequencies must match p, not a mixture with q.
     check({{0,1,2},{.2,.3,.5}},{{2,0,1},{.1,.7,.2}},1);

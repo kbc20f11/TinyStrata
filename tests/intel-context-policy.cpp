@@ -33,6 +33,27 @@ int main(){try{
         check(p.device-old.device==2*expansion*4+512*512*4+gemm);
         check(old.device==old.owned_device+c*512*4);
     }
+    {
+        const auto target=cp::gemma(32768);
+        cp::GemmaSpec verification;
+        verification.logit_rows=4;
+        const auto candidate=cp::gemma(32768,verification);
+        constexpr uint64_t additional_logits=3ull*262144*sizeof(float);
+        check(candidate.device-target.device==additional_logits);
+        check(candidate.host_visible-target.host_visible==additional_logits);
+        check(candidate.owned_device-target.owned_device==additional_logits);
+        check(candidate.owned_host_visible-target.owned_host_visible==additional_logits);
+        check(candidate.cache==target.cache&&candidate.host_only==target.host_only);
+        verification.verify_dp4a=true;
+        const auto dp4a=cp::gemma(32768,verification);
+        constexpr uint64_t dp4a_scratch=512ull*8192+512ull*8192/32*4+4+2048*4+512*4+16+256*4+128;
+        check(dp4a.device-candidate.device==dp4a_scratch);
+        check(dp4a.host_visible-candidate.host_visible==4);
+        check(dp4a.owned_device==candidate.owned_device&&dp4a.cache==candidate.cache);
+        for(size_t kept=1;kept<=4;++kept)
+            check(gemma_prefix::ring_retains(32760+kept,32764,1024+4,1024));
+        check(!gemma_prefix::ring_retains(32761,32764,1024,1024));
+    }
     // Independent explicit sizes of the single Gemma PV partial array. It is
     // auxiliary device storage, never engine-owned arrays or a second KV copy.
     for(const auto pair:{std::pair<uint64_t,uint64_t>{8192,1ull<<20},{32768,4ull<<20},{131072,16ull<<20},{262144,32ull<<20}}){

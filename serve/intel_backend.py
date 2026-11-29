@@ -24,7 +24,7 @@ _MODEL_NAMES = {QWEN_MODEL: QWEN_MODEL, "qwen36": QWEN_MODEL, "qwen3.6": QWEN_MO
                 LFM_MODEL: LFM_MODEL, "lfm2": LFM_MODEL, "lfm2.5": LFM_MODEL, "lfm2moe": LFM_MODEL,
                 CLOVER_MODEL: CLOVER_MODEL, "clover": CLOVER_MODEL, "clover_moe": CLOVER_MODEL}
 _VALUES = {"--model", "--max-context", "--kv-type", "--chunk", "--mtp",
-           "--device", "--weight-memory", "--draft-vocab", "--clover-mode", "--clover-draft"}
+           "--device", "--weight-memory", "--draft-vocab", "--clover-mode", "--clover-draft", "--draft-model"}
 _OPTIMIZATIONS = ("--prefill-mkl", "--decode-dp4a", "--verify-xmx", "--prefill-int8-xmx",
                   "--vocab-xmx", "--expert-xmx-layout", "--device-state",
                   "--dense-xmx-layout", "--dense-split-k")
@@ -168,6 +168,15 @@ def _profile_arguments(cfg):
         for flag, default in (("--clover-mode", "causal"), ("--clover-draft", "0"), ("--draft-vocab", "0")):
             if flag not in values:
                 _put(args, flag, default)
+    if model == GEMMA_MODEL:
+        from serve.intel_gemma_mtp import resolution, assistant_path
+        resolved = resolution(cfg)
+        _put(args, "--mtp", resolved["resolved_mtp"])
+        if resolved["resolved_mtp"]:
+            _put(args, "--draft-model", assistant_path(cfg))
+        elif "--draft-model" in args:
+            at = args.index("--draft-model")
+            del args[at:at + 2]
     return args
 
 
@@ -203,7 +212,7 @@ def validate_config(cfg: dict, *, allow_uninstalled: bool = False) -> None:
         raise ValueError("Intel image configuration requires vision_mode=gpu or cpu")
     if isinstance(cfg.get("vision"), dict) and cfg["vision"].get("elastic"):
         raise ValueError("Intel image encoders must remain resident before automatic KV allocation")
-    if cfg.get("draft_model") or cfg.get("assistant"):
+    if cfg.get("assistant") or (cfg.get("draft_model") and model != GEMMA_MODEL):
         raise ValueError("Intel target-only text does not support an assistant model")
     for field in ("layer_split", "vram_elastic", "slot_save_path", "expert_profile_save", "split_skip_if_fits",
                   "expert_gpu_percent", "expert_gpu_count", "expert_vram", "expert_slots", "hybrid_rows", "hip_ordinal"):
@@ -238,8 +247,11 @@ def validate_config(cfg: dict, *, allow_uninstalled: bool = False) -> None:
     mtp = _integer(values.get("--mtp", "0"), "Intel MTP depth", 0, 7)
     model = canonical_model(cfg)
     if model in TARGET_ONLY_MODELS:
-        if mtp or kv != "int8":
+        if (mtp and model != GEMMA_MODEL) or (model == GEMMA_MODEL and mtp > 3) or kv != "int8":
             raise ValueError("This Intel target-only text route requires MTP0 and actual INT8 KV")
+        if model == GEMMA_MODEL:
+            from serve.intel_gemma_mtp import policy
+            policy(cfg)
         allowed = {"--prefill-mkl"}
         if model in VISION_MODELS:
             allowed.add("--vision")
@@ -261,6 +273,8 @@ def validate_config(cfg: dict, *, allow_uninstalled: bool = False) -> None:
             thinking.template_kwargs({key: cfg[key] for key in ("enable_thinking", "reasoning_effort") if key in cfg}, thinking.capabilities(model), True)
     elif any(flag in switches for flag in ("--no-prefill-mkl", "--experimental-clover")) or any(flag in values for flag in ("--clover-mode", "--clover-draft")):
         raise ValueError("Model-specific Intel options do not match this engine")
+    if "--draft-model" in values and model != GEMMA_MODEL:
+        raise ValueError("An Intel assistant model is supported only by Gemma's explicit native contract")
     if mtp and chunk < max(4, mtp + 1):
         raise ValueError("Intel MTP needs chunk >= max(4, depth+1)")
     if values.get("--weight-memory", "host") not in ("host", "shared", "device"):
@@ -314,6 +328,9 @@ def configure_backend(cfg: dict, *, profile: str | None = None, explicit_kv: str
     new.setdefault("vision_mode", "no")
     args = new.setdefault("args", [])
     values, _ = _options(new)
+    if canonical_model(new) == GEMMA_MODEL:
+        from serve.intel_gemma_mtp import POLICY, policy
+        new[POLICY] = policy(new)
     for flag, default in (("--max-context", "auto"), ("--kv-type", "auto"), ("--chunk", "auto"),
                           ("--mtp", "3" if canonical_model(new) in QWEN_ENGINE_MODELS and selected in MODEL_PROFILES.values() else "0"), ("--weight-memory", "host")):
         if flag not in values:
@@ -333,10 +350,9 @@ def engine_args(cfg: dict, *, allow_uninstalled: bool = False) -> list[str]:
     if cfg.get("backend") != "sycl":
         raise ValueError("Intel engine arguments require an explicitly selected sycl backend")
     new = configure_backend(cfg)
-    new["args"] = _profile_arguments(new)
     validate_config(new, allow_uninstalled=allow_uninstalled)
-    values, _ = _options(new)
-    args = list(new["args"])
+    args = _profile_arguments(new)
+    values, _ = _options({"args": args})
     requested_context = context_tokens(new)
     _put(args, "--max-context", "auto" if requested_context is None else requested_context)
     _put(args, "--kv-type", _kv(values))

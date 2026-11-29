@@ -158,6 +158,9 @@ def prepare(a) -> tuple[dict, Path]:
         # Explicit MTP0 must be present before profile defaults are filled.
         if getattr(a, "mtp", None) is not None:
             set_arg(cfg, "--mtp", a.mtp)
+            if cfg.get("model_name") == "gemma-4-26b-a4b-it":
+                from serve.intel_gemma_mtp import explicit
+                cfg = explicit(cfg, a.mtp)
         cfg = configure_backend(cfg, "sycl", explicit_kv=a.kv_type)
         requested_backend = "sycl"
     if is_tiel_model(cfg.get("model_name")):
@@ -266,6 +269,9 @@ def prepare(a) -> tuple[dict, Path]:
     if cfg.get("backend") == "sycl":
         from serve.model_setup import validate_intel_executable
         validate_intel_executable(cfg)
+        if cfg.get("model_name") == "gemma-4-26b-a4b-it":
+            from serve.model_setup import configure_assistant
+            cfg = configure_assistant(cfg)
     if a.model and not model.is_file():
         raise ValueError(f"TinyStrata model not found: {model}")
     from serve.intel_models import MODEL_LOGS

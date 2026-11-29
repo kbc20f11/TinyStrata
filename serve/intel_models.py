@@ -37,9 +37,12 @@ VISION_MODEL_CONTRACTS = {
     model: {**MODEL_CONTRACTS[model], "version": 2, "images": True}
     for model in (GEMMA_MODEL, CLOVER_MODEL)
 }
+GEMMA_MTP_CONTRACT = {**VISION_MODEL_CONTRACTS[GEMMA_MODEL], "version": 3,
+    "mtp": True, "experimental_mtp_max_depth": 3, "assistant": True,
+    "mode": "target_with_assistant"}
 
 
-def runtime_features(model: str, *, images: bool = False) -> dict:
+def runtime_features(model: str, *, images: bool = False, gemma_mtp: bool = False) -> dict:
     """Frontend contract of this route, independent of CUDA family features.
 
     These are available feature choices, not claims about hardware validation,
@@ -48,7 +51,8 @@ def runtime_features(model: str, *, images: bool = False) -> dict:
     """
     if model not in MODEL_PROFILES:
         raise ValueError("Unknown Intel model identity")
-    return {"images": bool(images and model in VISION_MODELS), "assistant": False, "lookup": False,
-            "mtp": model in QWEN_ENGINE_MODELS, "target_only": model in TARGET_ONLY_MODELS,
+    assistant = model == GEMMA_MODEL and gemma_mtp
+    return {"images": bool(images and model in VISION_MODELS), "assistant": assistant, "lookup": False,
+            "mtp": model in QWEN_ENGINE_MODELS or assistant, "target_only": model in TARGET_ONLY_MODELS and not assistant,
             "clover_draft": False, "clover_modes": ["causal"] if model == CLOVER_MODEL else [],
             "kv_types": ["int8"] if model in TARGET_ONLY_MODELS else ["int8", "fp32"]}

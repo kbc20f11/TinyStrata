@@ -79,6 +79,7 @@ ENGINE_KEYS += ('backend', 'experimental', 'intel_profile', 'memory_model', 'sin
                 'device_vendor', 'device_id', 'device_integrated', 'device_architecture',
                 'adapter_luid', 'adapter_node_mask')
 ENGINE_KEYS += ('arch', 'layers', 'visits', 'drafting', 'drafter', 'vision_backend')
+ENGINE_KEYS += ('requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')
 INTEL_ENGINE_KEYS = ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
                      'context_bytes_host_visible', 'context_bytes_host_only', 'context_wddm_known',
                      'context_wddm_available_raw', 'context_wddm_headroom', 'context_wddm_usable',
@@ -249,6 +250,11 @@ def intel_text_config(original, model, folder, port, cases):
     if original.get('backend') != 'sycl':
         raise ValueError('--intel-text requires an explicitly installed sycl profile')
     _, arch, name = model_definition(model)
+    if model == 'gemma':
+        from serve.intel_gemma_mtp import resolution
+        if (original.get('draft_model') or '--draft-model' in original.get('args', []) or
+                resolution(original)['requested_mtp']):
+            raise ValueError('The fixed Intel text diagnostic is target-only; use --intel for the Gemma assistant policy')
     if original.get('arch', 'qwen35moe') != arch:
         raise ValueError('The Intel profile does not match the selected model architecture')
     validate_config(original, allow_uninstalled=True)
@@ -378,7 +384,7 @@ def intel_text_build(cfg):
     return intel_runtime_build(cfg, '--intel-text')
 
 
-def intel_config(original, model, folder, port):
+def intel_config(original, model, folder, port, *, gemma_mtp=None):
     """Use managed defaults with the installed model, device and image assets."""
     from serve import model_setup
     from serve.intel_backend import canonical_model, configure_backend, engine_args
@@ -400,7 +406,7 @@ def intel_config(original, model, folder, port):
     if model_path is None or not model_path.is_file():
         raise ValueError(f'{INTEL_TEXT_CONFIGS[model]} needs its installed SYCL GGUF')
     cfg = fresh_profile_defaults(name, arch)
-    # Intel owns the supported MTP depth, including Gemma target-only mode.
+    # Intel resolves MTP from the runtime and the model's managed policy.
     if '--mtp' in cfg['args']:
         index = cfg['args'].index('--mtp')
         del cfg['args'][index:index + 2]
@@ -415,6 +421,8 @@ def intel_config(original, model, folder, port):
     for key in ('exe', 'tokenizer'):
         if original.get(key):
             cfg[key] = resolved(original[key])
+    if model == 'gemma' and original.get('draft_model'):
+        cfg['draft_model'] = resolved(original['draft_model'])
     cfg, _ = tinyconfig.migrate_settings(configure_backend(cfg))
     if name in VISION_MODELS:
         vision = original.get('vision') or {}
@@ -424,7 +432,26 @@ def intel_config(original, model, folder, port):
         cfg = model_setup.configure_vision(cfg, model_path)
         if not cfg.get('vision'):
             raise ValueError(f'{name} needs its verified SYCL image encoder and projector for v3')
+    if model == 'gemma':
+        if gemma_mtp is not None:
+            cfg = intel_gemma_override(cfg, gemma_mtp)
+        cfg = model_setup.configure_assistant(cfg)
     return cfg
+
+
+def intel_gemma_override(cfg, depth):
+    """One diagnostic override; canonical managed defaults remain independent."""
+    from serve.intel_models import GEMMA_MODEL
+    from serve.intel_gemma_mtp import explicit
+    if cfg.get('backend') != 'sycl' or cfg.get('model_name') != GEMMA_MODEL:
+        raise ValueError('--gemma-mtp requires the Intel Gemma profile')
+    new = explicit(cfg, depth)
+    args = new['args']
+    if '--mtp' in args:
+        args[args.index('--mtp') + 1] = str(depth)
+    else:
+        args.extend(('--mtp', str(depth)))
+    return new
 
 
 def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
@@ -434,6 +461,10 @@ def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
             health.get('model') != cfg['model_name'] or health.get('images') is not has_images):
         raise ValueError('The owned API does not identify the selected managed Intel profile')
     resolved = {flag: arguments[arguments.index(flag) + 1] for flag in ('--kv-type', '--mtp', '--chunk')}
+    from serve.intel_gemma_mtp import configured, validate_actual
+    gemma_mtp = configured(cfg)
+    if gemma_mtp:
+        validate_actual(info, int(resolved['--mtp']))
     preferred = int(resolved['--chunk'])
     actual_chunk = info.get('chunk')
     valid_chunks = {None, preferred}
@@ -441,7 +472,7 @@ def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
         valid_chunks.update(size for size in (128, 256, 512) if size < preferred)
     if (info.get('backend') != 'sycl' or info.get('device_vendor') != 0x8086 or
             info.get('device_integrated') != 1 or info.get('memory_model') != 'uma' or
-            info.get('kv') != resolved['--kv-type'] or info.get('mtp') != int(resolved['--mtp']) or
+            info.get('kv') != resolved['--kv-type'] or (not gemma_mtp and info.get('mtp') != int(resolved['--mtp'])) or
             actual_chunk not in valid_chunks or
             info.get('vision') != int(has_images) or info.get('images') is not has_images):
         raise ValueError(f'Native INFO does not match the managed Intel UMA profile: {info}')
@@ -464,7 +495,8 @@ def intel_measurement(metrics):
     """Expose observed counters and mark missing native measurements unavailable."""
     engine = metrics['engine']
     hardware = metrics.get('hardware', {})
-    return {**{key: engine.get(key) for key in ('backend', 'max_context', 'chunk', 'chunk_auto', 'kv', 'mtp', 'vision', 'images')},
+    return {**{key: engine.get(key) for key in ('backend', 'max_context', 'chunk', 'chunk_auto', 'kv', 'mtp', 'vision', 'images',
+                                               'requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')},
             **{key: engine.get(key) for key in INTEL_ENGINE_KEYS},
             'hardware': {key: hardware.get(key) for key in (
                 'ram_used', 'ram_total', 'gpu_shared_mem_used', 'gpu_memory_usage_scope', 'gpu_metric_status')}}
@@ -1193,6 +1225,8 @@ def main():
     intel_options.add_argument('--intel', action='store_true', help='Use the installed SYCL models with managed v3 settings')
     intel_options.add_argument('--intel-text', action='store_true',
                                help='Nonstandard explicit SYCL text variant; fixed context32768, no Vision/dynamic KV/independent Expert cache')
+    parser.add_argument('--gemma-mtp', type=int, choices=(0, 1, 2, 3),
+                        help='Intel Gemma-only diagnostic MTP override; omitted uses the managed assistant policy')
     parser.add_argument('--config-dir', type=Path)
     parser.add_argument('--output', type=Path, default=local / 'TinyStrata-work/benchmarks' / time.strftime('%Y%m%d-%H%M%S'))
     parser.add_argument('--runs', type=int, default=4, help='Standard protocols use four starts; other counts are diagnostic')
@@ -1228,6 +1262,8 @@ def main():
     parser.add_argument('--prepare-only', action='store_true', help='Validate configs and write plans without starting an API')
     options = parser.parse_args()
     intel_route = options.intel or options.intel_text
+    if options.gemma_mtp is not None and (not options.intel or options.model != 'gemma'):
+        parser.error('--gemma-mtp requires --intel --model gemma')
     if intel_route and (options.saved_profile or options.include_64k or options.clover_vision or
             options.clover_mode != 'causal' or options.clover_block_size != 32 or options.clover_threshold != .95 or
             options.thinking != 'on' or options.engine_env or
@@ -1311,6 +1347,9 @@ def main():
                       else '-clover-causal-variant' if manual_variant else '')
     if options.intel:
         variant_suffix = '-intel'
+    if options.gemma_mtp is not None:
+        variant = True
+        variant_suffix += f'-gemma-mtp{options.gemma_mtp}'
     if options.include_64k:
         variant_suffix = (variant_suffix or '-clover-causal') + '-64k'
     if options.clover_vision:
@@ -1401,7 +1440,7 @@ def main():
             if self_spec_variant:
                 profile_options.update(clover_draft=options.clover_draft, clover_accept=options.clover_accept,
                                        clover_accept_ratio=options.clover_accept_ratio, clover_accept_delta=options.clover_accept_delta)
-            prepared = intel_config(original, model, options.output, free_port()) if options.intel else \
+            prepared = intel_config(original, model, options.output, free_port(), gemma_mtp=options.gemma_mtp) if options.intel else \
                 intel_text_config(original, model, options.output, free_port(), cases) if options.intel_text else \
                 saved_config(original, model, options.output, free_port(), cases) if options.saved_profile else \
                 controlled_config(original, model, options.output, free_port(), cases, **profile_options)
@@ -1421,6 +1460,15 @@ def main():
                             resolved_native_arguments=intel_args(prepared), vision_mode=prepared['vision_mode'],
                             max_tokens=prepared['max_tokens'], requested_context=config.value_of(prepared, 'max_context'),
                             requested_chunk=config.value_of(prepared, 'chunk'))
+                if model == 'gemma':
+                    from serve.intel_gemma_mtp import resolution
+                    data['gemma_mtp'] = resolution(prepared)
+                    data['requested_mtp'] = data['gemma_mtp']['requested_mtp']
+                    data['resolved_mtp'] = data['gemma_mtp']['resolved_mtp']
+                    data['gemma_mtp_override'] = options.gemma_mtp
+                    if options.gemma_mtp is not None:
+                        report['standard'] = False
+                        report.setdefault('protocol_differences', {})['gemma_mtp_override'] = options.gemma_mtp
             if model == 'inkling':
                 from serve.server import inkling_engine_args
                 data['resolved_native_arguments'] = inkling_engine_args(prepared)

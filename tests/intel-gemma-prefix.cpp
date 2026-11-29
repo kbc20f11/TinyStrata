@@ -57,7 +57,7 @@ int main(){try{
         const uint64_t independent=25*std::min(context,uint64_t(1024)+chunk)*8*256*68/32;
         check(p.host_only==(16ull<<20)+independent);
         MemoryBudget memory;memory.integrated=true;memory.available_physical=memory.available_commit=4*GiB+p.device+p.host_only;
-        memory.wddm_known=true;memory.wddm_available=p.device;
+        memory.wddm_known=true;memory.wddm_available=p.device+uma_wddm_headroom;
         check(cp::fits(memory,p.largest,p)); // host snapshot does not consume WDDM
         --memory.available_commit;check(!cp::fits(memory,p.largest,p));
         ++memory.available_commit;--memory.wddm_available;check(!cp::fits(memory,p.largest,p));

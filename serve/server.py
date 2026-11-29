@@ -3623,6 +3623,8 @@ class Service:
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.6-35b-a3b",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = False, generation_defaults: dict | None = None):
+        self.intel_gemma_mtp = False
+        self.intel_gemma_mtp_resolved = 0
         if (generation_defaults or {}).get("backend") == "sycl":
             from serve.intel_backend import validate_config
             validate_config(generation_defaults, allow_uninstalled=True)
@@ -3632,6 +3634,13 @@ class Service:
             validate_intel_executable(generation_defaults, allow_legacy=True)
             self.backend = "sycl"
             self.intel_profile = generation_defaults.get("intel_profile", "generic")
+            from serve.intel_gemma_mtp import configured
+            self.intel_gemma_mtp = configured(generation_defaults)
+            if self.intel_gemma_mtp:
+                from serve.intel_gemma_mtp import resolution, validate_actual
+                self.intel_gemma_mtp_resolved = resolution(generation_defaults)["resolved_mtp"]
+                if getattr(engine, "info", {}).get("backend") == "sycl":
+                    validate_actual(engine.info, self.intel_gemma_mtp_resolved)
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
         # Keep the configured family on the engine bundle so live model switches
         # cannot leave request validation using the previous model's family.
@@ -4079,6 +4088,9 @@ class Service:
                   "(a minute or two) ...", flush=True)
         try:
             self.engine.restart()
+            if self.intel_gemma_mtp:
+                from serve.intel_gemma_mtp import validate_actual
+                validate_actual(self.engine.info, self.intel_gemma_mtp_resolved)
         except Exception:
             if vision_started:
                 self.vision.unload()
@@ -7777,7 +7789,8 @@ def intel_feature_fields(svc) -> dict:
     model = canonical_model({"model_name": svc.model,
                              "arch": getattr(svc.engine, "_tinystrata_arch", None) or "qwen35moe"})
     images = svc.vision_available() and getattr(svc.engine, "info", {}).get("vision") == 1
-    return {"features": runtime_features(model, images=images)}
+    gemma_mtp = bool(getattr(svc, "intel_gemma_mtp", False))
+    return {"features": runtime_features(model, images=images, gemma_mtp=gemma_mtp)}
 
 
 def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
@@ -7888,6 +7901,9 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                     except (RuntimeError, OSError) as error:
                         print(f"[tinystrata] images are unavailable: {error}; continuing with text only", flush=True)
                 candidate.restart()
+                from serve.intel_gemma_mtp import configured, resolution, validate_actual
+                if configured(updated):
+                    validate_actual(candidate.info, resolution(updated)["resolved_mtp"])
                 if image_candidate is not None and candidate.info.get("vision") != 1:
                     raise ValueError("the native engine does not support image embeddings; rebuild TinyStrata")
                 with svc.install_lock:
@@ -7906,6 +7922,10 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                     svc.model, svc.sampling_defaults = name, defaults
                     svc.default_enable_thinking = updated.get("enable_thinking", True)
                     svc.default_max_tokens = updated.get("max_tokens", 32768)
+                    if updated.get("backend") == "sycl":
+                        from serve.intel_gemma_mtp import configured, resolution
+                        svc.intel_gemma_mtp = configured(updated)
+                        svc.intel_gemma_mtp_resolved = resolution(updated)["resolved_mtp"] if svc.intel_gemma_mtp else 0
                     svc.literals, svc.stop_ids = literals, stop_ids
                     svc.effort_end = bool(effort)
                     svc.last_request_at = time.time()
@@ -7924,7 +7944,23 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         print("[tinystrata] verified model" + (" and image encoder" if image_candidate is not None else "") +
               " loaded; inference API ready", flush=True)
 
-    if cfg.get("backend") == "sycl" and cfg.get("vision_mode", "no") != "no" and projector_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name")) is not None:
+    from serve.intel_gemma_mtp import configured as gemma_mtp_configured
+    if cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and gemma_mtp_configured(cfg) and cfg.get("vision_mode", "no") != "no":
+        projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
+        assistant = cfg.get("draft_model")
+        svc.downloads = FixedGemma4BundleDownloader(directory, on_ready=activate,
+                    existing_paths=(existing,) if existing is not None else (),
+                    projector_paths=(Path(projector),) if projector else (),
+                    assistant_paths=(Path(assistant),) if assistant else ())
+    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and gemma_mtp_configured(cfg):
+        from serve.model_download import FIXED_GEMMA4_ASSISTANT
+        assistant = cfg.get("draft_model")
+        svc.downloads = FixedModelBundleDownloader(directory,
+                    on_ready=lambda target, draft: activate(target, None, draft),
+                    existing_paths=(existing,) if existing is not None else (),
+                    projector_paths=(Path(assistant),) if assistant else (),
+                    _manifests=(manifest_for_arch("gemma4", cfg.get("model_name")), FIXED_GEMMA4_ASSISTANT))
+    elif cfg.get("backend") == "sycl" and cfg.get("vision_mode", "no") != "no" and projector_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name")) is not None:
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         svc.downloads = FixedModelBundleDownloader(directory, on_ready=activate,
                     existing_paths=(existing,) if existing is not None else (),

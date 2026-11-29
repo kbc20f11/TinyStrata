@@ -46,6 +46,9 @@ class IntelBackendPolicy(unittest.TestCase):
             for extra in (("--mtp", "1"), ("--kv-type", "fp32"), ("--verify-graph",), ("--decode-dp4a",)):
                 if model == intel.CLOVER_MODEL and extra == ("--decode-dp4a",):
                     continue
+                if model == intel.GEMMA_MODEL and extra == ("--mtp", "1"):
+                    # Depth is admitted only by the probed v3 native contract.
+                    continue
                 cfg = configuration(*extra, arch=intel.MODEL_ARCHES[model], model_name=model,
                                     intel_profile=intel.MODEL_PROFILES[model])
                 before = deepcopy(cfg)

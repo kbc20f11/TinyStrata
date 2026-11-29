@@ -18,17 +18,28 @@ struct Sampling {
     uint64_t seed = 0;
     bool clover = false;
 };
+struct Scratch {
+    std::vector<float> adjusted;
+    std::vector<int> candidates;
+};
 
 // A compact draft supplies sorted unique real token IDs, one per logit. A null
 // mapping retains the full-vocabulary engine's original policy and tie order.
 inline speculative_distribution::Distribution sampling_distribution(const float* logits, int count, const Sampling& s,
                                                                      const std::vector<int>& history,
-                                                                     const int32_t* token_ids = nullptr) {
+                                                                     const int32_t* token_ids = nullptr, Scratch* scratch = nullptr) {
     namespace hp = host_profile;
     const bool compact = token_ids != nullptr && !hp::force_target;
     hp::Scope profile_total(compact ? hp::DraftTotal : hp::TargetTotal);
     auto phase_start = hp::now();
-    std::vector<float> values(logits, logits + count);
+    Scratch local;
+    auto& buffers = scratch ? *scratch : local;
+    const bool needs_penalties=s.clover||(s.last_n&&(s.repeat!=1||s.frequency!=0||s.presence!=0));
+    const float* values=logits;
+    if(!scratch||needs_penalties){
+        buffers.adjusted.assign(logits,logits+count);
+        values=buffers.adjusted.data();
+    }
     auto phase_end = hp::now();
     hp::add(compact ? hp::DraftCopy : hp::TargetCopy, phase_start, phase_end);
     phase_start = phase_end;
@@ -38,7 +49,7 @@ inline speculative_distribution::Distribution sampling_distribution(const float*
         controls.presence = s.presence;
         controls.frequency = s.frequency;
         controls.repetition = s.repeat;
-        strata::qwen35::clover_decode::apply_penalties(values, history, controls);
+        strata::qwen35::clover_decode::apply_penalties(buffers.adjusted, history, controls);
     } else if (s.last_n && (s.repeat != 1 || s.frequency != 0 || s.presence != 0)) {
         std::map<int, int> counts;
         const size_t first = s.last_n < 0 || size_t(s.last_n) >= history.size() ? 0 : history.size() - size_t(s.last_n);
@@ -50,7 +61,7 @@ inline speculative_distribution::Distribution sampling_distribution(const float*
                 if (position == token_ids + count || *position != id) continue;
                 row = size_t(position - token_ids);
             }
-            float& value = values[row];
+            float& value = buffers.adjusted[row];
             value = value > 0 ? value / s.repeat : value * s.repeat;
             value -= seen * s.frequency + s.presence;
         }
@@ -59,12 +70,13 @@ inline speculative_distribution::Distribution sampling_distribution(const float*
     hp::add(compact ? hp::DraftPenalties : hp::TargetPenalties, phase_start, phase_end);
     phase_start = phase_end;
     if (s.temperature <= 0) {
-        const int row = int(std::max_element(values.begin(), values.end()) - values.begin());
+        const int row = int(std::max_element(values, values+count)-values);
         hp::add(compact ? hp::DraftRank : hp::TargetRank, phase_start, hp::now());
         return {{token_ids ? token_ids[row] : row}, {1.}};
     }
     const int k = std::min(s.top_k > 0 ? s.top_k : 64, count);
-    std::vector<int> indices(size_t(count), 0);
+    auto& indices=buffers.candidates;
+    indices.resize(size_t(count));
     for (int i = 0; i < count; ++i) indices[size_t(i)] = i;
     phase_end = hp::now();
     hp::add(compact ? hp::DraftIndices : hp::TargetIndices, phase_start, phase_end);
@@ -85,15 +97,18 @@ inline speculative_distribution::Distribution sampling_distribution(const float*
         if (cumulative >= s.top_p) { keep = i + 1; break; }
     }
     keep = std::max(1, keep);
-    indices.resize(size_t(keep)); probabilities.resize(size_t(keep));
-    if (token_ids) for (int& id : indices) id = token_ids[id];
+    probabilities.resize(size_t(keep));
+    std::vector<int> ranked;
+    if(scratch)ranked.assign(indices.begin(),indices.begin()+keep);
+    else{indices.resize(size_t(keep));ranked=std::move(indices);}
+    if (token_ids) for (int& id : ranked) id = token_ids[id];
     hp::add(compact ? hp::DraftFilter : hp::TargetFilter, phase_start, hp::now());
-    return {std::move(indices), std::move(probabilities)};
+    return {std::move(ranked), std::move(probabilities)};
 }
 
 inline int sample(const float* logits, int count, const Sampling& s, const std::vector<int>& history,
-                  std::mt19937_64& rng, const int32_t* token_ids = nullptr) {
-    const auto distribution = sampling_distribution(logits, count, s, history, token_ids);
+                  std::mt19937_64& rng, const int32_t* token_ids = nullptr, Scratch* scratch = nullptr) {
+    const auto distribution = sampling_distribution(logits, count, s, history, token_ids,scratch);
     host_profile::Scope draw(token_ids ? host_profile::DraftDraw : host_profile::TargetDrawVerify);
     return s.temperature <= 0 ? distribution.tokens[0] : distribution.draw(rng);
 }

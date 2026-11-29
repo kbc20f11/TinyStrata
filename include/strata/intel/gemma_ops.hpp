@@ -20,10 +20,12 @@ class GemmaAttention {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
     // Each model selects split PV independently of its prefill path.
-    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false);
+    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false,int verification_rows=1);
     ~GemmaAttention();
     unsigned take_attention_usage();
-    // Explicit private decode candidate; false retains the original QK path.
+    // Decode GQA also shares keys across heads within each verification
+    // row when admitted by verification_rows; false keeps the original QK.
+    // Whole-image calls and ordinary prefill retain their existing paths.
     sycl::event run(const float* queries,GemmaKv,float* output,int heads,int position,int tokens,float scale=1.f,bool whole_image=false,bool decode_gqa=false);
 };
 }

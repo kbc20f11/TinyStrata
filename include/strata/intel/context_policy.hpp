@@ -60,7 +60,8 @@ inline void q8_cache(Footprint& p,uint64_t cells,bool shared=false,uint64_t copi
 struct GemmaSpec {
     uint64_t chunk=512,width=2816,vocabulary=262144,heads=16,full_dim=512,swa_dim=256;
     uint64_t dense_ff=2112,experts=128,picks=8,expert_ff=704,window=1024;
-    bool mkl=true,pv_split=false,vision=false;
+    uint64_t logit_rows=1;
+    bool mkl=true,pv_split=false,vision=false,verify_dp4a=false;
 };
 inline Footprint gemma(uint64_t c,const GemmaSpec& s={}){
     Footprint p;const auto n=gemma_vision::workspace(s.chunk,c,s.vision);
@@ -75,15 +76,19 @@ inline Footprint gemma(uint64_t c,const GemmaSpec& s={}){
     p.allocation(mul(mul(n,s.picks),s.expert_ff),4);
     p.allocation(mul(mul(n,s.picks),s.width),4);
     p.allocation(mul(n,s.experts),4);p.allocation(mul(n,s.picks),4);p.allocation(mul(n,s.picks),4);
-    p.allocation(n,4,true);p.allocation(1,4,true);p.allocation(s.vocabulary,4,true);
+    p.allocation(n,4,true);p.allocation(1,4,true);p.allocation(mul(s.vocabulary,s.logit_rows),4,true);
     p.allocation(s.experts,4);p.allocation(mul(n,s.experts),4);
     const auto tiles=add(add(mul(n,s.picks),3)/4,s.experts);
     p.allocation(tiles,4,false,2);p.allocation(1,4);
     p.own();
     const auto expansion=std::max(mul(mul(sliding,8),s.swa_dim),mul(mul(c,2),s.full_dim));
     attention(p,c,s.chunk,s.heads,s.full_dim,expansion,s.mkl);
-    if(s.pv_split)p.allocation(mul(mul(s.heads,add(c,255)/256),s.full_dim),4);
+    if(s.pv_split)p.allocation(mul(mul(mul(s.heads,add(c,255)/256),s.full_dim),s.logit_rows),4);
     if(s.mkl)gemm(p,1,s.chunk);
+    if(s.verify_dp4a){
+        p.allocation(512*8192,1);p.allocation(512*8192/32,4);p.allocation(1,4,true);
+        p.allocation(2048,4);p.allocation(512,4);p.allocation(16,1);p.allocation(256,4);p.allocation(128,1);
+    }
     // One bounded ordinary-host turn snapshot; full-attention KV remains in
     // its original arena. This is RAM/commit admission, never WDDM residency.
     p.host(gemma_prefix::snapshot_bytes(sliding,8,s.swa_dim,25));

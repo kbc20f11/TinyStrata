@@ -51,6 +51,7 @@ SYCL_ESIMD_FUNCTION ESIMD_INLINE U duplicate_octets(es::simd<uint8_t, 8> values)
     return U(repeated);
 }
 template<int Type> constexpr size_t row_bytes(size_t width) {
+    if constexpr (Type == 2) return width / 32 * 18;
     if constexpr (Type == 8) return width / 32 * 34;
     if constexpr (Type == 10) return width / 256 * 84;
     if constexpr (Type == 11) return width / 256 * 110;
@@ -191,7 +192,28 @@ template<int Type, int Tile, bool Grouped = false> sycl::event product(sycl::que
             }
         } else if (ids) input_rows[0] = int(separate ? pick : pick / picks);
         U columns(0, 4);
-        if constexpr (Type == 10 || Type == 11 || Type == 12) {
+        if constexpr (Type == 2) {
+            // Two original Q4_0 blocks supply64 coefficients. Load their
+            // sixteen packed bytes each once, skip the intervening FP16
+            // scales, and duplicate only register words for upper nibbles.
+            U packed_offsets(2,2);
+            packed_offsets+=(U(0,1)>>3)*2;
+            for(size_t base=0;base<size_t(width);base+=64){
+                const uint8_t* pair=w+(base/32)*18;
+                auto halves=cached<uint16_t,lanes>(reinterpret_cast<const uint16_t*>(pair),packed_offsets);
+                auto packed_words=halves.template bit_cast_view<uint32_t>().read();
+                U repeated;
+                repeated.template select<4,1>(0)=packed_words.template select<4,1>(0);
+                repeated.template select<4,1>(4)=packed_words.template select<4,1>(0);
+                repeated.template select<4,1>(8)=packed_words.template select<4,1>(4);
+                repeated.template select<4,1>(12)=packed_words.template select<4,1>(4);
+                const U nibble=(repeated>>(((columns&31)>>4)*4))&0x0f0f0f0fu;
+                const U packed=((nibble|0x80808080u)-0x08080808u)^0x80808080u;
+                F dw(half_scalar(pair));
+                dw.merge(F(half_scalar(pair+18)),columns>=32);
+                accumulate<Tile>(sum,packed,dw,x,dx,base,width,tile_tokens,input_rows);
+            }
+        } else if constexpr (Type == 10 || Type == 11 || Type == 12) {
             for (size_t base = 0; base < size_t(width); base += 64) {
                 const uint8_t* block = w + (base / 256) * (Type == 10 ? 84 : Type == 11 ? 110 : 144);
                 U col = columns + uint32_t(base % 256);
@@ -341,12 +363,14 @@ struct DecodeDp4a::Impl {
     uint32_t *iq2 = nullptr, *iq3 = nullptr, *iq3xxs = nullptr;
     uint8_t* iq_signs = nullptr;
     sycl::event quantization;
-    explicit Impl(sycl::queue& queue, bool windows, bool dense_split_k) : q(queue), xmx(windows) {
+    explicit Impl(sycl::queue& queue, bool windows, bool dense_split_k)
+        : q(queue), xmx(windows) {
 #ifndef TINYSTRATA_INTEL_INT8_XMX
         if (xmx || dense_split_k) throw std::runtime_error("INT8 XMX requires TINYSTRATA_INTEL_INT8_XMX=ON");
 #endif
         try {
-            input = sycl::malloc_device<int8_t>(512 * 8192, q); scales = sycl::malloc_device<float>(512 * 8192 / 32, q);
+            input = sycl::malloc_device<int8_t>(512 * 8192, q);
+            scales = sycl::malloc_device<float>(512 * 8192 / 32, q);
             error = sycl::malloc_shared<int32_t>(1, q);
             if (dense_split_k) dense_partials = sycl::malloc_device<float>(4 * 8 * 8192, q);
             iq2 = sycl::malloc_device<uint32_t>(2048, q); iq3 = sycl::malloc_device<uint32_t>(512, q); iq4 = sycl::malloc_device<int8_t>(16, q);
@@ -366,12 +390,21 @@ struct DecodeDp4a::Impl {
     }
     ~Impl() { release(); }
 };
-DecodeDp4a::DecodeDp4a(sycl::queue& q, bool windows, bool dense_split_k) : impl_(std::make_unique<Impl>(q, windows, dense_split_k)) {}
+DecodeDp4a::DecodeDp4a(sycl::queue& q, bool windows, bool dense_split_k)
+    : impl_(std::make_unique<Impl>(q, windows, dense_split_k)) {}
 DecodeDp4a::~DecodeDp4a() = default;
 bool DecodeDp4a::valid() const noexcept { return impl_->error[0] == 0; }
 sycl::event DecodeDp4a::quantization_event() const { return impl_->quantization; }
-sycl::event DecodeDp4a::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens) {
-    return selected(type, weights, nullptr, 1, input, output, rows, width, false, tokens);
+sycl::event DecodeDp4a::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens,
+    bool allow_q4_0, bool gemma_xmx) {
+#ifdef TINYSTRATA_INTEL_INT8_XMX
+    if(gemma_xmx&&allow_q4_0&&type==2&&tokens>=2&&tokens<=4&&width>=32&&width<=8192&&width%32==0&&rows>=1){
+        auto& p=*impl_;
+        p.quantization=quantize_decode_input(p.q,input,p.input,p.scales,width,tokens,p.error);
+        return q4_0_xmx_dense(p.q,weights,p.input,p.scales,output,rows,width,tokens);
+    }
+#endif
+    return selected(type, weights, nullptr, 1, input, output, rows, width, false, tokens, allow_q4_0);
 }
 sycl::event DecodeDp4a::dense_interleaved_q6(const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens, bool split_k, sycl::event* compute_stage) {
 #ifdef TINYSTRATA_INTEL_INT8_XMX
@@ -399,29 +432,31 @@ sycl::event DecodeDp4a::selected_vocabulary_q6(const uint8_t* weights, const flo
 #endif
 }
 sycl::event DecodeDp4a::selected(int type, const uint8_t* weights, const int32_t* ids, int picks,
-    const float* input, float* output, int rows, int width, bool separate, int tokens) {
+    const float* input, float* output, int rows, int width, bool separate, int tokens, bool allow_q4_0) {
     auto& p = *impl_;
-    if (rows < 1 || width < 64 || width > 8192 || width % 64 || (type != 8 && width % 256) || picks < 1 || picks > 8 || tokens < 1 || tokens > 8 || (!ids && (picks != 1 || separate)))
+    if(type==2&&!allows_gemma_q4_0(type,allow_q4_0))throw std::invalid_argument("Q4_0 DP4A requires explicit Gemma opt-in");
+    if (rows < 1 || width < 64 || width > 8192 || width % 64 || (type != 8 && type != 2 && width % 256) || picks < 1 || picks > 8 || tokens < 1 || tokens > 8 || (!ids && (picks != 1 || separate)))
         throw std::invalid_argument("Invalid DP4A matrix shape");
     p.quantization = quantize_decode_input(p.q, input, p.input, p.scales, width, separate ? picks * tokens : tokens, p.error);
 #define PRODUCT(T,Tile) product<T,Tile>(p.q, weights, p.input, p.scales, ids, picks, tokens, output, rows, width, separate, p.iq2, p.iq3, p.iq4, p.iq3xxs, p.iq_signs)
 #define RUN(T) ((!ids && tokens > 4) ? PRODUCT(T,8) : (!ids && tokens > 1) ? PRODUCT(T,4) : PRODUCT(T,1))
-    switch (type) { case 8: return RUN(8); case 10: return RUN(10); case 11: return RUN(11); case 12: return RUN(12); case 14: return RUN(14); case 18: return RUN(18); case 21: return RUN(21); case 22: return RUN(22); case 23: return RUN(23);
+    switch (type) { case 2: return RUN(2); case 8: return RUN(8); case 10: return RUN(10); case 11: return RUN(11); case 12: return RUN(12); case 14: return RUN(14); case 18: return RUN(18); case 21: return RUN(21); case 22: return RUN(22); case 23: return RUN(23);
         default: throw std::invalid_argument("Unsupported DP4A weight type"); }
 #undef RUN
 #undef PRODUCT
 }
 sycl::event DecodeDp4a::grouped(int type, const uint8_t* weights, ExpertPlan plan,
-    const float* input, float* output, int rows, int width, bool separate, bool interleaved, bool large_prefill_packed) {
+    const float* input, float* output, int rows, int width, bool separate, bool interleaved, bool large_prefill_packed, bool allow_q4_0) {
     auto& p = *impl_;
+    if(type==2&&!allows_gemma_q4_0(type,allow_q4_0))throw std::invalid_argument("Grouped Q4_0 DP4A requires explicit Gemma opt-in");
     bool xmx_shape = false;
 #ifdef TINYSTRATA_INTEL_INT8_XMX
-    xmx_shape = p.xmx && q8_xmx_supports(type);
+    xmx_shape = p.xmx && q8_xmx_supports(type,allow_q4_0);
 #endif
     if (large_prefill_packed && (!xmx_shape || plan.tile_width != 4 ||
         !moe_route_policy::measured_projection(type,rows,width,separate,interleaved,plan.tokens,plan.experts,plan.picks)))
         throw std::invalid_argument("Unsupported adaptive packed MoE projection");
-    if (rows < 1 || width < 64 || width > 8192 || width % 64 || (type != 8 && width % 256) ||
+    if (rows < 1 || width < 64 || width > 8192 || width % 64 || (type != 8 && type != 2 && width % 256) ||
         plan.picks < 1 || plan.picks > 8 || plan.tokens < 1 || plan.tokens > 1024 || plan.experts < 1 || plan.experts > 256 ||
         (plan.tile_width != 2 && plan.tile_width != 4 && !(plan.tile_width == 1 && xmx_shape)) || (interleaved && (!xmx_shape || rows % 16 || plan.tile_width == 2)) ||
         size_t(plan.tokens) * (separate ? plan.picks : 1) * width > 512 * 8192)
@@ -429,11 +464,11 @@ sycl::event DecodeDp4a::grouped(int type, const uint8_t* weights, ExpertPlan pla
     p.quantization = quantize_decode_input(p.q, input, p.input, p.scales, width, separate ? plan.picks * plan.tokens : plan.tokens, p.error);
 #ifdef TINYSTRATA_INTEL_INT8_XMX
     if (xmx_shape && (plan.tile_width == 1 || plan.tile_width == 4))
-        return q8_xmx_product(p.q, type, weights, p.input, p.scales, output, rows, width, plan, separate, p.iq2, p.iq3, interleaved, p.iq3xxs, p.iq_signs, large_prefill_packed);
+        return q8_xmx_product(p.q, type, weights, p.input, p.scales, output, rows, width, plan, separate, p.iq2, p.iq3, interleaved, p.iq3xxs, p.iq_signs, large_prefill_packed, allow_q4_0);
 #endif
 #define GROUP_PRODUCT(T,Tile) product<T,Tile,true>(p.q, weights, p.input, p.scales, nullptr, plan.picks, plan.tokens, output, rows, width, separate, p.iq2, p.iq3, p.iq4, p.iq3xxs, p.iq_signs, plan)
 #define RUN(T) (plan.tile_width == 2 ? GROUP_PRODUCT(T,2) : GROUP_PRODUCT(T,4))
-    switch (type) { case 8: return RUN(8); case 10: return RUN(10); case 11: return RUN(11); case 12: return RUN(12); case 14: return RUN(14); case 18: return RUN(18); case 21: return RUN(21); case 22: return RUN(22); case 23: return RUN(23);
+    switch (type) { case 2: return RUN(2); case 8: return RUN(8); case 10: return RUN(10); case 11: return RUN(11); case 12: return RUN(12); case 14: return RUN(14); case 18: return RUN(18); case 21: return RUN(21); case 22: return RUN(22); case 23: return RUN(23);
         default: throw std::invalid_argument("Unsupported grouped DP4A weight type"); }
 #undef RUN
 #undef GROUP_PRODUCT

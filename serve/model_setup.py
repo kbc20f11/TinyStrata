@@ -120,7 +120,15 @@ def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
                           required_types=required, allow_legacy=allow_legacy,
                           requested_context="auto" if requested_context is None else requested_context,
                           require_images=cfg.get("vision_mode", "no") in ("gpu", "cpu"))
-    launch = engine_args(cfg, allow_uninstalled=True)
+    launch_cfg = cfg
+    if model == "gemma-4-26b-a4b-it":
+        from serve.intel_gemma_mtp import bind, policy
+        from serve.intel_capabilities import supports_gemma_mtp
+        selected = policy(cfg)
+        if selected["mode"] == "explicit" and selected["depth"] and not supports_gemma_mtp(proof.report):
+            raise ValueError("The selected Intel runtime does not declare Gemma assistant MTP")
+        launch_cfg = bind(cfg, proof)
+    launch = engine_args(launch_cfg, allow_uninstalled=True)
     if "--prefill-mkl" in launch and not proof.report.get("build", {}).get("mkl") and not proof.legacy:
         raise ValueError("The selected Intel runtime does not compile the requested MKL path")
     kv = launch[launch.index("--kv-type") + 1]
@@ -400,9 +408,50 @@ def configure_vision(cfg: dict, model: Path, *, projector: Path | None = None,
 def configure_assistant(cfg: dict, *, assistant: Path | None = None, verified: bool = False) -> dict:
     """Attach only the matching pinned QAT assistant to Gemma's native MTP path."""
     if cfg.get("backend") == "sycl":
-        if assistant is not None or cfg.get("draft_model") or "--draft-model" in cfg.get("args", []):
-            raise ValueError("Intel target-only text does not support an assistant model")
-        return cfg
+        if cfg.get("model_name") != "gemma-4-26b-a4b-it":
+            if assistant is not None or cfg.get("draft_model") or "--draft-model" in cfg.get("args", []):
+                raise ValueError("Intel target-only text does not support an assistant model")
+            return cfg
+        from serve.intel_gemma_mtp import (POLICY, ASSISTANT, bind, policy, configured,
+                                          assistant_path, verify_assistant, resolution)
+        new = bind(cfg, validate_intel_executable(cfg))
+        new["args"] = list(cfg["args"])
+        new[POLICY] = policy(cfg)
+        if not configured(new):
+            if assistant is not None or cfg.get("draft_model") or "--draft-model" in cfg.get("args", []):
+                raise ValueError("Intel target-only runtime does not declare a Gemma assistant")
+            new.pop(ASSISTANT, None)
+            return new
+        if assistant is not None:
+            new["draft_model"] = str(assistant)
+            if "--draft-model" in new["args"]:
+                at = new["args"].index("--draft-model")
+                del new["args"][at:at + 2]
+        path = assistant_path(new)
+        new["draft_model"] = str(path)
+        evidence, reason = verify_assistant(new, verified=verified)
+        if evidence is None:
+            new.pop(ASSISTANT, None)
+            new["intel_gemma_mtp_unavailable_reason"] = reason
+        else:
+            new[ASSISTANT] = evidence
+            new.pop("intel_gemma_mtp_unavailable_reason", None)
+        depth = resolution(new)["requested_mtp"]
+        args = new["args"]
+        if "--mtp" in args:
+            args[args.index("--mtp") + 1] = str(depth)
+        else:
+            args.extend(("--mtp", str(depth)))
+        if evidence is not None and "--draft-model" not in args:
+            args.extend(("--draft-model", str(path)))
+        new["intel_gemma_mtp_resolution"] = resolution(new)
+        if depth and evidence is None:
+            new["assistant_download_required"] = True
+            import sys
+            print(f"[tinystrata] Intel Gemma assistant unavailable: {reason}; using target-only MTP0", file=sys.stderr)
+        else:
+            new.pop("assistant_download_required", None)
+        return new
     if cfg.get("arch") != "gemma4":
         return cfg
     from serve.model_download import FIXED_GEMMA4_ASSISTANT as artifact

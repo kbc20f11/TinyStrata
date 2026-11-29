@@ -121,7 +121,7 @@ add_executable(tinystrata-intel src/intel/qwen_engine.cpp)
 target_link_libraries(tinystrata-intel PRIVATE tinystrata_intel strata_native_paths Threads::Threads)
 # Genuine Gemma target-only milestone, deliberately separate from Qwen dispatch.
 # Frontend/installer capability admission is added only after real-model gates.
-target_sources(tinystrata_intel PRIVATE src/intel/gemma_ops.cpp)
+target_sources(tinystrata_intel PRIVATE src/intel/gemma_ops.cpp src/intel/gemma_assistant.cpp)
 add_executable(tinystrata-intel-gemma4 src/intel/gemma_engine.cpp)
 target_link_libraries(tinystrata-intel-gemma4 PRIVATE tinystrata_intel strata_native_paths Threads::Threads)
 add_executable(intel_gemma_ops_test EXCLUDE_FROM_ALL tests/intel-gemma-ops.cpp)

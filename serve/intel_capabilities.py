@@ -22,7 +22,7 @@ import stat
 import subprocess
 from serve.intel_models import (MODEL_PROFILES, MODEL_CONTRACTS, TARGET_ONLY_MODELS,
                                 QWEN_ENGINE_MODELS, VISION_MODELS, VISION_MODEL_CONTRACTS,
-                                VISION_PROTOCOL, VISION_CONTRACT_VERSION)
+                                VISION_PROTOCOL, VISION_CONTRACT_VERSION, GEMMA_MODEL, GEMMA_MTP_CONTRACT)
 
 
 QWEN_MODEL = "qwen3.6-35b-a3b"
@@ -128,7 +128,8 @@ def _check_report(report):
         raise IntelCapabilityError("Intel experimental_model_contracts must describe declared model IDs")
     for model in TARGET_ONLY_MODELS.intersection(models):
         declared = contracts.get(model)
-        expected = (VISION_MODEL_CONTRACTS[model] if model in VISION_MODEL_CONTRACTS and
+        expected = (GEMMA_MTP_CONTRACT if model == GEMMA_MODEL and isinstance(declared, dict) and declared.get("version") == 3 else
+                    VISION_MODEL_CONTRACTS[model] if model in VISION_MODEL_CONTRACTS and
                     isinstance(declared, dict) and declared.get("version") == 2 else MODEL_CONTRACTS[model])
         if not isinstance(declared, dict) or set(declared) != set(expected):
             raise IntelCapabilityError(f"The Intel build lacks the explicit target-only contract for {model}")
@@ -136,6 +137,9 @@ def _check_report(report):
             raise IntelCapabilityError(f"Unsupported Intel model-specific capability contract for {model}")
         if declared["images"] and not report["images"]:
             raise IntelCapabilityError(f"The Intel build lacks image input declared for {model}")
+        if expected is GEMMA_MTP_CONTRACT and (report.get("assistant") is not True or
+                report["mtp"] is not True or report["experimental_mtp_max_depth"] != 3 or report.get("target_only") is not False):
+            raise IntelCapabilityError("Gemma MTP requires the explicit assistant/depth3 native contract")
         if not set(declared["kv_types"]) <= set(kv):
             raise IntelCapabilityError(f"The Intel build lacks the declared KV baseline for {model}")
     paths = report.get("weight_types")
@@ -228,6 +232,12 @@ def supports_images(report: dict, model: str) -> bool:
     if model in TARGET_ONLY_MODELS:
         return report.get("experimental_model_contracts", {}).get(model, {}).get("images") is True
     return True
+
+
+def supports_gemma_mtp(report: dict) -> bool:
+    """Compiled assistant support; the assistant file and UMA fit are separate."""
+    _check_report(report)
+    return report.get("experimental_model_contracts", {}).get(GEMMA_MODEL) == GEMMA_MTP_CONTRACT
 
 
 def configured_images(cfg: dict) -> bool:

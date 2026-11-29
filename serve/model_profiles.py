@@ -215,6 +215,9 @@ class ModelProfiles:
             args = result["args"]
             if (self._generic_intel or name in TARGET_ONLY_MODELS) and "--mtp" in args:
                 args[args.index("--mtp") + 1] = "0"
+            if name == "gemma-4-26b-a4b-it":
+                from serve.intel_gemma_mtp import POLICY
+                result[POLICY] = {"version": 1, "mode": "auto"}
             result.update(intel_profile="generic" if self._generic_intel else MODEL_PROFILES[name],
                           vision_mode="no",
                           sampling=tinyconfig.migrate_generation_settings(result)[0]["sampling"])
@@ -438,7 +441,8 @@ class ModelProfiles:
         profile = self.get(name)
         if self._intel:
             from serve.intel_models import VISION_MODELS
-            if assistant is not None or (projector is not None and profile.id not in VISION_MODELS):
+            from serve.intel_models import GEMMA_MODEL
+            if (assistant is not None and profile.id != GEMMA_MODEL) or (projector is not None and profile.id not in VISION_MODELS):
                 raise ValueError("This Intel model does not support the requested projector or assistant")
         saved = config.load(profile.path) if profile.path.is_file() else profile.config
         cfg = self._settings(saved, profile)

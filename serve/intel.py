@@ -3,7 +3,7 @@
 This does not migrate existing profiles or select Intel automatically. Model
 switching and persistent conversation snapshots are not enabled.
 Image input is opt-in and requires the matching Intel image encoder/projector.
-MTP is a separate experimental opt-in and defaults to zero.
+Gemma v3 enables its pinned assistant when available; older runtimes retain MTP0.
 """
 from __future__ import annotations
 
@@ -46,7 +46,8 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
     parser.add_argument("--verify-graph", action="store_true", help="candidate MTP verification command graphs")
     parser.add_argument("--kv-type", choices=("fp32", "int8"), default=None)
     parser.add_argument("--chunk", type=int, default=128)
-    parser.add_argument("--mtp", type=int, choices=tuple(range(8)), default=0)
+    parser.add_argument("--mtp", type=int, choices=tuple(range(8)), default=None)
+    parser.add_argument("--draft-model", type=Path, help="Pinned Gemma QAT assistant; requires a v3 native runtime")
     parser.add_argument("--draft-vocab", type=int, default=0, help="candidate exact-MTP proposal vocabulary size, 0 or 64..4096")
     parser.add_argument("--mtp-stochastic", action="store_true", help="candidate exact speculative rejection sampling")
     parser.add_argument("--decode-dp4a", action="store_true")
@@ -64,6 +65,8 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
     root = Path(__file__).resolve().parents[1]
     parser.add_argument("--work-dir", type=Path, default=root.with_name(root.name + "-work") / "intel-runtime")
     args = parser.parse_args(argv)
+    explicit_mtp = args.mtp
+    args.mtp = args.mtp or 0
     if os.name != "nt":
         parser.error("The Intel entry point currently requires native Windows")
     if not 1 <= args.port <= 65535 or args.device < 0 or not 1 <= args.chunk <= 1024 or args.max_tokens < 1:
@@ -167,6 +170,11 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
               "intel_profile": args.intel_profile or "generic", "cwd": str(root), "exe": str(args.exe.resolve()),
               "lib_dirs": [str(path.resolve()) for path in args.lib_dir],
               "args": [item for item in native_args if item != "--serve"]})
+        if selected == "gemma-4-26b-a4b-it":
+            from serve.intel_gemma_mtp import POLICY, explicit
+            cfg[POLICY] = {"version": 1, "mode": "auto"}
+            if explicit_mtp is not None:
+                cfg = explicit(cfg, explicit_mtp)
         validate_intel_executable(cfg, allow_legacy=selected == QWEN_MODEL)
         if args.vision_mode != "no":
             from serve.model_setup import configure_vision
@@ -175,6 +183,8 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
             cfg = configure_vision(cfg, args.model.resolve(), projector=args.mmproj.resolve())
             if not cfg.get("vision"):
                 parser.error("The projector or Intel image runtime did not pass validation")
+        from serve.model_setup import configure_assistant
+        cfg = configure_assistant(cfg, assistant=args.draft_model.resolve() if args.draft_model else None)
         native_args = engine_args(cfg)
         generation.update(cfg)
     engine = vision = httpd = service = None

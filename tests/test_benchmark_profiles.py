@@ -762,6 +762,7 @@ class IntelApplicationBenchmarkTests(unittest.TestCase):
                     '--config-dir', temp, '--output', str(output)]
             with patch.object(sys, 'argv', argv), \
                  patch('serve.model_setup.configure_vision', side_effect=self.configured_vision), \
+                 patch('serve.model_setup.configure_assistant', side_effect=lambda cfg: cfg), \
                  patch.object(bench, 'intel_runtime_build', return_value={'fixture': True}), \
                  patch.object(bench, 'Service', side_effect=AssertionError('No native service in a plan')):
                 bench.main()

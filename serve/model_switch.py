@@ -63,6 +63,7 @@ MODEL_FIELDS = (
     'slot_save_path', 'embeddings', 'conv_log', 'rate', 'live_reqs', 'history',
     'totals', 'last_timings', 'latencies', 'last_request_at', 'status',
     'vram_reserve', 'vram_reserve_asked', 'vision_held', 'last_image_at',
+    'intel_gemma_mtp', 'intel_gemma_mtp_resolved',
 )
 
 
@@ -212,7 +213,9 @@ class ModelSwitcher:
                 if self._intel:
                     from serve.intel_models import runtime_features
                     from serve.intel_capabilities import configured_images
-                    items[-1]['features'] = runtime_features(model, images=configured_images(self.profiles.get(model).config))
+                    from serve.intel_gemma_mtp import configured
+                    current = self.profiles.get(model).config
+                    items[-1]['features'] = runtime_features(model, images=configured_images(current), gemma_mtp=configured(current))
             return items
 
     def _library_conflict(self):
@@ -602,7 +605,8 @@ class ModelSwitcher:
         want_vision = profile.arch in ('qwen35moe', 'gemma4', 'clover_moe') and cfg.get('vision_mode', 'gpu') != 'no'
         if cfg.get('vision_download_required') or (want_vision and not cfg.get('vision')):
             raise ValueError('the image projector or vision executable is missing; download or build image support first')
-        if cfg.get('assistant_download_required'):
+        from serve.intel_gemma_mtp import configured as gemma_mtp_configured
+        if cfg.get('assistant_download_required') and not gemma_mtp_configured(cfg):
             raise ValueError('the matching Gemma QAT assistant is missing or invalid; download the model bundle first')
         if (api.gpu_list(cfg) or [0]) != (getattr(svc, 'gpu_indices', None) or [0]):
             raise ValueError('live switching requires both model profiles to use this server GPU')
@@ -694,6 +698,9 @@ class ModelSwitcher:
                 bundle.vision.startup_error = ''
         self._set_phase('loading')
         bundle.engine.restart(tries=1)
+        if bundle.fresh.intel_gemma_mtp:
+            from serve.intel_gemma_mtp import validate_actual
+            validate_actual(bundle.engine.info, bundle.fresh.intel_gemma_mtp_resolved)
         if bundle.vision is not None and bundle.engine.info.get('vision') != 1:
             raise ValueError('the selected engine does not support image embeddings')
 
@@ -881,7 +888,23 @@ class ModelSwitcher:
             # selected model and native processes are changed by start().
             self.prepare_download(model, path, projector, assistant)
 
-        if cfg.get('backend') == 'sycl' and cfg.get('vision_mode', 'no') != 'no' and projector_artifact is not None:
+        from serve.intel_gemma_mtp import configured as gemma_mtp_configured
+        if cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and gemma_mtp_configured(cfg) and cfg.get('vision_mode', 'no') != 'no':
+            projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
+            assistant = cfg.get('draft_model')
+            manager = FixedGemma4BundleDownloader(directory, on_ready=prepared,
+                                                 existing_paths=(existing,) if existing is not None else (),
+                                                 projector_paths=(Path(projector),) if projector else (),
+                                                 assistant_paths=(Path(assistant),) if assistant else ())
+        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and gemma_mtp_configured(cfg):
+            from serve.model_download import FIXED_GEMMA4_ASSISTANT
+            assistant = cfg.get('draft_model')
+            manager = FixedModelBundleDownloader(directory,
+                                                 on_ready=lambda target, draft: prepared(target, None, draft),
+                                                 existing_paths=(existing,) if existing is not None else (),
+                                                 projector_paths=(Path(assistant),) if assistant else (),
+                                                 _manifests=(artifact, FIXED_GEMMA4_ASSISTANT))
+        elif cfg.get('backend') == 'sycl' and cfg.get('vision_mode', 'no') != 'no' and projector_artifact is not None:
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             manager = FixedModelBundleDownloader(directory, on_ready=prepared,
                                                  existing_paths=(existing,) if existing is not None else (),

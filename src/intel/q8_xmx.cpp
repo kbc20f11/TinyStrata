@@ -83,26 +83,36 @@ template<int N> SYCL_ESIMD_FUNCTION ESIMD_INLINE U<N> signed_words(U<N> grid,U<N
         ((signs>>2)&1)*0xff0000u | ((signs>>3)&1)*0xff000000u;
     return (grid^mask)+(mask&0x01010101u);
 }
-template<int Type> constexpr int block_bytes() { return Type==14 ? 210 : Type==18 ? 98 : Type==21 ? 110 : 82; }
-template<int Type,int M=4,bool Interleaved=false,bool PackedIq=false> sycl::event run(sycl::queue& q, const uint8_t* weights,
+template<int Type> constexpr int block_bytes() { return Type==2 ? 18 : Type==14 ? 210 : Type==18 ? 98 : Type==21 ? 110 : 82; }
+template<int Type,int M=4,bool Interleaved=false,bool PackedIq=false,bool Dense=false> sycl::event run(sycl::queue& q, const uint8_t* weights,
     const int8_t* input, const float* scales, float* output, int rows, int width,
     ExpertPlan plan, bool separate, const uint32_t* iq2, const uint32_t* iq3,
     const uint32_t* iq3xxs, const uint8_t* iq_signs) {
-    constexpr int N=16,Step=Type==21 || Type==18 ? 32 : 16,Words=Step/4,Count=Words*N;
-    const size_t row_bytes=size_t(width/256)*block_bytes<Type>(), row_tiles=(rows+N-1)/N;
-    const int bound=std::min(plan.tokens*plan.picks,(plan.tokens*plan.picks+plan.tile_width-1)/plan.tile_width+plan.experts);
+    static_assert(!Dense||(Type==2&&!Interleaved&&!PackedIq));
+    constexpr int N=16,Block=Type==2?32:256,Step=Type==2 || Type==21 || Type==18 ? 32 : 16,Words=Step/4,Count=Words*N;
+    const size_t row_bytes=size_t(width/Block)*block_bytes<Type>(), row_tiles=(rows+N-1)/N;
+    const int bound=Dense?(plan.tokens+M-1)/M:
+        std::min(plan.tokens*plan.picks,(plan.tokens*plan.picks+plan.tile_width-1)/plan.tile_width+plan.experts);
     const size_t entries=row_tiles*bound;
     return q.parallel_for(sycl::nd_range<1>((entries+3)/4*4,4),[=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
         const size_t entry=it.get_global_linear_id();
         if(entry>=entries)return;
         const size_t tile=entry/row_tiles, first_row=(entry%row_tiles)*N;
-        if(tile>=size_t(plan.tiles[0]))return;
-        const size_t expert=size_t(plan.owners[tile]);
+        size_t expert=0;
+        if constexpr(!Dense){
+            if(tile>=size_t(plan.tiles[0]))return;
+            expert=size_t(plan.owners[tile]);
+        }
         const size_t storage_stride=Interleaved ? size_t(width/256)*((block_bytes<Type>()+3)/4*4) : row_bytes;
         const WeightView<Type,Interleaved> w{weights+(expert*rows+first_row)*storage_stride,uint32_t(row_bytes)};
         int input_rows[M]={}, output_slots[M]={};
         int count;
-        {
+        if constexpr(Dense){
+            const int first=int(tile)*M,left=plan.tokens-first;
+            count=left<M?left:M;
+#pragma unroll
+            for(int t=0;t<M;++t)if(t<count)input_rows[t]=output_slots[t]=first+t;
+        }else{
             const int first=plan.offsets[tile], left=plan.counts[expert]-first;
             count=left<M ? left : M;
 #pragma unroll
@@ -116,12 +126,27 @@ template<int Type,int M=4,bool Interleaved=false,bool PackedIq=false> sycl::even
         const auto weight_mask=row_index+uint32_t(first_row)<uint32_t(rows);
         F<M*N> sum(0);
         for(int base=0;base<width;base+=Step){
-            const int block=base/256, col=base%256, group=col/32;
+            const int block=base/Block, col=base%Block, group=col/32;
             U<Count> row_offset=row_index*uint32_t(row_bytes)+uint32_t(block*block_bytes<Type>());
             U<N> scale_offset=nr*uint32_t(row_bytes)+uint32_t(block*block_bytes<Type>());
             U<Count> packed;
             F<N> dw;
-            if constexpr(Type==14){
+            if constexpr(Type==2){
+                // Q4_0 is one FP16 scale and16 payload bytes per32 values.
+                // The low nibbles are columns0..15, high nibbles16..31.
+                // Two halfword gathers keep every18-byte block alignment-safe.
+                constexpr int half_words=Count/2;
+                const U<half_words> at(0,1),row=at%N;
+                const auto mask=row+uint32_t(first_row)<uint32_t(rows);
+                const U<half_words> offsets=row*uint32_t(row_bytes)+uint32_t(block*18+2)+(at/N)*4;
+                const U<half_words> payload=words<half_words>(w,offsets,mask);
+                const U<half_words> low=payload&0x0f0f0f0fu;
+                const U<half_words> high=(payload>>4)&0x0f0f0f0fu;
+                packed.template select<half_words,1>(0)=((low|0x80808080u)-0x08080808u)^0x80808080u;
+                packed.template select<half_words,1>(half_words)=((high|0x80808080u)-0x08080808u)^0x80808080u;
+                auto dh=read<uint16_t,N>(w,scale_offset,row_mask);
+                dw=F<N>(dh.template bit_cast_view<sycl::half>().read());
+            }else if constexpr(Type==14){
                 U<Count> c=column_word*4+uint32_t(col), segment=c>>7, part=(c&127)>>5, within=c&31;
                 U<Count> low=(words<Count>(w,row_offset+segment*64+(part&1)*32+within,weight_mask)>>((part>>1)*4))&0x0f0f0f0fu;
                 U<Count> high=(words<Count>(w,row_offset+128+segment*32+within,weight_mask)>>(part*2))&0x03030303u;
@@ -247,8 +272,11 @@ template<int Type,int M> sycl::event dispatch_expert_product(sycl::queue& q,cons
 }
 sycl::event q8_xmx_product(sycl::queue& q,int type,const uint8_t* weights,const int8_t* input,
     const float* scales,float* output,int rows,int width,ExpertPlan plan,bool separate,const uint32_t* iq2,const uint32_t* iq3,bool interleaved,
-    const uint32_t* iq3xxs,const uint8_t* iq_signs,bool large_prefill_packed){
-    if(!q.has_property<sycl::property::queue::in_order>()||rows<1||width<256||width%256||plan.tokens<1||plan.tokens>1024||
+    const uint32_t* iq3xxs,const uint8_t* iq_signs,bool large_prefill_packed,bool allow_q4_0){
+    if(type==2&&(!allow_q4_0||interleaved||large_prefill_packed))
+        throw std::invalid_argument("Q4_0 XMX requires explicit raw Gemma opt-in");
+    const bool bad_width=type==2?(width<32||width>8192||width%32):(width<256||width%256);
+    if(!q.has_property<sycl::property::queue::in_order>()||rows<1||bad_width||plan.tokens<1||plan.tokens>1024||
         plan.experts<1||plan.experts>256||(plan.tile_width!=4&&plan.tile_width!=1)||plan.picks<1||plan.picks>8)throw std::invalid_argument("Invalid INT8 XMX product geometry");
     if(interleaved && rows%16) throw std::invalid_argument("Interleaved experts need complete 16-row tiles");
     if(type==18 && (!iq3xxs || !iq_signs)) throw std::invalid_argument("IQ3_XXS XMX requires its grid and sign tables");
@@ -257,9 +285,23 @@ sycl::event q8_xmx_product(sycl::queue& q,int type,const uint8_t* weights,const 
         throw std::invalid_argument("Unsupported adaptive packed MoE projection");
 #define PRODUCT(T,M) dispatch_expert_product<T,M>(q,weights,input,scales,output,rows,width,plan,separate,iq2,iq3,interleaved,iq3xxs,iq_signs,large_prefill_packed)
 #define RUN(T) (plan.tile_width==1 ? PRODUCT(T,1) : PRODUCT(T,4))
-    switch(type){case 14:return RUN(14);case 18:return RUN(18);case 21:return RUN(21);case 22:return RUN(22);default:throw std::invalid_argument("Unsupported INT8 XMX GGUF type");}
+    switch(type){
+        case 2:return plan.tile_width==1
+            ?run<2,1,false,false>(q,weights,input,scales,output,rows,width,plan,separate,iq2,iq3,iq3xxs,iq_signs)
+            :run<2,4,false,false>(q,weights,input,scales,output,rows,width,plan,separate,iq2,iq3,iq3xxs,iq_signs);
+        case 14:return RUN(14);case 18:return RUN(18);case 21:return RUN(21);case 22:return RUN(22);default:throw std::invalid_argument("Unsupported INT8 XMX GGUF type");}
 #undef RUN
 #undef PRODUCT
+}
+sycl::event q4_0_xmx_dense(sycl::queue& q,const uint8_t* weights,const int8_t* input,
+    const float* scales,float* output,int rows,int width,int tokens){
+    if(!q.has_property<sycl::property::queue::in_order>()||!weights||!input||!scales||!output||
+       rows<1||width<32||width>8192||width%32||tokens<2||tokens>4)
+        throw std::invalid_argument("Q4_0 dense XMX requires raw weights and2..4 verifier rows");
+    // Host geometry only: Dense eliminates every device planner-pointer read.
+    ExpertPlan plan{};plan.experts=1;plan.tokens=tokens;plan.picks=1;plan.tile_width=4;
+    return run<2,4,false,false,true>(q,weights,input,scales,output,rows,width,plan,false,
+                                    nullptr,nullptr,nullptr,nullptr);
 }
 template<int M> sycl::event interleaved_q6_impl(sycl::queue& q,const uint8_t* source,const int8_t* x,const float* dx,float* y,int rows,int width,int tokens){
     if (!q.has_property<sycl::property::queue::in_order>() || rows < 1 || rows % 16 || width < 256 || width > 8192 || width % 256 || tokens < 1 || tokens > 8)

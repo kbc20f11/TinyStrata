@@ -142,6 +142,12 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
         raise ValueError("Expected at least one engine setting")
     checked = {key: check(key, value, cfg) for key, value in changes.items()}
     new = json.loads(json.dumps(cfg))
+    if "mtp" in checked and cfg.get("backend") == "sycl" and cfg.get("model_name") == "gemma-4-26b-a4b-it":
+        from serve.intel_gemma_mtp import POLICY, explicit
+        if checked["mtp"] is None:
+            new[POLICY] = {"version": 1, "mode": "auto"}
+        else:
+            new = explicit(new, checked["mtp"])
     if "expert_vram" in checked and value_of(cfg, "expert_vram") != checked["expert_vram"]:
         # A direct CLI/API GiB override is a new manual budget. The dedicated
         # percentage control adds its descriptor after applying that override.
@@ -164,6 +170,8 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
         # A saved explicit choice, including 512, must survive later migrations.
         new["chunk_policy_version"] = CHUNK_POLICY_VERSION
     changed = []
+    if new.get("intel_gemma_mtp_policy") != cfg.get("intel_gemma_mtp_policy"):
+        changed.append("mtp")
     for key, value in checked.items():
         if value_of(new, key) == value:
             continue
@@ -178,7 +186,8 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
         elif value is not None:
             args.extend((flag, str(value)))
         new["args"] = args
-        changed.append(key)
+        if key not in changed:
+            changed.append(key)
     return new, changed
 
 

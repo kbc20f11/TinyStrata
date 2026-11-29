@@ -481,7 +481,11 @@ def check_files(cfg: dict, *, allow_uninstalled: bool = False) -> None:
         for key, value in (("vision", cfg.get("inkling_vision")), ("drafter", args[args.index("--draft-model") + 1] if "--draft-model" in args else None)):
             if value and not (base / value).is_file():
                 raise ValueError(f"Inkling 2 Mini {key} file not found: {value}")
-    if cfg.get("arch") == "gemma4" and config.value_of(cfg, "mtp") not in (None, 0):
+    gemma_mtp = config.value_of(cfg, "mtp")
+    if cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4":
+        from serve.intel_gemma_mtp import resolution
+        gemma_mtp = resolution(cfg)["resolved_mtp"]
+    if cfg.get("arch") == "gemma4" and gemma_mtp not in (None, 0):
         args = cfg.get("args", [])
         name = args[args.index("--draft-model") + 1] if "--draft-model" in args[:-1] else ""
         path = Path(name) if name else None
