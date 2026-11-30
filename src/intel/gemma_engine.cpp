@@ -54,6 +54,7 @@ class GemmaEngine {
     const char* mtp_fallback_="none";
     bool logits_valid_=false,pv_split_=false,vision_=false,decode_gqa_=false;
     bool gpu_drafts_=false,exact_verify_dense_=false,q6_vocab_packed_=false;
+    bool q4_expert_slm_=false;
     std::shared_ptr<const gemma_vision::Input> pictures_;
     float *residual_=nullptr,*norm_=nullptr,*query_raw_=nullptr,*key_raw_=nullptr,*value_raw_=nullptr;
     float *query_=nullptr,*key_=nullptr,*value_=nullptr,*attended_=nullptr,*attention_out_=nullptr;
@@ -137,6 +138,7 @@ public:
         gpu_drafts_=arc_b390;
         exact_verify_dense_=arc_b390;
         q6_vocab_packed_=arc_b390;
+        q4_expert_slm_=arc_b390;
         if(const char* value=std::getenv("TINYSTRATA_INTEL_GEMMA_SPLIT_PV")){
             const std::string mode(value);
             if(!mode.empty()&&mode!="0"&&mode!="1")throw std::runtime_error("Gemma PV candidate accepts only0/1");
@@ -353,7 +355,12 @@ public:
             rms_norm(queue_,residual_,f32(p+"pre_ffw_norm_2.weight"),norm_,count,width,g.epsilon);
             ExpertPlan plan{counts_,slots_,owners_,offsets_,tiles_,g.experts,count,picks};
             if(count>=16&&count<=chunk_)plan_experts(queue_,ids_,plan);
-            expert_matrix(tensor(p+"ffn_gate_up_exps.weight"),plan,norm_,expert_gu_,2*ff,width,false,count);
+            const auto& gate_up=tensor(p+"ffn_gate_up_exps.weight");
+            if(q4_expert_slm_&&verify&&count>=2&&count<=4&&count<=chunk_&&width==2816&&(2*ff)%4==0&&
+                picks<=8&&gate_up.info.type==2&&gate_up.layout==WeightLayout::Original&&
+                reinterpret_cast<uintptr_t>(gate_up.data)%alignof(uint32_t)==0)
+                gemma_q4_expert_gate_up_slm(queue_,gate_up.data,ids_,norm_,expert_gu_,2*ff,count,picks);
+            else expert_matrix(gate_up,plan,norm_,expert_gu_,2*ff,width,false,count);
             gemma_geglu_packed(queue_,expert_gu_,expert_hidden_,ff,count*picks);
             expert_matrix(tensor(p+"ffn_down_exps.weight"),plan,expert_hidden_,expert_down_,width,ff,true,count);
             float *sum=expert_sum_;const float *down=expert_down_,*weight=weights_selected_;
@@ -366,8 +373,8 @@ public:
         if(final){
             const int rows=verify?count:1;
             rms_norm(queue_,residual_+size_t(count-rows)*width,f32("output_norm.weight"),norm_,rows,width,g.epsilon);
-            if(q6_vocab_packed_&&decoding&&!picture&&table.info.type==14&&width==2816&&
-                g.vocabulary%4==0&&rows>=1&&rows<=4&&reinterpret_cast<uintptr_t>(table.data)%alignof(uint32_t)==0)
+            if(q6_vocab_packed_&&verify&&table.info.type==14&&width==2816&&
+                g.vocabulary%4==0&&rows>=2&&rows<=4&&reinterpret_cast<uintptr_t>(table.data)%alignof(uint32_t)==0)
                 gemma_q6_vocab_packed(queue_,table.data,norm_,logits_,g.vocabulary,rows);
             else quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
             float* output=logits_;const float cap=g.softcap;

@@ -14,6 +14,9 @@ sycl::event gemma_head_norm_rope(sycl::queue&,const float* input,const float* we
 sycl::event gemma_store_q8(sycl::queue&,const float* key,const float* value,GemmaKv,int position,int tokens,int32_t* error);
 sycl::event gemma_geglu(sycl::queue&,const float* gate,const float* up,float* output,size_t count);
 sycl::event gemma_geglu_packed(sycl::queue&,const float* gate_up,float* output,int width,int rows);
+// Original Q4_0 Expert gate/up with width 2816 and four adjacent output rows.
+sycl::event gemma_q4_expert_gate_up_slm(sycl::queue&,const uint8_t* weights,const int32_t* expert_ids,
+    const float* input,float* output,int rows,int tokens,int picks);
 sycl::event gemma_route(sycl::queue&,const float* logits,const float* expert_scales,int32_t* ids,float* weights,
     int experts,int picks,int tokens,int embedding_width);
 // Original Q6_K layout, width 2816, four adjacent vocabulary rows per group.

@@ -327,6 +327,29 @@ void verify_dense(sycl::queue& q){
     std::printf("Gemma Q4_0 verifier and staged query 2/3/4-row bitwise and canary checks passed\n");
 }
 
+void staged_expert_gate_up(sycl::queue& q) {
+    constexpr int width=2816,rows=20,picks=8,experts=32;
+    Buffer<uint8_t> weights(q,size_t(experts)*rows*(width/32)*18);
+    constexpr uint16_t scales[]={0x0000,0x3000,0xb400,0x3800,0x0001,0x8001};
+    for(size_t block=0;block<weights.count/18;++block){
+        const uint32_t pattern=uint32_t(block)*2654435761u;
+        const uint16_t scale=scales[(pattern>>16)%6];
+        weights[block*18]=uint8_t(scale);
+        weights[block*18+1]=uint8_t(scale>>8);
+        for(int i=0;i<16;++i)weights[block*18+2+i]=uint8_t(pattern>>(i%16))^uint8_t(i*29);
+    }
+    for(int tokens=1;tokens<=4;++tokens){
+        Buffer<float> input(q,size_t(tokens)*width),original(q,size_t(tokens)*picks*rows),staged(q,original.count);
+        Buffer<int32_t> ids(q,tokens*picks);
+        for(size_t i=0;i<input.count;++i)input[i]=(int((i*13+i/31)%211)-105)*.00390625f;
+        for(int slot=0;slot<tokens*picks;++slot)ids[slot]=(slot*13+15)%experts;
+        si::selected_matvec(q,2,weights.data,ids.data,picks,input.data,original.data,rows,width,false,tokens);
+        si::gemma_q4_expert_gate_up_slm(q,weights.data,ids.data,input.data,staged.data,rows,tokens,picks).wait_and_throw();
+        require(std::memcmp(original.data,staged.data,staged.count*sizeof(float))==0,
+            "Staged expert gate/up changed FP32 output or token/pick placement");
+        weights.guards();input.guards();original.guards();staged.guards();ids.guards();
+    }
+}
 void vocab_q6(sycl::queue& q) {
     constexpr int width=2816,vocabulary=24,tokens=4;
     Buffer<uint8_t> weights(q,size_t(vocabulary)*(width/256)*210);
@@ -411,6 +434,7 @@ int main(int argc,char** argv){try{
     norm(q,64,8,3,64,true,false);norm(q,256,16,3,256,true,false);
     norm(q,512,16,3,512,true,true);norm(q,512,2,17,0,false,false);
     gelu(q);route(q);
+    staged_expert_gate_up(q);
     store(q,64,8,0,17,8);store(q,256,8,1024,1023,3);store(q,256,8,1024,1024,3);
     store(q,256,8,1024,4097,512);store(q,512,2,1024,2101,17);
     // Compare full-context rows 1..4 at split and launch thresholds and

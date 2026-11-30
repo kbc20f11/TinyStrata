@@ -30,6 +30,26 @@ float sum_eight_products(sycl::sub_group subgroup,const float (&acc)[8]) {
     return sycl::reduce_over_group(subgroup,sum,sycl::plus<float>());
 }
 template<int Tokens>
+void q4_gate_up_row(sycl::sub_group subgroup,const uint8_t* weight,const float* const (&input)[Tokens],
+    float* const (&output)[Tokens],int width) {
+    const size_t lane=subgroup.get_local_linear_id();
+    float acc[Tokens][8]={};
+    for(size_t base=lane*8;base<size_t(width);base+=128){
+#pragma unroll
+        for(size_t k=0;k<8;++k){
+            const float value=quant::value<2>(weight,base+k);
+#pragma unroll
+            for(int token=0;token<Tokens;++token)
+                acc[token][k]=sycl::fma(value,input[token][base+k],acc[token][k]);
+        }
+    }
+#pragma unroll
+    for(int token=0;token<Tokens;++token){
+        const float sum=sum_eight_products(subgroup,acc[token]);
+        if(lane==0)*output[token]=sum;
+    }
+}
+template<int Tokens>
 sycl::event q6_vocab_packed(sycl::queue& q,const uint8_t* weights,const float* input,float* output,int vocabulary) {
     constexpr size_t width=2816,vocab_per_group=4,group=16*vocab_per_group;
     constexpr size_t stride=(width/256)*sizeof(block_q6_K), words=vocab_per_group*stride/sizeof(uint32_t);
@@ -257,6 +277,35 @@ sycl::event gemma_geglu_packed(sycl::queue& q,const float* gu,float* output,int 
     ordered(q);if(width<1||rows<1)throw std::invalid_argument("Invalid packed Gemma GELU");
     return q.parallel_for(sycl::range<1>(size_t(width)*rows),[=](sycl::id<1> i){
         const size_t row=i[0]/width,col=i[0]%width;output[i]=gelu(gu[row*2*width+col])*gu[row*2*width+width+col];
+    });
+}
+sycl::event gemma_q4_expert_gate_up_slm(sycl::queue& q,const uint8_t* weights,const int32_t* ids,
+    const float* input,float* output,int rows,int tokens,int picks) {
+    ordered(q);
+    constexpr size_t width=2816,rows_per_group=4,group=16*rows_per_group;
+    constexpr size_t stride=(width/32)*sizeof(block_q4_0),words=rows_per_group*stride/sizeof(uint32_t);
+    static_assert(sizeof(block_q4_0)==18&&stride%sizeof(uint32_t)==0);
+    if(!weights||!ids||!input||!output||reinterpret_cast<uintptr_t>(weights)%alignof(uint32_t)||
+        rows<4||rows%4||tokens<1||tokens>4||picks<1||picks>8)
+        throw std::invalid_argument("Invalid staged Gemma Q4_0 Expert gate/up shape");
+    const size_t row_groups=size_t(rows)/rows_per_group;
+    return q.submit([&](sycl::handler& h){
+        sycl::local_accessor<uint32_t,1> packed(sycl::range<1>(words),h);
+        h.parallel_for(sycl::nd_range<1>(size_t(tokens)*picks*row_groups*group,group),
+            [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+            const size_t tile=it.get_group_linear_id();
+            const size_t slot=tile/row_groups,first_row=(tile%row_groups)*rows_per_group;
+            const size_t first_weight=(size_t(ids[slot])*rows+first_row)*stride;
+            const auto* source=reinterpret_cast<const uint32_t*>(weights+first_weight);
+            for(size_t i=it.get_local_linear_id();i<words;i+=group)packed[i]=source[i];
+            it.barrier(sycl::access::fence_space::local_space);
+            const auto subgroup=it.get_sub_group();
+            const size_t local_row=subgroup.get_group_linear_id();
+            const auto* local_bytes=reinterpret_cast<const uint8_t*>(packed.get_multi_ptr<sycl::access::decorated::no>().get());
+            const float* inputs[]={input+(slot/picks)*width};
+            float* outputs[]={output+slot*rows+first_row+local_row};
+            q4_gate_up_row(subgroup,local_bytes+local_row*stride,inputs,outputs,width);
+        });
     });
 }
 sycl::event gemma_route(sycl::queue& q,const float* logits,const float* escale,int32_t* ids,float* weights,
