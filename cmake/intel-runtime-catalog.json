@@ -57,22 +57,22 @@
   ],
   "artifacts": [
     {
-      "id": "b390-gemma4-gemma-4-26b-a4b-it-vision-grouped-pv-20261130",
+      "id": "b390-gemma4-gemma-4-26b-a4b-it-vision-verifier-tuning-20261201",
       "profile": "b390-gemma4",
       "model": "gemma-4-26b-a4b-it",
       "aot_target": "intel_gpu_ptl_h",
       "experimental": true,
-      "source_commit": "a34a62b3cf4c859cc9babf7f9a43030ec2290634",
-      "native_compile_commit": "a34a62b3cf4c859cc9babf7f9a43030ec2290634",
+      "source_commit": "cedece834ae39e3e78094a307c1fb5bc2c3422b5",
+      "native_compile_commit": "cedece834ae39e3e78094a307c1fb5bc2c3422b5",
       "encoder_source_commit": "783f6194903cea8a750fcc4f0b5533198ac64fe4",
       "encoder_compile_commit": "783f6194903cea8a750fcc4f0b5533198ac64fe4",
       "encoder_executable_sha256": "886abc9d61de75bb312578f7c5ac4356cb918ae4aa08d3a61d63f6a0837a2ab5",
       "vision": true,
-      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-gemma-grouped-pv-20261130/TinyStrata-intel-windows-x64-gemma4-ptl-h-vision-a34a62b.zip",
-      "bytes": 289825390,
-      "sha256": "d34614a918db6686e745ca64788503cb53e3a2b67dd5e8825675b1dc5b337d0e",
-      "manifest_sha256": "bab4e9ddc731fc87e480ed28c78dcc9d942437e24cbd8f8831695dba1d6ed405",
-      "executable_sha256": "af9255cf8757c60dd2260844d677fb38309c6990d43982884c4f23d406d77a68"
+      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-gemma-verifier-tuning-20261201/TinyStrata-intel-windows-x64-gemma4-ptl-h-vision-cedece8.zip",
+      "bytes": 289864565,
+      "sha256": "93472c9311481250adf5257923ae7aa32b6c83722d159650d67fa8fba5b4a437",
+      "manifest_sha256": "43b05aae7fdeb7993b4dfbdeb986749791cfbcdd08ac347e0fe7b7605f0a2701",
+      "executable_sha256": "a2a1d728e6c2947cb62f3137a71ac283654952d8a757ea15aeb2a12f76697b4d"
     },
     {
       "id": "b390-lfm25-lfm2.5-24b-a2b-20261128",
