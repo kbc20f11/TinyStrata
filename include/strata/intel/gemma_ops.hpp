@@ -26,6 +26,6 @@ public:
     // Decode GQA also shares keys across heads within each verification
     // row when admitted by verification_rows; false keeps the original QK.
     // Whole-image calls and ordinary prefill retain their existing paths.
-    sycl::event run(const float* queries,GemmaKv,float* output,int heads,int position,int tokens,float scale=1.f,bool whole_image=false,bool decode_gqa=false);
+    sycl::event run(const float* queries,GemmaKv,float* output,int heads,int position,int tokens,float scale=1.f,bool whole_image=false,bool decode_gqa=false,bool align_verify_rows=false);
 };
 }

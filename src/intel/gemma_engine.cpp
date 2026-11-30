@@ -3,7 +3,6 @@
 #include "strata/intel/gemma_model.hpp"
 #include "strata/intel/context_policy.hpp"
 #include "strata/intel/attention_usage.hpp"
-#include "strata/intel/decode_dp4a.hpp"
 #include "strata/intel/gemma_assistant.hpp"
 #include "strata/intel/gemma_ops.hpp"
 #include "strata/intel/gemma_turn_snapshot.hpp"
@@ -45,7 +44,6 @@ class GemmaEngine {
     std::unique_ptr<GemmaAttention> attention_;
     std::unique_ptr<GemmaTurnSnapshot> turn_;
     std::unique_ptr<GemmaAssistant> assistant_;
-    std::unique_ptr<DecodeDp4a> verify_dp4a_;
 #ifdef TINYSTRATA_INTEL_MKL
     std::unique_ptr<PrefillGemm> gemm_;
 #endif
@@ -53,7 +51,7 @@ class GemmaEngine {
     int requested_mtp_=0,mtp_=0,assistant_context_=0,logit_row_=0;
     const char* mtp_fallback_="none";
     bool logits_valid_=false,pv_split_=false,vision_=false,decode_gqa_=false;
-    bool gpu_drafts_=false,b390_verifier_=false;
+    bool gpu_drafts_=false;
     std::shared_ptr<const gemma_vision::Input> pictures_;
     float *residual_=nullptr,*norm_=nullptr,*query_raw_=nullptr,*key_raw_=nullptr,*value_raw_=nullptr;
     float *query_=nullptr,*key_=nullptr,*value_=nullptr,*attended_=nullptr,*attention_out_=nullptr;
@@ -76,19 +74,16 @@ class GemmaEngine {
     const float* f32(const std::string& name) const {
         const auto& t=tensor(name);if(t.info.type!=0)throw std::runtime_error("Expected F32 Gemma tensor "+name);return reinterpret_cast<const float*>(t.data);
     }
-    void matrix(const std::string& name,const float* input,float* output,int tokens,bool verification=false){
+    void matrix(const std::string& name,const float* input,float* output,int tokens){
         const auto& t=tensor(name);if(t.info.shape.size()!=2)throw std::runtime_error("Gemma dense matrix rank differs");
         const int rows=int(t.info.shape[1]),width=int(t.info.shape[0]);
         if(tokens>chunk_){for(int first=0;first<tokens;first+=chunk_)matrix(name,input+size_t(first)*width,output+size_t(first)*rows,std::min(chunk_,tokens-first));return;}
-        if(verification&&verify_dp4a_&&t.info.type==2){
-            verify_dp4a_->dense(2,t.data,input,output,rows,width,tokens,true,true);return;
-        }
 #ifdef TINYSTRATA_INTEL_MKL
         if(gemm_&&tokens>=16&&t.info.type!=0){gemm_->dense(int(t.info.type),t.data,input,output,rows,width,tokens);return;}
 #endif
         quantized_matmul(queue_,int(t.info.type),t.data,input,output,rows,width,tokens);
     }
-    void expert_matrix(const ResidentTensor& t,ExpertPlan plan,const float* input,float* output,int rows,int width,bool separate,int tokens,const int32_t* ids=nullptr,bool verify=false){
+    void expert_matrix(const ResidentTensor& t,ExpertPlan plan,const float* input,float* output,int rows,int width,bool separate,int tokens,const int32_t* ids=nullptr){
         if(!ids)ids=ids_;
         if(tokens>chunk_){
             for(int first=0;first<tokens;first+=chunk_){
@@ -99,10 +94,6 @@ class GemmaEngine {
             }
             return;
         }
-        if(verify&&verify_dp4a_&&t.info.type==2){
-            verify_dp4a_->grouped(int(t.info.type),t.data,plan,input,output,rows,width,separate,false,false,true);
-            return;
-        }
 #ifdef TINYSTRATA_INTEL_MKL
         if(gemm_&&tokens>=16){gemm_->selected(int(t.info.type),t.data,t.bytes/geometry_.experts,plan,input,output,rows,width,separate);return;}
 #endif
@@ -111,7 +102,7 @@ class GemmaEngine {
     }
     void add(const float* input,float* destination,size_t count){queue_.parallel_for(sycl::range<1>(count),[=](sycl::id<1> i){destination[i]+=input[i];});}
     void clear_target_workspace() noexcept {
-        turn_.reset();attention_.reset();verify_dp4a_.reset();
+        turn_.reset();attention_.reset();
 #ifdef TINYSTRATA_INTEL_MKL
         gemm_.reset();
 #endif
@@ -136,9 +127,6 @@ public:
         pv_split_=arc_b390;
         decode_gqa_=arc_b390;
         gpu_drafts_=arc_b390;
-#ifdef TINYSTRATA_INTEL_INT8_XMX
-        b390_verifier_=arc_b390;
-#endif
         if(const char* value=std::getenv("TINYSTRATA_INTEL_GEMMA_SPLIT_PV")){
             const std::string mode(value);
             if(!mode.empty()&&mode!="0"&&mode!="1")throw std::runtime_error("Gemma PV candidate accepts only0/1");
@@ -159,7 +147,6 @@ public:
             };
             const auto choose_target_only=[&]{
                 context_shape.logit_rows=1;
-                context_shape.verify_dp4a=false;
                 chosen=context_policy::select(context,g.model_context,remaining,device_.max_allocation,estimate);
             };
             if(requested_mtp_){
@@ -169,7 +156,6 @@ public:
                 if(error||bytes!=pinned_assistant_bytes)mtp_fallback_="assistant_missing";
                 else{
                     context_shape.logit_rows=uint64_t(requested_mtp_+1);
-                    context_shape.verify_dp4a=b390_verifier_;
                     auto forecast=estimate(context?uint64_t(context):context_policy::auto_quantum);
                     forecast.allocation(bytes,1,memory!=WeightMemory::Device);
                     if(!context_policy::fits(remaining,device_.max_allocation,forecast))mtp_fallback_="uma_budget";
@@ -237,7 +223,6 @@ public:
                     throw std::logic_error("Gemma context planner differs from actual engine allocations");
                 attention_=std::make_unique<GemmaAttention>(queue_,context_,chunk_,g.heads,g.full_dim,cache_elements,
                     prefill_mkl,pv_split_,int(context_shape.logit_rows));
-                if(context_shape.verify_dp4a)verify_dp4a_=std::make_unique<DecodeDp4a>(queue_,true);
 #ifdef TINYSTRATA_INTEL_MKL
                 if(prefill_mkl)gemm_=std::make_unique<PrefillGemm>(queue_,1,chunk_);
 #endif
@@ -315,7 +300,8 @@ public:
         if(cancelled&&cancelled->load())return nullptr;
         if(verify&&(!mtp_||!final||!decoding||count>mtp_+1||picture))throw std::logic_error("Invalid Gemma verification window");
         const auto& g=geometry_;const int width=g.width,picks=g.picks,ff=g.expert_ff,heads=g.heads;const size_t all=size_t(count)*width;
-        const bool group_verify=verify&&count>1&&verify_dp4a_;
+        // A speculative window must use the target's single-token math.
+        const bool grouped_attention = decoding && decode_gqa_;
         std::copy_n(tokens,count,input_ids_);*quant_error_=0;logits_valid_=false;
         const auto& table=tensor("token_embd.weight");float* residual=residual_;
         if(picture)queue_.memcpy(residual_,pictures_->embeddings.data()+picture->offset,all*sizeof(float));
@@ -327,16 +313,17 @@ public:
             if(cancelled&&cancelled->load()){queue_.wait_and_throw();reset();return nullptr;}
             const std::string p="blk."+std::to_string(l)+".";const int dim=g.dim(l),kv=g.kv_heads[l];
             rms_norm(queue_,residual_,f32(p+"attn_norm.weight"),norm_,count,width,g.epsilon);
-            matrix(p+"attn_q.weight",norm_,query_raw_,count,verify);matrix(p+"attn_k.weight",norm_,key_raw_,count,verify);
+            matrix(p+"attn_q.weight",norm_,query_raw_,count);matrix(p+"attn_k.weight",norm_,key_raw_,count);
             const float* raw_value=key_raw_;
-            if(g.sliding[l]){matrix(p+"attn_v.weight",norm_,value_raw_,count,verify);raw_value=value_raw_;}
+            if(g.sliding[l]){matrix(p+"attn_v.weight",norm_,value_raw_,count);raw_value=value_raw_;}
             const float* frequency=g.sliding[l]?nullptr:f32("rope_freqs.weight");
             gemma_head_norm_rope(queue_,query_raw_,f32(p+"attn_q_norm.weight"),query_,heads,dim,g.rotation(l),position_,count,g.epsilon,g.base(l),frequency);
             gemma_head_norm_rope(queue_,key_raw_,f32(p+"attn_k_norm.weight"),key_,kv,dim,g.rotation(l),position_,count,g.epsilon,g.base(l),frequency);
             gemma_head_norm_rope(queue_,raw_value,nullptr,value_,kv,dim,0,position_,count,g.epsilon,1.f);
             gemma_store_q8(queue_,key_,value_,cache_[l],position_,count,quant_error_);
-            attention_->run(query_,cache_[l],attended_,heads,position_,count,1.f,picture!=nullptr,decoding&&decode_gqa_);
-            matrix(p+"attn_output.weight",attended_,attention_out_,count,verify);
+            attention_->run(query_,cache_[l],attended_,heads,position_,count,1.f,picture!=nullptr,
+                grouped_attention,verify&&grouped_attention);
+            matrix(p+"attn_output.weight",attended_,attention_out_,count);
             rms_norm(queue_,attention_out_,f32(p+"post_attention_norm.weight"),norm_,count,width,g.epsilon);add(norm_,residual_,all);
             // Router, dense MLP and routed FFN read differently normalized
             // copies of this same post-attention residual.
@@ -344,15 +331,15 @@ public:
             matrix(p+"ffn_gate_inp.weight",router_input_,router_,count);
             gemma_route(queue_,router_,f32(p+"ffn_down_exps.scale"),ids_,weights_selected_,g.experts,picks,count,width);
             rms_norm(queue_,residual_,f32(p+"ffn_norm.weight"),norm_,count,width,g.epsilon);
-            matrix(p+"ffn_gate.weight",norm_,dense_gate_,count,verify);matrix(p+"ffn_up.weight",norm_,dense_up_,count,verify);
-            gemma_geglu(queue_,dense_gate_,dense_up_,dense_hidden_,size_t(count)*g.dense_ff);matrix(p+"ffn_down.weight",dense_hidden_,dense_out_,count,verify);
+            matrix(p+"ffn_gate.weight",norm_,dense_gate_,count);matrix(p+"ffn_up.weight",norm_,dense_up_,count);
+            gemma_geglu(queue_,dense_gate_,dense_up_,dense_hidden_,size_t(count)*g.dense_ff);matrix(p+"ffn_down.weight",dense_hidden_,dense_out_,count);
             rms_norm(queue_,dense_out_,f32(p+"post_ffw_norm_1.weight"),dense_norm_,count,width,g.epsilon);
             rms_norm(queue_,residual_,f32(p+"pre_ffw_norm_2.weight"),norm_,count,width,g.epsilon);
             ExpertPlan plan{counts_,slots_,owners_,offsets_,tiles_,g.experts,count,picks};
-            if((count>=16||group_verify)&&count<=chunk_)plan_experts(queue_,ids_,plan);
-            expert_matrix(tensor(p+"ffn_gate_up_exps.weight"),plan,norm_,expert_gu_,2*ff,width,false,count,nullptr,group_verify);
+            if(count>=16&&count<=chunk_)plan_experts(queue_,ids_,plan);
+            expert_matrix(tensor(p+"ffn_gate_up_exps.weight"),plan,norm_,expert_gu_,2*ff,width,false,count);
             gemma_geglu_packed(queue_,expert_gu_,expert_hidden_,ff,count*picks);
-            expert_matrix(tensor(p+"ffn_down_exps.weight"),plan,expert_hidden_,expert_down_,width,ff,true,count,nullptr,group_verify);
+            expert_matrix(tensor(p+"ffn_down_exps.weight"),plan,expert_hidden_,expert_down_,width,ff,true,count);
             float *sum=expert_sum_;const float *down=expert_down_,*weight=weights_selected_;
             queue_.parallel_for(sycl::range<1>(all),[=](sycl::id<1> i){const size_t token=i[0]/width,col=i[0]%width;float v=0;for(int k=0;k<picks;++k)v+=weight[token*picks+k]*down[(token*picks+k)*width+col];sum[i]=v;});
             rms_norm(queue_,expert_sum_,f32(p+"post_ffw_norm_2.weight"),expert_norm_,count,width,g.epsilon);add(dense_norm_,expert_norm_,all);
@@ -363,14 +350,11 @@ public:
         if(final){
             const int rows=verify?count:1;
             rms_norm(queue_,residual_+size_t(count-rows)*width,f32("output_norm.weight"),norm_,rows,width,g.epsilon);
-            if(verify&&verify_dp4a_)
-                verify_dp4a_->dense(int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
-            else quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
+            quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
             float* output=logits_;const float cap=g.softcap;
             queue_.parallel_for(sycl::range<1>(size_t(rows)*g.vocabulary),[=](sycl::id<1> i){output[i]=cap*sycl::tanh(output[i]/cap);});
         }
         queue_.wait_and_throw();if(*quant_error_)throw std::runtime_error("Nonfinite/overflow Gemma INT8 KV input");
-        if(verify&&verify_dp4a_&&!verify_dp4a_->valid())throw std::runtime_error("Nonfinite Gemma Q8 verifier activation");
         if(cancelled&&cancelled->load()){reset();return nullptr;}
         position_+=count;logits_valid_=final;logit_row_=verify?count-1:0;
         return final?logits():residual_;

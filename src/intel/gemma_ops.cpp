@@ -185,13 +185,24 @@ struct GemmaAttention::Impl {
 GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split,int rows):impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split,rows)){}
 GemmaAttention::~GemmaAttention()=default;
 unsigned GemmaAttention::take_attention_usage(){return std::exchange(impl_->active_attention,0);}
-sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image,bool decode_gqa){
+sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image,bool decode_gqa,bool align_verify_rows){
     auto& p=*impl_;auto& q=p.q;cache_shape(c);
     if(heads<1||heads>p.heads||heads%c.heads||c.dim>p.dim||tokens<1||
        (tokens>p.tokens&&(!whole_image||tokens>gemma_vision::max_image_rows))||position<0||position+tokens>p.context||!std::isfinite(scale)||!(scale>0))
         throw std::invalid_argument("Invalid Gemma attention extent");
     const int first=c.window?std::max(0,position-c.window+1):0,span=position+tokens-first;
     if(span>c.capacity)throw std::invalid_argument("Gemma ring no longer holds this causal chunk");
+    const bool align_rows=align_verify_rows&&tokens>1&&!whole_image;
+    // At the split-PV/GQA threshold, individual rows use different kernels.
+    if (align_rows && position+1-first < 1024 && span >= 1024) {
+        sycl::event last;
+        const size_t stride=size_t(heads)*c.dim;
+        for (int row=0;row<tokens;++row) {
+            last=run(query+size_t(row)*stride,c,output+size_t(row)*stride,
+                heads,position+row,1,scale,false,decode_gqa);
+        }
+        return last;
+    }
     float* scores=p.scores;
     const bool sees_all=whole_image&&c.window>0;
     const int image_end=sees_all?position+tokens-1:-1;
@@ -251,11 +262,12 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
         }
         q.parallel_for(sycl::nd_range<1>(size_t(n)*heads*128,128),[=](sycl::nd_item<1> it){
             const size_t row=it.get_group_linear_id(),token=row/heads,lane=it.get_local_linear_id();const int own=base+int(token),end=sees_all?image_end:own,low=c.window?sycl::max(0,own-c.window+1):0;
-            float maximum=-INFINITY;for(int col=int(lane);col<span;col+=128)if(first+col>=low&&first+col<=end)maximum=sycl::fmax(maximum,scores[row*span+col]);
+            const int from=align_rows?low-first:0,until=align_rows?end+1-first:span;
+            float maximum=-INFINITY;for(int col=from+int(lane);col<until;col+=128)if(first+col>=low&&first+col<=end)maximum=sycl::fmax(maximum,scores[row*span+col]);
             maximum=sycl::reduce_over_group(it.get_group(),maximum,sycl::maximum<float>());
-            float sum=0;for(int col=int(lane);col<span;col+=128)if(first+col>=low&&first+col<=end)sum+=sycl::exp(scores[row*span+col]-maximum);
+            float sum=0;for(int col=from+int(lane);col<until;col+=128)if(first+col>=low&&first+col<=end)sum+=sycl::exp(scores[row*span+col]-maximum);
             sum=sycl::reduce_over_group(it.get_group(),sum,sycl::plus<float>());
-            for(int col=int(lane);col<span;col+=128)scores[row*span+col]=first+col>=low&&first+col<=end?sycl::exp(scores[row*span+col]-maximum)/sum:0.f;
+            for(int col=from+int(lane);col<until;col+=128)scores[row*span+col]=first+col>=low&&first+col<=end?sycl::exp(scores[row*span+col]-maximum)/sum:0.f;
         });
         const bool verify=decode_gqa&&tokens>1&&tokens<=p.verification_rows&&!whole_image;
         if(p.split_pv&&(tokens==1||verify)&&span>=1024){
@@ -268,14 +280,24 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
             const auto split_product=[&]<bool Ring,int Rows>(){
                 return q.parallel_for(sycl::range<1>(row_size),[=](sycl::id<1> id){
                     const size_t col=id[0]%c.dim,split=(id[0]/c.dim)%splits,head=id[0]/c.dim/splits,kv=head/(heads/c.heads);
-                    float sum[Rows]={};const int end=sycl::min(span,int(split*256+256));
-                    for(int cell=int(split*256);cell<end;++cell){
+                    const int begin_cell=int(split*256);
+                    const int end_cell=sycl::min(span,begin_cell+256+(align_rows&&Ring?n-1:0));
+                    int lower[Rows],upper[Rows];
+                    float sum[Rows]={};
+#pragma unroll
+                    for(int row=0;row<Rows;++row){
+                        const int own=base+row;
+                        const int start=align_rows&&Ring?sycl::max(0,own-c.window+1)-first:0;
+                        lower[row]=begin_cell+start;
+                        upper[row]=align_rows?sycl::min(own+1-first,lower[row]+256):end_cell;
+                    }
+                    for(int cell=begin_cell;cell<end_cell;++cell){
                         const int logical=first+cell;
                         const size_t physical=Ring?size_t(logical%c.capacity):size_t(logical);
                         const size_t src=(kv*c.capacity+physical)*c.dim+col;
                         const float value=float(c.value[src])*float(c.value_scale[src/32]);
 #pragma unroll
-                        for(int row=0;row<Rows;++row)if(row<n)
+                        for(int row=0;row<Rows;++row)if(row<n&&cell>=lower[row]&&cell<upper[row])
                             sum[row]=sycl::fma(scores[(size_t(row)*heads+head)*span+cell],value,sum[row]);
                     }
 #pragma unroll
@@ -289,7 +311,10 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
             else split_product.template operator()<false,1>();
             last=q.parallel_for(sycl::range<1>(size_t(n)*heads*c.dim),[=](sycl::id<1> id){
                 const size_t col=id[0]%c.dim,head=(id[0]/c.dim)%heads,row=id[0]/c.dim/heads;float sum=0;
-                for(int split=0;split<splits;++split)sum+=partial[row*row_size+(head*splits+split)*c.dim+col];
+                const int own=base+int(row);
+                const int low=c.window?sycl::max(0,own-c.window+1):0;
+                const int row_splits=align_rows?(own+1-low+255)/256:splits;
+                for(int split=0;split<row_splits;++split)sum+=partial[row*row_size+(head*splits+split)*c.dim+col];
                 out[id]=sum;
             });
             continue;
@@ -297,7 +322,9 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
         p.active_attention|=attention_usage::int8_split;
         last=q.parallel_for(sycl::range<1>(size_t(n)*heads*c.dim),[=](sycl::id<1> id){
             const size_t col=id[0]%c.dim,head=(id[0]/c.dim)%heads,token=id[0]/c.dim/heads,kv=head/(heads/c.heads);float sum=0;
-            for(int cell=0;cell<span;++cell){const size_t src=(kv*c.capacity+(first+cell)%c.capacity)*c.dim+col;sum=sycl::fma(scores[(token*heads+head)*span+cell],float(c.value[src])*float(c.value_scale[src/32]),sum);}
+            const int own=base+int(token);
+            const int from=align_rows&&c.window?sycl::max(0,own-c.window+1)-first:0,until=align_rows?own+1-first:span;
+            for(int cell=from;cell<until;++cell){const size_t src=(kv*c.capacity+(first+cell)%c.capacity)*c.dim+col;sum=sycl::fma(scores[(token*heads+head)*span+cell],float(c.value[src])*float(c.value_scale[src/32]),sum);}
             out[id]=sum;
         });
     }

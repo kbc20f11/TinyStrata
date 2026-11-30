@@ -44,12 +44,6 @@ int main(){try{
         check(candidate.owned_device-target.owned_device==additional_logits);
         check(candidate.owned_host_visible-target.owned_host_visible==additional_logits);
         check(candidate.cache==target.cache&&candidate.host_only==target.host_only);
-        verification.verify_dp4a=true;
-        const auto dp4a=cp::gemma(32768,verification);
-        constexpr uint64_t dp4a_scratch=512ull*8192+512ull*8192/32*4+4+2048*4+512*4+16+256*4+128;
-        check(dp4a.device-candidate.device==dp4a_scratch);
-        check(dp4a.host_visible-candidate.host_visible==4);
-        check(dp4a.owned_device==candidate.owned_device&&dp4a.cache==candidate.cache);
         for(size_t kept=1;kept<=4;++kept)
             check(gemma_prefix::ring_retains(32760+kept,32764,1024+4,1024));
         check(!gemma_prefix::ring_retains(32761,32764,1024,1024));
