@@ -21,7 +21,9 @@ class GemmaAttention {
 public:
     // Each model selects split PV independently of its prefill path.
     // Grouped split PV shares value loads across head pairs in full-context layers.
-    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false,int verification_rows=1,bool grouped_split_pv=false);
+    // Paired full QK shares each key across two verification rows.
+    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,
+        bool prefill_mkl,bool split_pv=false,int verification_rows=1,bool grouped_split_pv=false,bool paired_full_qk=false);
     ~GemmaAttention();
     unsigned take_attention_usage();
     // Decode GQA also shares keys across heads within each verification

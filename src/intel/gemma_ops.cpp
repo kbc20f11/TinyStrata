@@ -57,6 +57,51 @@ sycl::event gemma_decode_grouped_qk(sycl::queue& q,const float* queries,GemmaKv 
         }
     });
 }
+// Full-context Gemma coverage uses 16 query heads, two KV heads and D512.
+// Share one dequantized key across two adjacent verification rows. Reuse each
+// block's scale for its two lane positions, retaining their original FP32 FMA
+// order and SG16 reduction independently for every row and query head.
+sycl::event gemma_verify_full_qk_pairs(sycl::queue& q,const float* queries,GemmaKv c,
+    float* scores,int tokens,int span,float scale){
+    constexpr size_t width=512,heads=16,kv_heads=2,group_heads=8,lanes=16,block=32;
+    const size_t entries=size_t((tokens+1)/2)*kv_heads*span;
+    return q.parallel_for(sycl::nd_range<1>(((entries+7)/8)*128,128),
+        [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+        const auto sg=it.get_sub_group();
+        const size_t entry=it.get_group_linear_id()*8+sg.get_group_linear_id();
+        if(entry>=entries)return;
+        const size_t cell=entry%size_t(span),kv=entry/size_t(span)%kv_heads;
+        const size_t token=2*(entry/size_t(span)/kv_heads),lane=sg.get_local_linear_id();
+        const bool pair=token+1<size_t(tokens);
+        const size_t key=(kv*size_t(c.capacity)+cell)*width;
+        const size_t query=(token*heads+kv*group_heads)*width;
+        float first[group_heads]={},second[group_heads]={};
+        for(size_t base=0;base<width;base+=block){
+            const float factor=float(c.key_scale[(key+base)/block]);
+#pragma unroll
+            for(size_t half=0;half<block;half+=lanes){
+                const size_t col=base+half+lane;
+                const float value=float(c.key[key+col])*factor;
+#pragma unroll
+                for(size_t head=0;head<group_heads;++head){
+                    const size_t offset=query+head*width+col;
+                    first[head]=sycl::fma(queries[offset],value,first[head]);
+                    if(pair)second[head]=sycl::fma(queries[offset+heads*width],value,second[head]);
+                }
+            }
+        }
+#pragma unroll
+        for(size_t head=0;head<group_heads;++head){
+            const size_t output=(token*heads+kv*group_heads+head)*size_t(span)+cell;
+            const float a=sycl::reduce_over_group(sg,first[head],sycl::plus<float>());
+            if(lane==0)scores[output]=a*scale;
+            if(pair){
+                const float b=sycl::reduce_over_group(sg,second[head],sycl::plus<float>());
+                if(lane==0)scores[output+heads*size_t(span)]=b*scale;
+            }
+        }
+    });
+}
 // A work item holds two independent head accumulators per query row and
 // reuses their value load. Row truncation and the split join are unchanged.
 template<int Rows>
@@ -184,7 +229,7 @@ sycl::event gemma_route(sycl::queue& q,const float* logits,const float* escale,i
 }
 
 struct GemmaAttention::Impl {
-    sycl::queue& q;int context,tokens,heads,dim,verification_rows;size_t cache_elements;bool mkl,split_pv,grouped_split_pv;
+    sycl::queue& q;int context,tokens,heads,dim,verification_rows;size_t cache_elements;bool mkl,split_pv,grouped_split_pv,paired_full_qk;
     float *scores=nullptr,*keys=nullptr,*values=nullptr,*temporary=nullptr,*partials=nullptr;
     unsigned active_attention=0;
     std::vector<void*> allocations;
@@ -194,8 +239,8 @@ struct GemmaAttention::Impl {
         try{allocations.push_back(p);}catch(...){sycl::free(p,q);throw;}
         return p;
     }
-    Impl(sycl::queue& queue,int c,int t,int h,int d,size_t elements,bool use_mkl,bool split,int rows,bool grouped):
-        q(queue),context(c),tokens(t),heads(h),dim(d),verification_rows(rows),cache_elements(elements),mkl(use_mkl),split_pv(split),grouped_split_pv(grouped){
+    Impl(sycl::queue& queue,int c,int t,int h,int d,size_t elements,bool use_mkl,bool split,int rows,bool grouped,bool paired):
+        q(queue),context(c),tokens(t),heads(h),dim(d),verification_rows(rows),cache_elements(elements),mkl(use_mkl),split_pv(split),grouped_split_pv(grouped),paired_full_qk(paired){
         ordered(q);if(c<1||t<1||t>1024||h<1||d<1||elements<1||rows<1||rows>4)throw std::invalid_argument("Invalid Gemma attention scratch");
 #ifndef TINYSTRATA_INTEL_MKL
         if(mkl)throw std::runtime_error("Gemma prefill oneMKL requires TINYSTRATA_INTEL_MKL");
@@ -218,8 +263,8 @@ struct GemmaAttention::Impl {
         });
     }
 };
-GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split,int rows,bool grouped):
-    impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split,rows,grouped)){}
+GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split,int rows,bool grouped,bool paired):
+    impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split,rows,grouped,paired)){}
 GemmaAttention::~GemmaAttention()=default;
 unsigned GemmaAttention::take_attention_usage(){return std::exchange(impl_->active_attention,0);}
 sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image,bool decode_gqa,bool align_verify_rows){
@@ -274,7 +319,10 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
         const size_t entries=size_t(n)*heads*span;
         const int grouped_heads=heads/c.heads;
         const bool grouped_verify=decode_gqa&&p.verification_rows>=2&&tokens>=2&&tokens<=p.verification_rows&&!whole_image;
-        if(decode_gqa&&(tokens==1||grouped_verify)&&span>=1024&&(grouped_heads==2||grouped_heads==4||grouped_heads==8)){
+        if(p.paired_full_qk&&grouped_verify&&align_rows&&!c.window&&span>=1024&&heads==16&&c.heads==2&&c.dim==512){
+            p.active_attention|=attention_usage::int8_full_qk_pairs;
+            gemma_verify_full_qk_pairs(q,queries,c,scores,n,span,scale);
+        }else if(decode_gqa&&(tokens==1||grouped_verify)&&span>=1024&&(grouped_heads==2||grouped_heads==4||grouped_heads==8)){
             // Non-ring caches have first==0 and span<=capacity (validated
             // above), so their logical cell is already its physical offset.
             const auto launch=[&]<int GroupHeads,bool MultipleRows>(){

@@ -1,6 +1,7 @@
 // Explicit model-free Intel GPU gate. CPU/FP64 formulas are independent of
 // gemma_ops.cpp. Never run automatically with the CPU-only CTest group.
 #include "strata/intel/gemma_ops.hpp"
+#include "strata/intel/attention_usage.hpp"
 #include "strata/intel/gemma_model.hpp"
 #include "strata/intel/qwen_ops.hpp"
 #include "strata/intel/device.hpp"
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -162,7 +164,8 @@ void store(sycl::queue& q,int dim,int heads,int window,int position,int tokens) 
     std::printf("q8_store D%d KV%d window%d pos%d T%d passed\n",dim,heads,window,position,tokens);
 }
 
-void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,int tokens,float scale,bool compare_grouped_pv=false) {
+void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,int tokens,float scale,
+    bool compare_grouped_pv=false,std::optional<bool> expected_qk_pairs=std::nullopt) {
     const int context=std::max(4096,position+tokens+1),capacity=window?window+tokens:position+tokens;
     const size_t cells=size_t(kv)*capacity*dim,n=size_t(tokens)*heads*dim;
     Buffer<int8_t> k(q,cells),v(q,cells);Buffer<sycl::half> ks(q,cells/32),vs(q,cells/32);
@@ -221,6 +224,20 @@ void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,i
         grouped.run(query.data,cache,mkl.data,heads,position,tokens,scale,false,true,true).wait_and_throw();
         require(std::memcmp(fallback.data,mkl.data,n*sizeof(float))==0,
             "Grouped Gemma split PV changed the direct FP32 result");
+    }
+    if(expected_qk_pairs.has_value()){
+        si::GemmaAttention reference(q,context,tokens,heads,dim,cells,false,true,4,true);
+        si::GemmaAttention paired(q,context,tokens,heads,dim,cells,false,true,4,true,true);
+        reference.run(query.data,cache,fallback.data,heads,position,tokens,scale,false,true,true).wait_and_throw();
+        paired.run(query.data,cache,mkl.data,heads,position,tokens,scale,false,true,true).wait_and_throw();
+        constexpr unsigned pairs=si::attention_usage::int8_full_qk_pairs;
+        require(bool(paired.take_attention_usage()&pairs)==*expected_qk_pairs,"Unexpected Gemma paired full QK dispatch");
+        require(std::memcmp(fallback.data,mkl.data,n*sizeof(float))==0,"Paired Gemma QK changed the FP32 result");
+
+        reference.run(query.data,cache,fallback.data,heads,position,tokens,scale,true,true,true).wait_and_throw();
+        paired.run(query.data,cache,mkl.data,heads,position,tokens,scale,true,true,true).wait_and_throw();
+        require(!(paired.take_attention_usage()&pairs),"Paired Gemma QK ran on a whole image");
+        require(std::memcmp(fallback.data,mkl.data,n*sizeof(float))==0,"Paired Gemma QK changed a whole image");
     }
     k.guards();v.guards();ks.guards();vs.guards();query.guards();fallback.guards();mkl.guards();
     std::printf("attention D%d H%d KV%d window%d pos%d T%d scale%.3f passed\n",dim,heads,kv,window,position,tokens,scale);
@@ -373,6 +390,10 @@ int main(int argc,char** argv){try{
     attention(q,512,16,2,0,1021,3,1.f,true);
     attention(q,512,16,2,0,2045,4,1.f,true);
     attention(q,256,16,8,1024,1100,4,1.f,true);
+    attention(q,512,16,2,0,1023,2,1.f,false,true);
+    attention(q,512,16,2,0,1021,3,1.f,false,false);
+    attention(q,512,16,2,0,4095,3,.125f,false,true);
+    attention(q,512,16,2,0,2045,4,1.f,false,true);
     for(const auto shape:{std::array{64,32,8,0,0,1},std::array{64,32,8,0,31,17},std::array{256,16,8,1024,1023,3},std::array{256,16,8,1024,1024,3},
                          std::array{256,16,8,1024,1024,8},std::array{256,16,8,1024,1025,512},std::array{256,16,8,1024,4097,512},
                          std::array{256,16,8,1024,2101,17},std::array{512,16,2,0,23,3},std::array{512,16,2,0,1030,17}})

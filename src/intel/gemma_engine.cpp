@@ -224,7 +224,7 @@ public:
                 if(actual_allocations_.device!=chosen.bytes.owned_device||actual_allocations_.host_visible!=chosen.bytes.owned_host_visible||actual_allocations_.largest>chosen.bytes.largest||actual_allocations_.host_only!=chosen.bytes.host_only-(16ull<<20)-(vision_?gemma_vision::host_reservation(context_,g.width):0))
                     throw std::logic_error("Gemma context planner differs from actual engine allocations");
                 attention_=std::make_unique<GemmaAttention>(queue_,context_,chunk_,g.heads,g.full_dim,cache_elements,
-                    prefill_mkl,pv_split_,int(context_shape.logit_rows),arc_b390&&pv_split_);
+                    prefill_mkl,pv_split_,int(context_shape.logit_rows),arc_b390&&pv_split_,arc_b390);
 #ifdef TINYSTRATA_INTEL_MKL
                 if(prefill_mkl)gemm_=std::make_unique<PrefillGemm>(queue_,1,chunk_);
 #endif
