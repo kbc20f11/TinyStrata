@@ -16,6 +16,9 @@ sycl::event gemma_geglu(sycl::queue&,const float* gate,const float* up,float* ou
 sycl::event gemma_geglu_packed(sycl::queue&,const float* gate_up,float* output,int width,int rows);
 sycl::event gemma_route(sycl::queue&,const float* logits,const float* expert_scales,int32_t* ids,float* weights,
     int experts,int picks,int tokens,int embedding_width);
+// Original Q6_K layout, width 2816, four adjacent vocabulary rows per group.
+sycl::event gemma_q6_vocab_packed(sycl::queue&,const uint8_t* weights,const float* input,
+    float* output,int vocabulary,int tokens);
 class GemmaAttention {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:

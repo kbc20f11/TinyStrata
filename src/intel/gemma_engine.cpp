@@ -51,7 +51,7 @@ class GemmaEngine {
     int requested_mtp_=0,mtp_=0,assistant_context_=0,logit_row_=0;
     const char* mtp_fallback_="none";
     bool logits_valid_=false,pv_split_=false,vision_=false,decode_gqa_=false;
-    bool gpu_drafts_=false,exact_verify_dense_=false;
+    bool gpu_drafts_=false,exact_verify_dense_=false,q6_vocab_packed_=false;
     std::shared_ptr<const gemma_vision::Input> pictures_;
     float *residual_=nullptr,*norm_=nullptr,*query_raw_=nullptr,*key_raw_=nullptr,*value_raw_=nullptr;
     float *query_=nullptr,*key_=nullptr,*value_=nullptr,*attended_=nullptr,*attention_out_=nullptr;
@@ -129,6 +129,7 @@ public:
         decode_gqa_=arc_b390;
         gpu_drafts_=arc_b390;
         exact_verify_dense_=arc_b390;
+        q6_vocab_packed_=arc_b390;
         if(const char* value=std::getenv("TINYSTRATA_INTEL_GEMMA_SPLIT_PV")){
             const std::string mode(value);
             if(!mode.empty()&&mode!="0"&&mode!="1")throw std::runtime_error("Gemma PV candidate accepts only0/1");
@@ -356,7 +357,10 @@ public:
         if(final){
             const int rows=verify?count:1;
             rms_norm(queue_,residual_+size_t(count-rows)*width,f32("output_norm.weight"),norm_,rows,width,g.epsilon);
-            quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
+            if(q6_vocab_packed_&&decoding&&!picture&&table.info.type==14&&width==2816&&
+                g.vocabulary%4==0&&rows>=1&&rows<=4&&reinterpret_cast<uintptr_t>(table.data)%alignof(uint32_t)==0)
+                gemma_q6_vocab_packed(queue_,table.data,norm_,logits_,g.vocabulary,rows);
+            else quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
             float* output=logits_;const float cap=g.softcap;
             queue_.parallel_for(sycl::range<1>(size_t(rows)*g.vocabulary),[=](sycl::id<1> i){output[i]=cap*sycl::tanh(output[i]/cap);});
         }

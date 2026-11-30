@@ -302,7 +302,6 @@ void q4(sycl::queue& q,int width,int tokens) {
     embedding_ids.guards();embeddings.guards();counts.guards();slots.guards();owners.guards();offsets.guards();tiles.guards();
     std::printf("q4_0 independent byte decode/matrix/embedding/selected/tiled width%d rows17 tokens%d passed\n",width,tokens);
 }
-
 void verify_dense(sycl::queue& q){
     for(const auto [rows,width]:{std::array{17,96},std::array{2112,2816},std::array{2816,2112}}){
         Buffer<uint8_t> weights(q,size_t(rows)*width/32*18);
@@ -322,6 +321,32 @@ void verify_dense(sycl::queue& q){
         weights.guards();
     }
     std::printf("Gemma Q4_0 verifier 2/3/4-row bitwise and canary checks passed\n");
+}
+
+void vocab_q6(sycl::queue& q) {
+    constexpr int width=2816,vocabulary=24,tokens=4;
+    Buffer<uint8_t> weights(q,size_t(vocabulary)*(width/256)*210);
+    Buffer<float> input(q,size_t(tokens)*width);
+    Buffer<float> original(q,size_t(tokens)*vocabulary),packed(q,original.count);
+    constexpr uint16_t scales[]={0x0000,0x3000,0xb400,0x3800,0x0001,0x8001};
+    for(size_t block=0;block<weights.count/210;++block){
+        for(size_t i=0;i<208;++i)
+            weights[block*210+i]=uint8_t((block*251+i*437)^(block*i)^(i>>3));
+        const uint16_t bits=scales[block%6];
+        weights[block*210+208]=uint8_t(bits);
+        weights[block*210+209]=uint8_t(bits>>8);
+    }
+    for(size_t i=0;i<input.count;++i)input[i]=(int((i*13+i/31)%211)-105)*.00390625f;
+    for(int active=1;active<=tokens;++active){
+        std::fill_n(packed.data,packed.count,std::numeric_limits<float>::quiet_NaN());
+        si::quantized_matmul(q,14,weights.data,input.data,original.data,vocabulary,width,active).wait_and_throw();
+        si::gemma_q6_vocab_packed(q,weights.data,input.data,packed.data,vocabulary,active).wait_and_throw();
+        const size_t produced=size_t(active)*vocabulary;
+        require(std::memcmp(original.data,packed.data,produced*sizeof(float))==0,
+            "Staged Q6_K vocabulary changed FP32 output or token/vocabulary placement");
+        for(size_t i=produced;i<packed.count;++i)require(std::isnan(packed[i]),"Q6_K vocabulary overwrote inactive token rows");
+    }
+    weights.guards();input.guards();original.guards();packed.guards();
 }
 template<class T> T read(std::ifstream& in){T value{};if(!in.read(reinterpret_cast<char*>(&value),sizeof value))throw std::runtime_error("Truncated NumPy quant fixture");return value;}
 template<class T> std::vector<T> read_vector(std::ifstream& in,size_t n){if(n>32*1024*1024)throw std::runtime_error("Oversized NumPy fixture");std::vector<T> v(n);if(!in.read(reinterpret_cast<char*>(v.data()),std::streamsize(n*sizeof(T))))throw std::runtime_error("Truncated NumPy fixture array");return v;}
@@ -378,6 +403,7 @@ int main(int argc,char** argv){try{
     sycl::queue q(si::select_device(unsigned(device)),[](sycl::exception_list errors){for(auto& e:errors)std::rethrow_exception(e);},sycl::property::queue::in_order{});
     verify_dense(q);
     if(dense_verify_only)return 0;
+    vocab_q6(q);
     norm(q,64,8,3,64,true,false);norm(q,256,16,3,256,true,false);
     norm(q,512,16,3,512,true,true);norm(q,512,2,17,0,false,false);
     gelu(q);route(q);

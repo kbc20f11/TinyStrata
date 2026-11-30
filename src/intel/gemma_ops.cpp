@@ -2,6 +2,7 @@
 #include "strata/intel/gemma_ops.hpp"
 #include "strata/intel/attention_usage.hpp"
 #include "strata/intel/gemma_vision.hpp"
+#include "strata/intel/quant.hpp"
 #ifdef TINYSTRATA_INTEL_MKL
 #include <oneapi/mkl/blas.hpp>
 #endif
@@ -22,6 +23,50 @@ void cache_shape(GemmaKv c) {
         throw std::invalid_argument("Invalid Gemma INT8 cache");
 }
 float gelu(float x) { return .5f*x*(1.f+sycl::tanh(.79788456080286535588f*x*(1.f+.044715f*x*x))); }
+float sum_eight_products(sycl::sub_group subgroup,const float (&acc)[8]) {
+    float sum=acc[0];
+#pragma unroll
+    for(int k=1;k<8;++k)sum+=acc[k];
+    return sycl::reduce_over_group(subgroup,sum,sycl::plus<float>());
+}
+template<int Tokens>
+sycl::event q6_vocab_packed(sycl::queue& q,const uint8_t* weights,const float* input,float* output,int vocabulary) {
+    constexpr size_t width=2816,vocab_per_group=4,group=16*vocab_per_group;
+    constexpr size_t stride=(width/256)*sizeof(block_q6_K), words=vocab_per_group*stride/sizeof(uint32_t);
+    static_assert(sizeof(block_q6_K)==210 && vocab_per_group*stride%sizeof(uint32_t)==0);
+    return q.submit([&](sycl::handler& h){
+        sycl::local_accessor<uint32_t,1> packed(sycl::range<1>(words),h);
+        h.parallel_for(sycl::nd_range<1>(size_t(vocabulary)/vocab_per_group*group,group),
+            [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+            const size_t tile=it.get_group_linear_id();
+            const auto* global_words=reinterpret_cast<const uint32_t*>(weights)+tile*words;
+            // The group starts on a word boundary even though odd rows start
+            // two bytes into a word. Stage the original bytes in one stream.
+            for(size_t i=it.get_local_linear_id();i<words;i+=group)packed[i]=global_words[i];
+            it.barrier(sycl::access::fence_space::local_space);
+            const auto subgroup=it.get_sub_group();
+            const size_t local_row=subgroup.get_group_linear_id(),lane=subgroup.get_local_linear_id();
+            const auto* local_bytes=reinterpret_cast<const uint8_t*>(packed.get_multi_ptr<sycl::access::decorated::no>().get());
+            const auto* row=local_bytes+local_row*stride;
+            float acc[Tokens][8]={};
+            for(size_t base=lane*8;base<width;base+=128){
+#pragma unroll
+                for(size_t k=0;k<8;++k){
+                    const float w=quant::value<14>(row,base+k);
+#pragma unroll
+                    for(int t=0;t<Tokens;++t)
+                        acc[t][k]=sycl::fma(w,input[size_t(t)*width+base+k],acc[t][k]);
+                }
+            }
+            const size_t vocab_row=tile*vocab_per_group+local_row;
+#pragma unroll
+            for(int t=0;t<Tokens;++t){
+                const float sum=sum_eight_products(subgroup,acc[t]);
+                if(lane==0)output[size_t(t)*vocabulary+vocab_row]=sum;
+            }
+        });
+    });
+}
 // One subgroup owns a token/KV-head/cell and shares its exact dequantized key
 // across the corresponding query heads. Each query keeps the original
 // lane-strided FP32 FMA chain and the same SG16 reduction. No score layout,
@@ -165,6 +210,19 @@ sycl::event gemma_head_norm_rope(sycl::queue& q,const float* x,const float* w,fl
             }
         });
     });
+}
+sycl::event gemma_q6_vocab_packed(sycl::queue& q,const uint8_t* weights,const float* input,
+    float* output,int vocabulary,int tokens) {
+    ordered(q);
+    if(!weights||!input||!output||reinterpret_cast<uintptr_t>(weights)%alignof(uint32_t)||
+        vocabulary<4||vocabulary%4||tokens<1||tokens>4)
+        throw std::invalid_argument("Invalid staged Gemma Q6_K vocabulary shape");
+    switch(tokens){
+        case 1:return q6_vocab_packed<1>(q,weights,input,output,vocabulary);
+        case 2:return q6_vocab_packed<2>(q,weights,input,output,vocabulary);
+        case 3:return q6_vocab_packed<3>(q,weights,input,output,vocabulary);
+        default:return q6_vocab_packed<4>(q,weights,input,output,vocabulary);
+    }
 }
 sycl::event gemma_store_q8(sycl::queue& q,const float* key,const float* value,GemmaKv c,int position,int tokens,int32_t* error) {
     ordered(q);cache_shape(c);
