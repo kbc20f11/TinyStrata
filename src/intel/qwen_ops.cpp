@@ -26,28 +26,34 @@ template<int Type> constexpr size_t row_bytes(size_t width) {
 // One 16-lane subgroup owns a row. Each lane decodes eight adjacent
 // elements, allowing the compiler to reuse IQ codebook entries and scales.
 // Independent accumulators avoid a long FMA dependency chain.
-template<int Type, int Tile> sycl::event packed_product(sycl::queue& q, const uint8_t* w, const float* input, float* output,
+template<int Type, int Tile, bool ExactDense = false> sycl::event packed_product(sycl::queue& q, const uint8_t* w, const float* input, float* output,
     int rows, int width, int tokens, const int32_t* ids = nullptr, int picks = 1, bool separate_inputs = false) {
+    static_assert(!ExactDense || (Type == 2 && Tile >= 2 && Tile <= 4));
     constexpr size_t group = 128, subgroup = 16, rows_per_group = group / subgroup, pack = 8;
     const size_t stride = row_bytes<Type>(size_t(width));
-    const size_t entries = ids ? size_t(tokens) * picks * rows : size_t((tokens + Tile - 1) / Tile) * rows;
+    const size_t entries = ExactDense ? size_t(rows) :
+        ids ? size_t(tokens) * picks * rows : size_t((tokens + Tile - 1) / Tile) * rows;
     return q.parallel_for(sycl::nd_range<1>(((entries + rows_per_group - 1) / rows_per_group) * group, group),
         [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
         const auto sg = it.get_sub_group();
         const size_t entry = it.get_group_linear_id() * rows_per_group + sg.get_group_linear_id();
         if (entry >= entries) return; // Uniform within this subgroup.
-        const size_t row = entry % rows, lane = sg.get_local_linear_id(), pick = entry / rows;
-        const size_t first = ids ? pick / picks : pick * Tile;
-        const uint8_t* weight = w + (ids ? size_t(ids[pick]) * rows + row : row) * stride;
+        const size_t row = ExactDense ? entry : entry % rows;
+        const size_t lane = sg.get_local_linear_id(), pick = ExactDense ? 0 : entry / rows;
+        const size_t first = ExactDense ? 0 : ids ? pick / picks : pick * Tile;
+        const uint8_t* weight = w + (!ExactDense && ids ? size_t(ids[pick]) * rows + row : row) * stride;
         float acc[Tile][pack] = {};
         for (size_t base = lane * pack; base < size_t(width); base += subgroup * pack) {
 #pragma unroll
             for (size_t k = 0; k < pack; ++k) {
-                const float value = base + k < size_t(width) ? quant::value<Type>(weight, base + k) : 0.f;
+                // Full Q4_0 blocks guarantee that all eight cells of a live
+                // lane are valid in the single-tile verifier specialization.
+                const bool cell = ExactDense || base + k < size_t(width);
+                const float value = cell ? quant::value<Type>(weight, base + k) : 0.f;
 #pragma unroll
                 for (size_t t = 0; t < Tile; ++t) {
-                    if (first + t < size_t(tokens) && base + k < size_t(width)) {
-                        const size_t offset = ids && separate_inputs ? pick * width : (first + t) * width;
+                    if ((ExactDense || first + t < size_t(tokens)) && cell) {
+                        const size_t offset = !ExactDense && ids && separate_inputs ? pick * width : (first + t) * width;
                         acc[t][k] = sycl::fma(value, input[offset + base + k], acc[t][k]);
                     }
                 }
@@ -59,7 +65,8 @@ template<int Type, int Tile> sycl::event packed_product(sycl::queue& q, const ui
 #pragma unroll
             for (size_t k = 1; k < pack; ++k) sum += acc[t][k];
             sum = sycl::reduce_over_group(sg, sum, sycl::plus<float>());
-            if (lane == 0 && first + t < size_t(tokens)) output[ids ? entry : (first + t) * rows + row] = sum;
+            if (lane == 0 && (ExactDense || first + t < size_t(tokens)))
+                output[!ExactDense && ids ? entry : (first + t) * rows + row] = sum;
         }
     });
 }
@@ -153,6 +160,14 @@ sycl::event quantized_matmul(sycl::queue& q, int type, const uint8_t* w, const f
 #define RUN(T) matmul<T>(q, w, x, y, rows, width, tokens)
     TINYSTRATA_INTEL_DISPATCH(RUN)
 #undef RUN
+}
+sycl::event q4_0_verify_matmul(sycl::queue& q, const uint8_t* w, const float* x, float* y, int rows, int width, int tokens) {
+    require_in_order(q);
+    if (!w || !x || !y || rows <= 0 || width <= 0 || width % 32 || tokens < 2 || tokens > 4)
+        throw std::invalid_argument("Q4_0 verifier projection requires full blocks and 2..4 rows");
+    if (tokens == 2) return packed_product<2, 2, true>(q, w, x, y, rows, width, tokens);
+    if (tokens == 3) return packed_product<2, 3, true>(q, w, x, y, rows, width, tokens);
+    return packed_product<2, 4, true>(q, w, x, y, rows, width, tokens);
 }
 sycl::event dequantize(sycl::queue& q, int type, const uint8_t* w, float* output, size_t elements) {
     require_in_order(q);

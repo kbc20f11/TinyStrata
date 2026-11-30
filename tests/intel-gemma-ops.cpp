@@ -226,6 +226,14 @@ void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,i
     std::printf("attention D%d H%d KV%d window%d pos%d T%d scale%.3f passed\n",dim,heads,kv,window,position,tokens,scale);
 }
 
+void fill_q4(Buffer<uint8_t>& raw) {
+    for(size_t block=0;block<raw.count/18;++block) {
+        const uint16_t bits=block%4==0?0x0000:block%4==1?0x3000:block%4==2?0xb400:0x3800;
+        raw[block*18]=uint8_t(bits);raw[block*18+1]=uint8_t(bits>>8);
+        for(int j=0;j<16;++j)raw[block*18+2+j]=uint8_t((j+block)%16|((15-j+block)%16)<<4);
+    }
+}
+
 double q4_value(const uint8_t* raw,size_t col) {
     const auto* b=raw+(col/32)*18;uint16_t bits=uint16_t(b[0])|uint16_t(b[1])<<8;
     const unsigned exponent=(bits>>10)&31,mantissa=bits&1023;double scale;
@@ -240,11 +248,7 @@ void q4(sycl::queue& q,int width,int tokens) {
     constexpr int rows=17,experts=3,picks=2;
     const size_t bytes=size_t(rows)*width/32*18;
     Buffer<uint8_t> raw(q,bytes*experts);Buffer<float> decoded(q,size_t(rows)*width),input(q,size_t(tokens)*width),output(q,size_t(tokens)*rows);
-    for(size_t block=0;block<bytes*experts/18;++block) {
-        const uint16_t bits=block%4==0?0x0000:block%4==1?0x3000:block%4==2?0xb400:0x3800;
-        raw[block*18]=uint8_t(bits);raw[block*18+1]=uint8_t(bits>>8);
-        for(int j=0;j<16;++j)raw[block*18+2+j]=uint8_t((j+block)%16|((15-j+block)%16)<<4);
-    }
+    fill_q4(raw);
     for(size_t i=0;i<input.count;++i)input[i]=float(std::sin(i*.017)*.3);
     si::dequantize(q,2,raw.data,decoded.data,size_t(rows)*width).wait_and_throw();
     for(size_t i=0;i<decoded.count;++i)close(decoded[i],q4_value(raw.data,i),0);
@@ -281,6 +285,27 @@ void q4(sycl::queue& q,int width,int tokens) {
     embedding_ids.guards();embeddings.guards();counts.guards();slots.guards();owners.guards();offsets.guards();tiles.guards();
     std::printf("q4_0 independent byte decode/matrix/embedding/selected/tiled width%d rows17 tokens%d passed\n",width,tokens);
 }
+
+void verify_dense(sycl::queue& q){
+    for(const auto [rows,width]:{std::array{17,96},std::array{2112,2816},std::array{2816,2112}}){
+        Buffer<uint8_t> weights(q,size_t(rows)*width/32*18);
+        fill_q4(weights);
+        for(int tokens:{2,3,4}){
+            Buffer<float> input(q,size_t(tokens)*width),baseline(q,size_t(tokens)*rows),exact(q,baseline.count);
+            for(size_t i=0;i<input.count;++i)input[i]=float(std::sin(i*.017)*.3+std::cos(i*.091)*.2);
+            std::fill_n(baseline.data,baseline.count,std::numeric_limits<float>::quiet_NaN());
+            std::fill_n(exact.data,exact.count,std::numeric_limits<float>::quiet_NaN());
+            si::quantized_matmul(q,2,weights.data,input.data,baseline.data,rows,width,tokens);
+            si::q4_0_verify_matmul(q,weights.data,input.data,exact.data,rows,width,tokens).wait_and_throw();
+            exact.finite();
+            require(std::memcmp(baseline.data,exact.data,exact.count*sizeof(float))==0,
+                "Gemma exact verifier projection differs from the packed FP32 baseline");
+            input.guards();baseline.guards();exact.guards();
+        }
+        weights.guards();
+    }
+    std::printf("Gemma Q4_0 verifier 2/3/4-row bitwise and canary checks passed\n");
+}
 template<class T> T read(std::ifstream& in){T value{};if(!in.read(reinterpret_cast<char*>(&value),sizeof value))throw std::runtime_error("Truncated NumPy quant fixture");return value;}
 template<class T> std::vector<T> read_vector(std::ifstream& in,size_t n){if(n>32*1024*1024)throw std::runtime_error("Oversized NumPy fixture");std::vector<T> v(n);if(!in.read(reinterpret_cast<char*>(v.data()),std::streamsize(n*sizeof(T))))throw std::runtime_error("Truncated NumPy fixture array");return v;}
 void reference(sycl::queue& q,const std::string& path) {
@@ -305,14 +330,15 @@ void reference(sycl::queue& q,const std::string& path) {
 }
 } // namespace
 int main(int argc,char** argv){try{
-    int device=0;std::string fixture,model_layout;bool cpu_only=false;
+    int device=0;std::string fixture,model_layout;bool cpu_only=false,dense_verify_only=false;
     for(int i=1;i<argc;++i) {
         const std::string arg=argv[i];
         if(arg=="--cpu-only")cpu_only=true;
+        else if(arg=="--dense-verify-only")dense_verify_only=true;
         else if(arg=="--device"&&i+1<argc)device=std::stoi(argv[++i]);
         else if(arg=="--q4-reference"&&i+1<argc)fixture=argv[++i];
         else if(arg=="--model-layout"&&i+1<argc)model_layout=argv[++i];
-        else throw std::runtime_error("Usage: intel_gemma_ops_test [--cpu-only] [--device N] [--q4-reference FILE] [--model-layout FILE]");
+        else throw std::runtime_error("Usage: intel_gemma_ops_test [--cpu-only] [--dense-verify-only] [--device N] [--q4-reference FILE] [--model-layout FILE]");
     }
     geometry();
     if(!model_layout.empty()) {
@@ -333,6 +359,8 @@ int main(int argc,char** argv){try{
     }
     if(cpu_only){std::printf("PASS %d Gemma geometry CPU checks; no device opened\n",checks);return 0;}
     sycl::queue q(si::select_device(unsigned(device)),[](sycl::exception_list errors){for(auto& e:errors)std::rethrow_exception(e);},sycl::property::queue::in_order{});
+    verify_dense(q);
+    if(dense_verify_only)return 0;
     norm(q,64,8,3,64,true,false);norm(q,256,16,3,256,true,false);
     norm(q,512,16,3,512,true,true);norm(q,512,2,17,0,false,false);
     gelu(q);route(q);
