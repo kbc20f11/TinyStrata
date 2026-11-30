@@ -303,16 +303,20 @@ void q4(sycl::queue& q,int width,int tokens) {
     std::printf("q4_0 independent byte decode/matrix/embedding/selected/tiled width%d rows17 tokens%d passed\n",width,tokens);
 }
 void verify_dense(sycl::queue& q){
-    for(const auto [rows,width]:{std::array{17,96},std::array{2112,2816},std::array{2816,2112}}){
+    for(const auto [rows,width]:{std::array{17,96},std::array{2112,2816},std::array{2816,2112},
+                               std::array{4096,2816},std::array{8192,2816}}){
         Buffer<uint8_t> weights(q,size_t(rows)*width/32*18);
+        const bool query=rows==4096||rows==8192;
+        if(query)require(reinterpret_cast<uintptr_t>(weights.data)%16==0,"Gemma query fixture requires aligned weights");
         fill_q4(weights);
         for(int tokens:{2,3,4}){
             Buffer<float> input(q,size_t(tokens)*width),baseline(q,size_t(tokens)*rows),exact(q,baseline.count);
             for(size_t i=0;i<input.count;++i)input[i]=float(std::sin(i*.017)*.3+std::cos(i*.091)*.2);
             std::fill_n(baseline.data,baseline.count,std::numeric_limits<float>::quiet_NaN());
             std::fill_n(exact.data,exact.count,std::numeric_limits<float>::quiet_NaN());
-            si::quantized_matmul(q,2,weights.data,input.data,baseline.data,rows,width,tokens);
-            si::q4_0_verify_matmul(q,weights.data,input.data,exact.data,rows,width,tokens).wait_and_throw();
+            if(query)si::q4_0_verify_matmul(q,weights.data,input.data,baseline.data,rows,width,tokens);
+            else si::quantized_matmul(q,2,weights.data,input.data,baseline.data,rows,width,tokens);
+            si::q4_0_verify_matmul_slm(q,weights.data,input.data,exact.data,rows,width,tokens).wait_and_throw();
             exact.finite();
             require(std::memcmp(baseline.data,exact.data,exact.count*sizeof(float))==0,
                 "Gemma exact verifier projection differs from the packed FP32 baseline");
@@ -320,7 +324,7 @@ void verify_dense(sycl::queue& q){
         }
         weights.guards();
     }
-    std::printf("Gemma Q4_0 verifier 2/3/4-row bitwise and canary checks passed\n");
+    std::printf("Gemma Q4_0 verifier and staged query 2/3/4-row bitwise and canary checks passed\n");
 }
 
 void vocab_q6(sycl::queue& q) {

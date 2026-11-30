@@ -33,6 +33,8 @@
 
 namespace strata::intel {
 namespace {
+enum class DensePath { standard, verify, verify_query };
+
 class GemmaEngine {
     sycl::queue queue_;
     DeviceInfo device_;
@@ -74,11 +76,16 @@ class GemmaEngine {
     const float* f32(const std::string& name) const {
         const auto& t=tensor(name);if(t.info.type!=0)throw std::runtime_error("Expected F32 Gemma tensor "+name);return reinterpret_cast<const float*>(t.data);
     }
-    void matrix(const std::string& name,const float* input,float* output,int tokens,bool exact_verify=false){
+    void matrix(const std::string& name,const float* input,float* output,int tokens,
+        DensePath path=DensePath::standard){
         const auto& t=tensor(name);if(t.info.shape.size()!=2)throw std::runtime_error("Gemma dense matrix rank differs");
         const int rows=int(t.info.shape[1]),width=int(t.info.shape[0]);
         if(tokens>chunk_){for(int first=0;first<tokens;first+=chunk_)matrix(name,input+size_t(first)*width,output+size_t(first)*rows,std::min(chunk_,tokens-first));return;}
-        if(exact_verify&&t.info.type==2){q4_0_verify_matmul(queue_,t.data,input,output,rows,width,tokens);return;}
+        if(path!=DensePath::standard&&t.info.type==2){
+            if(path==DensePath::verify_query)q4_0_verify_matmul_slm(queue_,t.data,input,output,rows,width,tokens);
+            else q4_0_verify_matmul(queue_,t.data,input,output,rows,width,tokens);
+            return;
+        }
 #ifdef TINYSTRATA_INTEL_MKL
         if(gemm_&&tokens>=16&&t.info.type!=0){gemm_->dense(int(t.info.type),t.data,input,output,rows,width,tokens);return;}
 #endif
@@ -306,6 +313,8 @@ public:
         // A speculative window must use the target's single-token math.
         const bool grouped_attention = decoding && decode_gqa_;
         const bool exact_dense=verify&&exact_verify_dense_&&count>=2&&count<=4;
+        const auto dense_path=exact_dense?DensePath::verify:DensePath::standard;
+        const auto query_path=exact_dense?DensePath::verify_query:DensePath::standard;
         std::copy_n(tokens,count,input_ids_);*quant_error_=0;logits_valid_=false;
         const auto& table=tensor("token_embd.weight");float* residual=residual_;
         if(picture)queue_.memcpy(residual_,pictures_->embeddings.data()+picture->offset,all*sizeof(float));
@@ -317,10 +326,10 @@ public:
             if(cancelled&&cancelled->load()){queue_.wait_and_throw();reset();return nullptr;}
             const std::string p="blk."+std::to_string(l)+".";const int dim=g.dim(l),kv=g.kv_heads[l];
             rms_norm(queue_,residual_,f32(p+"attn_norm.weight"),norm_,count,width,g.epsilon);
-            matrix(p+"attn_q.weight",norm_,query_raw_,count,exact_dense);
-            matrix(p+"attn_k.weight",norm_,key_raw_,count,exact_dense);
+            matrix(p+"attn_q.weight",norm_,query_raw_,count,query_path);
+            matrix(p+"attn_k.weight",norm_,key_raw_,count,dense_path);
             const float* raw_value=key_raw_;
-            if(g.sliding[l]){matrix(p+"attn_v.weight",norm_,value_raw_,count,exact_dense);raw_value=value_raw_;}
+            if(g.sliding[l]){matrix(p+"attn_v.weight",norm_,value_raw_,count,dense_path);raw_value=value_raw_;}
             const float* frequency=g.sliding[l]?nullptr:f32("rope_freqs.weight");
             gemma_head_norm_rope(queue_,query_raw_,f32(p+"attn_q_norm.weight"),query_,heads,dim,g.rotation(l),position_,count,g.epsilon,g.base(l),frequency);
             gemma_head_norm_rope(queue_,key_raw_,f32(p+"attn_k_norm.weight"),key_,kv,dim,g.rotation(l),position_,count,g.epsilon,g.base(l),frequency);
@@ -328,7 +337,7 @@ public:
             gemma_store_q8(queue_,key_,value_,cache_[l],position_,count,quant_error_);
             attention_->run(query_,cache_[l],attended_,heads,position_,count,1.f,picture!=nullptr,
                 grouped_attention,verify&&grouped_attention);
-            matrix(p+"attn_output.weight",attended_,attention_out_,count,exact_dense);
+            matrix(p+"attn_output.weight",attended_,attention_out_,count,dense_path);
             rms_norm(queue_,attention_out_,f32(p+"post_attention_norm.weight"),norm_,count,width,g.epsilon);add(norm_,residual_,all);
             // Router, dense MLP and routed FFN read differently normalized
             // copies of this same post-attention residual.
@@ -336,10 +345,10 @@ public:
             matrix(p+"ffn_gate_inp.weight",router_input_,router_,count);
             gemma_route(queue_,router_,f32(p+"ffn_down_exps.scale"),ids_,weights_selected_,g.experts,picks,count,width);
             rms_norm(queue_,residual_,f32(p+"ffn_norm.weight"),norm_,count,width,g.epsilon);
-            matrix(p+"ffn_gate.weight",norm_,dense_gate_,count,exact_dense);
-            matrix(p+"ffn_up.weight",norm_,dense_up_,count,exact_dense);
+            matrix(p+"ffn_gate.weight",norm_,dense_gate_,count,dense_path);
+            matrix(p+"ffn_up.weight",norm_,dense_up_,count,dense_path);
             gemma_geglu(queue_,dense_gate_,dense_up_,dense_hidden_,size_t(count)*g.dense_ff);
-            matrix(p+"ffn_down.weight",dense_hidden_,dense_out_,count,exact_dense);
+            matrix(p+"ffn_down.weight",dense_hidden_,dense_out_,count,dense_path);
             rms_norm(queue_,dense_out_,f32(p+"post_ffw_norm_1.weight"),dense_norm_,count,width,g.epsilon);
             rms_norm(queue_,residual_,f32(p+"pre_ffw_norm_2.weight"),norm_,count,width,g.epsilon);
             ExpertPlan plan{counts_,slots_,owners_,offsets_,tiles_,g.experts,count,picks};

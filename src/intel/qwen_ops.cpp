@@ -76,6 +76,55 @@ template<int Type> sycl::event matvec(sycl::queue& q, const uint8_t* w, const fl
 template<int Type> sycl::event matmul(sycl::queue& q, const uint8_t* w, const float* x, float* y, int rows, int width, int tokens) {
     return packed_product<Type, 4>(q, w, x, y, rows, width, tokens);
 }
+template<int Tokens> sycl::event staged_q4_projection(sycl::queue& q, const uint8_t* weights,
+    const float* input, float* output, int rows) {
+    using Load = sycl::vec<uint32_t, 4>;
+    constexpr size_t width = 2816, rows_per_group = 4, subgroup = 16, pack = 8;
+    constexpr size_t group = rows_per_group * subgroup, stride = row_bytes<2>(width);
+    constexpr size_t vectors = group / subgroup * stride / sizeof(Load);
+    static_assert(sizeof(Load) == 16 && stride % sizeof(Load) == 0 && width % (subgroup * pack) == 0);
+    return q.submit([&](sycl::handler& handler) {
+        sycl::local_accessor<Load, 1> staged(sycl::range<1>(vectors), handler);
+        handler.parallel_for(sycl::nd_range<1>(size_t(rows) / rows_per_group * group, group),
+            [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+            const size_t tile = it.get_group_linear_id();
+            const auto source = sycl::address_space_cast<sycl::access::address_space::global_space,
+                sycl::access::decorated::no>(reinterpret_cast<const uint32_t*>(weights));
+            // Read four physically adjacent rows in one coalesced stream.
+            for (size_t i = it.get_local_linear_id(); i < vectors; i += group) {
+                Load block;
+                block.load(tile * vectors + i, source);
+                staged[i] = block;
+            }
+            it.barrier(sycl::access::fence_space::local_space);
+
+            const auto sg = it.get_sub_group();
+            const size_t local_row = sg.get_group_linear_id(), lane = sg.get_local_linear_id();
+            const auto* bytes = reinterpret_cast<const uint8_t*>(
+                staged.template get_multi_ptr<sycl::access::decorated::no>().get());
+            const auto* weight = bytes + local_row * stride;
+            float acc[Tokens][pack] = {};
+            for (size_t base = lane * pack; base < width; base += subgroup * pack) {
+#pragma unroll
+                for (size_t k = 0; k < pack; ++k) {
+                    const float value = quant::value<2>(weight, base + k);
+#pragma unroll
+                    for (int t = 0; t < Tokens; ++t)
+                        acc[t][k] = sycl::fma(value, input[size_t(t) * width + base + k], acc[t][k]);
+                }
+            }
+            const size_t row = tile * rows_per_group + local_row;
+#pragma unroll
+            for (int t = 0; t < Tokens; ++t) {
+                float sum = acc[t][0];
+#pragma unroll
+                for (size_t k = 1; k < pack; ++k) sum += acc[t][k];
+                sum = sycl::reduce_over_group(sg, sum, sycl::plus<float>());
+                if (lane == 0) output[size_t(t) * rows + row] = sum;
+            }
+        });
+    });
+}
 template<int Type> sycl::event unpack(sycl::queue& q, const uint8_t* w, float* output, size_t elements) {
     return q.parallel_for(sycl::range<1>(elements), [=](sycl::id<1> index) { output[index[0]] = quant::value<Type>(w, index[0]); });
 }
@@ -168,6 +217,15 @@ sycl::event q4_0_verify_matmul(sycl::queue& q, const uint8_t* w, const float* x,
     if (tokens == 2) return packed_product<2, 2, true>(q, w, x, y, rows, width, tokens);
     if (tokens == 3) return packed_product<2, 3, true>(q, w, x, y, rows, width, tokens);
     return packed_product<2, 4, true>(q, w, x, y, rows, width, tokens);
+}
+sycl::event q4_0_verify_matmul_slm(sycl::queue& q, const uint8_t* w, const float* x, float* y, int rows, int width, int tokens) {
+    if (width != 2816 || (rows != 4096 && rows != 8192) || !w || reinterpret_cast<uintptr_t>(w) % 16 ||
+        !x || !y || tokens < 2 || tokens > 4)
+        return q4_0_verify_matmul(q, w, x, y, rows, width, tokens);
+    require_in_order(q);
+    if (tokens == 2) return staged_q4_projection<2>(q, w, x, y, rows);
+    if (tokens == 3) return staged_q4_projection<3>(q, w, x, y, rows);
+    return staged_q4_projection<4>(q, w, x, y, rows);
 }
 sycl::event dequantize(sycl::queue& q, int type, const uint8_t* w, float* output, size_t elements) {
     require_in_order(q);
