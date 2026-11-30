@@ -20,7 +20,8 @@ class GemmaAttention {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
     // Each model selects split PV independently of its prefill path.
-    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false,int verification_rows=1);
+    // Grouped split PV shares value loads across head pairs in full-context layers.
+    GemmaAttention(sycl::queue&,int context,int tokens,int heads,int max_dim,size_t max_cache_elements,bool prefill_mkl,bool split_pv=false,int verification_rows=1,bool grouped_split_pv=false);
     ~GemmaAttention();
     unsigned take_attention_usage();
     // Decode GQA also shares keys across heads within each verification

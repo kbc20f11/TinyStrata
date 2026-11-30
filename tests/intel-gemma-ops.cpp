@@ -162,7 +162,7 @@ void store(sycl::queue& q,int dim,int heads,int window,int position,int tokens) 
     std::printf("q8_store D%d KV%d window%d pos%d T%d passed\n",dim,heads,window,position,tokens);
 }
 
-void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,int tokens,float scale) {
+void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,int tokens,float scale,bool compare_grouped_pv=false) {
     const int context=std::max(4096,position+tokens+1),capacity=window?window+tokens:position+tokens;
     const size_t cells=size_t(kv)*capacity*dim,n=size_t(tokens)*heads*dim;
     Buffer<int8_t> k(q,cells),v(q,cells);Buffer<sycl::half> ks(q,cells/32),vs(q,cells/32);
@@ -213,6 +213,14 @@ void attention(sycl::queue& q,int dim,int heads,int kv,int window,int position,i
             if(tokens>=16)close(mkl[out],expected,1e-5);
 #endif
         }
+    }
+    if(compare_grouped_pv) {
+        si::GemmaAttention direct(q,context,tokens,heads,dim,cells,false,true,4);
+        si::GemmaAttention grouped(q,context,tokens,heads,dim,cells,false,true,4,true);
+        direct.run(query.data,cache,fallback.data,heads,position,tokens,scale,false,true,true).wait_and_throw();
+        grouped.run(query.data,cache,mkl.data,heads,position,tokens,scale,false,true,true).wait_and_throw();
+        require(std::memcmp(fallback.data,mkl.data,n*sizeof(float))==0,
+            "Grouped Gemma split PV changed the direct FP32 result");
     }
     k.guards();v.guards();ks.guards();vs.guards();query.guards();fallback.guards();mkl.guards();
     std::printf("attention D%d H%d KV%d window%d pos%d T%d scale%.3f passed\n",dim,heads,kv,window,position,tokens,scale);
@@ -330,6 +338,13 @@ int main(int argc,char** argv){try{
     gelu(q);route(q);
     store(q,64,8,0,17,8);store(q,256,8,1024,1023,3);store(q,256,8,1024,1024,3);
     store(q,256,8,1024,4097,512);store(q,512,2,1024,2101,17);
+    // Compare full-context rows 1..4 at split and launch thresholds and
+    // compare the original ring path with paired-head dispatch enabled.
+    attention(q,512,16,2,0,1030,1,1.f,true);
+    attention(q,512,16,2,0,1023,2,1.f,true);
+    attention(q,512,16,2,0,1021,3,1.f,true);
+    attention(q,512,16,2,0,2045,4,1.f,true);
+    attention(q,256,16,8,1024,1100,4,1.f,true);
     for(const auto shape:{std::array{64,32,8,0,0,1},std::array{64,32,8,0,31,17},std::array{256,16,8,1024,1023,3},std::array{256,16,8,1024,1024,3},
                          std::array{256,16,8,1024,1024,8},std::array{256,16,8,1024,1025,512},std::array{256,16,8,1024,4097,512},
                          std::array{256,16,8,1024,2101,17},std::array{512,16,2,0,23,3},std::array{512,16,2,0,1030,17}})

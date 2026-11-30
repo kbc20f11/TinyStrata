@@ -57,6 +57,41 @@ sycl::event gemma_decode_grouped_qk(sycl::queue& q,const float* queries,GemmaKv 
         }
     });
 }
+// A work item holds two independent head accumulators per query row and
+// reuses their value load. Row truncation and the split join are unchanged.
+template<int Rows>
+sycl::event gemma_decode_grouped_split_pv(sycl::queue& q, const float* scores, GemmaKv c, float* partial,
+    int heads, int tokens, int base, int span, int splits, bool align_rows) {
+    constexpr int group_heads = 2, split_cells = 256;
+    const size_t head_stride = size_t(splits)*c.dim, row_stride = size_t(heads)*head_stride;
+    return q.parallel_for(sycl::range<1>(row_stride/group_heads), [=](sycl::id<1> id) {
+        const size_t head = id[0]/head_stride*group_heads, kv = head/(heads/c.heads);
+        const size_t split = id[0]/c.dim%splits, col = id[0]%c.dim;
+        const int begin = int(split)*split_cells, end = sycl::min(span, begin+split_cells);
+        float sum[Rows][group_heads] = {};
+        const size_t value_offset = kv*c.capacity*c.dim+col;
+        for (int cell = begin; cell < end; ++cell) {
+            const size_t at = value_offset+size_t(cell)*c.dim;
+            const float value = float(c.value[at])*float(c.value_scale[at/32]);
+#pragma unroll
+            for (int row = 0; row < Rows; ++row) {
+                if (row < tokens && (!align_rows || cell <= base+row)) {
+                    const size_t score = (size_t(row)*heads+head)*span+cell;
+#pragma unroll
+                    for (int h = 0; h < group_heads; ++h)
+                        sum[row][h] = sycl::fma(scores[score+size_t(h)*span], value, sum[row][h]);
+                }
+            }
+        }
+        const size_t first = head*head_stride+split*c.dim+col;
+#pragma unroll
+        for (int row = 0; row < Rows; ++row) if (row < tokens) {
+#pragma unroll
+            for (int h = 0; h < group_heads; ++h)
+                partial[size_t(row)*row_stride+first+size_t(h)*head_stride] = sum[row][h];
+        }
+    });
+}
 }
 sycl::event gemma_head_norm_rope(sycl::queue& q,const float* x,const float* w,float* y,
     int heads,int dim,int rotation,int position,int tokens,float epsilon,float base,const float* freq) {
@@ -149,7 +184,7 @@ sycl::event gemma_route(sycl::queue& q,const float* logits,const float* escale,i
 }
 
 struct GemmaAttention::Impl {
-    sycl::queue& q;int context,tokens,heads,dim,verification_rows;size_t cache_elements;bool mkl,split_pv;
+    sycl::queue& q;int context,tokens,heads,dim,verification_rows;size_t cache_elements;bool mkl,split_pv,grouped_split_pv;
     float *scores=nullptr,*keys=nullptr,*values=nullptr,*temporary=nullptr,*partials=nullptr;
     unsigned active_attention=0;
     std::vector<void*> allocations;
@@ -159,7 +194,8 @@ struct GemmaAttention::Impl {
         try{allocations.push_back(p);}catch(...){sycl::free(p,q);throw;}
         return p;
     }
-    Impl(sycl::queue& queue,int c,int t,int h,int d,size_t elements,bool use_mkl,bool split,int rows):q(queue),context(c),tokens(t),heads(h),dim(d),verification_rows(rows),cache_elements(elements),mkl(use_mkl),split_pv(split){
+    Impl(sycl::queue& queue,int c,int t,int h,int d,size_t elements,bool use_mkl,bool split,int rows,bool grouped):
+        q(queue),context(c),tokens(t),heads(h),dim(d),verification_rows(rows),cache_elements(elements),mkl(use_mkl),split_pv(split),grouped_split_pv(grouped){
         ordered(q);if(c<1||t<1||t>1024||h<1||d<1||elements<1||rows<1||rows>4)throw std::invalid_argument("Invalid Gemma attention scratch");
 #ifndef TINYSTRATA_INTEL_MKL
         if(mkl)throw std::runtime_error("Gemma prefill oneMKL requires TINYSTRATA_INTEL_MKL");
@@ -182,7 +218,8 @@ struct GemmaAttention::Impl {
         });
     }
 };
-GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split,int rows):impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split,rows)){}
+GemmaAttention::GemmaAttention(sycl::queue& q,int c,int t,int h,int d,size_t e,bool m,bool split,int rows,bool grouped):
+    impl_(std::make_unique<Impl>(q,c,t,h,d,e,m,split,rows,grouped)){}
 GemmaAttention::~GemmaAttention()=default;
 unsigned GemmaAttention::take_attention_usage(){return std::exchange(impl_->active_attention,0);}
 sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int heads,int position,int tokens,float scale,bool whole_image,bool decode_gqa,bool align_verify_rows){
@@ -304,7 +341,10 @@ sycl::event GemmaAttention::run(const float* query,GemmaKv c,float* output,int h
                     for(int row=0;row<Rows;++row)if(row<n)partial[size_t(row)*row_size+id[0]]=sum[row];
                 });
             };
-            if(verify){
+            if(p.grouped_split_pv&&!c.window&&!whole_image&&grouped_heads%2==0){
+                if(verify)gemma_decode_grouped_split_pv<4>(q,scores,c,partial,heads,n,base,span,splits,align_rows);
+                else gemma_decode_grouped_split_pv<1>(q,scores,c,partial,heads,n,base,span,splits,align_rows);
+            }else if(verify){
                 if(c.window)split_product.template operator()<true,4>();
                 else split_product.template operator()<false,4>();
             }else if(c.window)split_product.template operator()<true,1>();
