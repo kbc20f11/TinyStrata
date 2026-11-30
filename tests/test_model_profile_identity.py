@@ -1,11 +1,13 @@
 """Same-architecture models retain distinct state and pinned download bundles."""
 from copy import deepcopy
 import contextlib
+from dataclasses import replace
 import hashlib
 import io
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 import run as launcher
 from serve import backend, config, model_download, model_setup, tinyconfig
+from serve import server
 from serve.model_profiles import ModelProfile, ModelProfiles
 from serve.model_switch import ModelControlError, ModelSwitcher
 from serve.server import configure_model_downloads, default_model_name, sampling_defaults_from_config
@@ -164,57 +167,151 @@ class SameArchitectureProfiles(unittest.TestCase):
             self.assertEqual(bundle.call_args.kwargs["_manifests"],
                              (model_download.FIXED_INKLING_MODEL, model_download.FIXED_INKLING_VISION))
 
-    def test_managed_inkling_iq3_advances_to_iq4_without_removing_files(self):
+    def test_managed_inkling_migrates_iq4_to_the_pinned_iq3_path(self):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        old = directory / model_setup._LEGACY_INKLING_IQ3[0]
+        legacy = model_download.LEGACY_INKLING_MODELS[1]
+        old = directory / legacy.filename
         new = directory / model_download.FIXED_INKLING_MODEL.filename
         data = b"old pinned Inkling fixture"
         old.write_bytes(data)
         cfg = {"arch": "inkling2_loop", "model_name": INKLING, "backend": "cuda",
                "cwd": str(self.root), "args": ["--model", str(old)], "tokenizer": "old-tokenizer"}
-        pin = old.name, len(data), hashlib.sha256(data).hexdigest()
-        with patch.object(model_setup, "_LEGACY_INKLING_IQ3", pin):
+        pin = replace(legacy, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        with patch.object(model_download, "LEGACY_INKLING_MODELS", (pin,)):
             path.write_text(json.dumps(cfg), encoding="utf-8")
             pending = self.profiles().get(INKLING).config
             self.assertEqual(model_setup.model_path(pending), new)
             self.assertEqual(pending["model_source"], "managed")
+            self.assertEqual(pending["inkling_previous_model"], old.name)
             self.assertNotIn("tokenizer", pending)
             self.assertTrue(pending["model_bootstrap"])
             self.assertEqual(old.read_bytes(), data)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), cfg)
 
-            new.write_bytes(b"new model")
-            ready = self.profiles().get(INKLING).config
-            self.assertEqual(model_setup.model_path(ready), new)
-            self.assertNotIn("model_bootstrap", ready)
+            # A wrong-size current file stays unavailable and can be repaired.
+            new.write_bytes(b"incomplete replacement")
+            self.assertIsNone(model_setup.installed_model_path(self.profiles().get(INKLING).config))
+            new.unlink()
 
             old.write_bytes(b"!" * len(data))
             unproven = self.profiles().get(INKLING).config
             self.assertEqual(model_setup.model_path(unproven), old)
+            self.assertEqual(unproven["model_source"], "local")
             old.write_bytes(data)
+
+            old.unlink()
+            pending = self.profiles().get(INKLING).config
+            self.assertEqual(model_setup.model_path(pending), new)
+            self.assertTrue(pending["model_bootstrap"])
+            self.assertNotIn("tokenizer", pending)
 
             path.write_text(json.dumps({**cfg, "model_source": "local"}), encoding="utf-8")
             self.assertEqual(model_setup.model_path(self.profiles().get(INKLING).config), old)
-            old.unlink()
-            self.assertEqual(model_setup.model_path(self.profiles().get(INKLING).config), old)
+
+    def test_old_upstream_named_inkling_iq3_does_not_satisfy_a_fresh_profile(self):
+        directory = self.root / "model-files"
+        directory.mkdir()
+        old = directory / model_download.LEGACY_INKLING_MODELS[0].filename
+        old.write_bytes(b"old IQ3")
+        partial = old.with_suffix(old.suffix + ".part")
+        partial.write_bytes(b"old partial")
+        profiles = self.profiles()
+        selected = model_setup.model_path(profiles.get(INKLING).config)
+        self.assertEqual(selected, directory / model_download.FIXED_INKLING_MODEL.filename)
+        self.assertNotEqual(selected, old)
+        self.assertFalse(next(row["installed"] for row in profiles.list() if row["id"] == INKLING))
+        self.assertEqual(old.read_bytes(), b"old IQ3")
+        self.assertEqual(partial.read_bytes(), b"old partial")
 
     def test_explicit_inkling_model_at_the_legacy_path_is_local(self):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        old = directory / model_setup._LEGACY_INKLING_IQ3[0]
+        old = directory / model_download.LEGACY_INKLING_MODELS[0].filename
         old.write_bytes(b"explicit Inkling model")
-        pin = old.name, old.stat().st_size, hashlib.sha256(old.read_bytes()).hexdigest()
         args = SimpleNamespace(model=old, model_family="inkling2", config=path, backend="cuda",
                                exe=None, kv_type=None, lib_dir=None, port=None, host=None, api_key=None, gpu=None)
-        with patch.object(model_setup, "_LEGACY_INKLING_IQ3", pin), \
-             patch.object(model_setup, "model_architecture", return_value="inkling2_loop"), \
+        with patch.object(model_setup, "model_architecture", return_value="inkling2_loop"), \
              patch.object(model_setup, "prepare_installed_model", side_effect=lambda cfg, *a, **kw: cfg):
             cfg, _ = launcher.prepare(args)
         self.assertEqual(model_setup.model_path(cfg), old)
         self.assertEqual(cfg["model_source"], "local")
+
+    def test_standalone_inkling_launcher_bootstraps_only_the_pinned_revision(self):
+        path = self.root / "config-inkling2.json"
+        directory = self.root / "model-files"
+        directory.mkdir()
+        old = directory / model_download.LEGACY_INKLING_MODELS[1].filename
+        previous = b"old managed checkpoint"
+        old.write_bytes(previous)
+        new = directory / model_download.FIXED_INKLING_MODEL.filename
+        cfg = {"arch": "inkling2_loop", "model_name": INKLING, "backend": "cuda",
+               "args": ["--model", str(old)], "model_source": "managed", "vision_mode": "no",
+               "tokenizer": "legacy-tokenizer", "cwd": str(self.root), "private_setting": "retained"}
+        args = SimpleNamespace(model=None, model_family="inkling2", config=path, backend="cuda",
+                               exe=None, kv_type=None, lib_dir=None, port=None, host=None, api_key=None, gpu=None)
+        legacy = replace(model_download.LEGACY_INKLING_MODELS[1], size=len(previous))
+        pinned = replace(model_download.FIXED_INKLING_MODEL, size=12)
+        with patch.object(model_download, "LEGACY_INKLING_MODELS", (legacy,)), \
+             patch.object(model_download, "FIXED_INKLING_MODEL", pinned), \
+             patch.object(model_setup, "prepare_installed_model", side_effect=lambda cfg, *a, **kw: cfg) as prepare:
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            pending, _ = launcher.prepare(args)
+            self.assertEqual(model_setup.model_path(pending), new)
+            self.assertEqual(pending["inkling_previous_model"], old.name)
+            self.assertEqual(pending["private_setting"], "retained")
+            self.assertTrue(pending["model_bootstrap"])
+            self.assertNotIn("tokenizer", pending)
+            prepare.assert_not_called()
+            self.assertEqual(old.read_bytes(), previous)
+
+            new.write_bytes(b"bad")
+            pending, _ = launcher.prepare(args)
+            self.assertTrue(pending["model_bootstrap"])
+            prepare.assert_not_called()
+
+            new.write_bytes(b"pinned bytes")
+            ready, _ = launcher.prepare(args)
+            prepare.assert_called_once_with(ready, path, new)
+            self.assertEqual(old.read_bytes(), previous)
+
+    def test_direct_api_migrates_managed_inkling_before_starting_inference(self):
+        path = self.root / "config-inkling2.json"
+        directory = self.root / "model-files"
+        directory.mkdir()
+        legacy = model_download.LEGACY_INKLING_MODELS[1]
+        old = directory / legacy.filename
+        old.write_bytes(b"managed IQ4")
+        path.write_text(json.dumps({"arch": "inkling2_loop", "model_name": INKLING, "backend": "cuda",
+                                    "model_source": "managed", "vision_mode": "no",
+                                    "args": ["--model", str(old)], "cwd": str(self.root),
+                                    "tokenizer": "legacy-tokenizer"}), encoding="utf-8")
+        args = ["server", "--engine", "strata", "--config", str(path), "--port", "0",
+                "--tokenizer", str(self.root / "unused")]
+
+        class ReachedHTTPServer(Exception):
+            pass
+
+        with patch.object(sys, "argv", args), \
+             patch.object(model_download, "LEGACY_INKLING_MODELS", (replace(legacy, size=old.stat().st_size),)), \
+             patch.object(server, "StrataEngine", side_effect=AssertionError("no native engine may start")), \
+             patch.object(server, "serve", side_effect=ReachedHTTPServer) as http:
+            with self.assertRaises(ReachedHTTPServer):
+                server.main()
+
+        svc = http.call_args.args[0]
+        self.addCleanup(svc.models.close)
+        row = next(row for row in svc.models.catalog() if row["id"] == INKLING)
+        self.assertFalse(row["installed"])
+        self.assertTrue(row["management"]["can_download"])
+        self.assertFalse(svc.model_available)
+        self.assertEqual(svc.downloads.status()["state"], "idle")
+        self.assertEqual(old.read_bytes(), b"managed IQ4")
+        saved = config.load(path)
+        self.assertEqual(model_setup.model_path(saved), directory / model_download.FIXED_INKLING_MODEL.filename)
+        self.assertNotIn("tokenizer", saved)
 
     def test_same_architecture_request_still_requires_explicit_switch(self):
         switcher = ModelSwitcher.__new__(ModelSwitcher)

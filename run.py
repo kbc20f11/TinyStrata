@@ -89,7 +89,7 @@ def prepare(a) -> tuple[dict, Path]:
     from serve.tinyconfig import (CLOVER_SAMPLING, CLOVER_DECODE_POLICY_VERSION,
                                  automatic_experts, check_files, clover_decode_defaults, clover_vision_defaults,
                                  CLOVER_VISION_POLICY_VERSION, migrate_settings, validate)
-    from serve.model_setup import (configure_download, configure_vision, model_architecture, model_path, prepare_installed_model,
+    from serve.model_setup import (configure_download, configure_vision, installed_model_path, model_architecture, model_path, prepare_installed_model,
                                    resolve_executable, save_settings, shared_library_dirs, migrate_managed_clover_model)
     from serve.model_download import is_tiel_model, reject_retired_model
 
@@ -280,7 +280,7 @@ def prepare(a) -> tuple[dict, Path]:
                     {"lfm2moe": "engine-lfm2.log", "gemma4": "engine-gemma4.log", "clover_moe": "engine-clover.log",
                      "inkling2_loop": "engine-inkling2.log"}
                     .get(cfg.get("arch"), "engine.log")))
-    if model.is_file():
+    if installed_model_path(cfg) is not None:
         cfg = prepare_installed_model(cfg, path, model)
     else:
         cfg["model_bootstrap"] = True

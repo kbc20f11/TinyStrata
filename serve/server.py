@@ -8058,6 +8058,21 @@ def main() -> int:
 
     runtime_config_changed = False
     settings_migrated = bool(image_generation_retired and a.config)
+    if a.engine == "strata" and a.config and cfg.get("arch") == "inkling2_loop":
+        from serve.model_setup import installed_model_path, migrate_managed_model, prepare_installed_model
+        original = cfg
+        cfg = migrate_managed_model(cfg, a.config)
+        if cfg.get("model_source") == "managed":
+            model = installed_model_path(cfg)
+            if model is None:
+                cfg = {**cfg, "model_bootstrap": True}
+                cfg.pop("tokenizer", None)
+            elif cfg.get("args") != original.get("args"):
+                try:
+                    cfg = prepare_installed_model(cfg, a.config, model)
+                except ValueError as error:
+                    ap.error(str(error))
+        runtime_config_changed = cfg != original
     if a.engine == "strata" and cfg.get("backend") == "hip":
         from serve.hip_runtime import migrate_installed_runtime
         migrated_runtime = migrate_installed_runtime(cfg, a.config)

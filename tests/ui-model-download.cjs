@@ -365,6 +365,14 @@ async function transferPermissionRefreshRegressions(){
  f.element('composer-model').value=IDS[1];await f.element('composer-model').onchange();await drain();
  ok(posts(f,'v1/model/switch').length===1&&posts(f,'v1/model/download').length===0&&f.ctx.health.model===IDS[1],'installed picker selection only switches the model');
 
+ const retiredInkling=fixture();
+ const inkling=retiredInkling.t.catalog().find(row=>row.id===IDS[5]);
+ Object.assign(inkling.management,{download_bytes:12299837376,deletable_bytes:15733755232,can_delete:true});
+ retiredInkling.t.controls();retiredInkling.t.library();
+ const inklingRow=retiredInkling.element('model-library-list')._modelRows.get(inkling.id);
+ ok(!retiredInkling.element('composer-model').options.some(option=>option.value===inkling.id),'retained Inkling weights never substitute for the current package in the picker');
+ ok(inklingRow.size.textContent==='12.30 GB'&&inklingRow.download.textContent==='Download'&&!inklingRow.download.disabled,'Model Management offers the current package with its own size');
+
  f=fixture();await f.t.open(IDS[1]);
  ok(f.element('model-download-dialog').open&&f.element('model-download-description').textContent.includes('0.00 GB'),'management confirmation includes reported size');
  ok(posts(f,'v1/model/download').length===0,'opening confirmation starts no transfer');

@@ -13,8 +13,6 @@ ROOT = Path(__file__).resolve().parent.parent
 TOKENIZER_FILES = ("vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja")
 NATIVE_ENGINE_NAMES = {"lfm2moe": "tinystrata-lfm2", "gemma4": "tinystrata-gemma4",
                        "inkling2_loop": "tinystrata-inkling2"}
-_LEGACY_INKLING_IQ3 = ("Inkling-2-Mini-UD-IQ3_XXS.gguf", 11_663_309_504,
-                       "bd7ef0865adf119b5183e45e741c629bafa649769b33b5ebf689bb4bcc4690d6")
 
 
 def model_architecture(path: str | Path) -> str:
@@ -82,6 +80,21 @@ def model_path(cfg: dict) -> Path | None:
         return None
     path = Path(args[args.index("--model") + 1]).expanduser()
     return (path if path.is_absolute() else Path(cfg.get("cwd") or ".") / path).resolve()
+
+
+def installed_model_path(cfg: dict) -> Path | None:
+    """Find a loadable weight file without reading GGUF data."""
+    path = model_path(cfg)
+    if path is None or not path.is_file():
+        return None
+    if cfg.get("arch") == "inkling2_loop" and cfg.get("model_source") == "managed":
+        from serve.model_download import FIXED_INKLING_MODEL
+        try:
+            if path.name != FIXED_INKLING_MODEL.filename or path.stat().st_size != FIXED_INKLING_MODEL.size:
+                return None
+        except OSError:
+            return None
+    return path
 
 
 def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
@@ -217,10 +230,51 @@ def migrate_managed_clover_model(cfg: dict, config_path: str | Path) -> dict:
 
 
 def migrate_managed_model(cfg: dict, config_path: str | Path) -> dict:
-    if cfg.get("arch") == "inkling2_loop":
-        from serve.model_download import FIXED_INKLING_MODEL
-        return _migrate_managed_artifact(cfg, config_path, _LEGACY_INKLING_IQ3, FIXED_INKLING_MODEL.filename)
-    return migrate_managed_clover_model(cfg, config_path)
+    if cfg.get("arch") != "inkling2_loop":
+        return migrate_managed_clover_model(cfg, config_path)
+    source = cfg.get("model_source")
+    if source == "local":
+        return cfg
+    from serve.model_download import FIXED_INKLING_MODEL, LEGACY_INKLING_MODELS
+    current = model_path(cfg)
+    if current is None or current.name == FIXED_INKLING_MODEL.filename:
+        return cfg
+    directory = Path(config_path).expanduser().resolve().parent / "model-files"
+    old = next((asset for asset in LEGACY_INKLING_MODELS if current == directory / asset.filename), None)
+    if source != "managed" and old is None:
+        return cfg
+    # Unmarked configs predate provenance. A user might have reused a fixed
+    # filename for a custom model. Claim only a matching prior download.
+    retained = old is not None and _matches_identity(current, old.size, old.sha256, verify=source != "managed")
+    if source is None and current.exists() and not retained:
+        return {**cfg, "model_source": "local"}
+    new = {**cfg, "args": list(cfg["args"]), "model_source": "managed"}
+    new["args"][new["args"].index("--model") + 1] = str(directory / FIXED_INKLING_MODEL.filename)
+    if retained:
+        new["inkling_previous_model"] = old.filename
+    new.pop("tokenizer", None)
+    if installed_model_path(new) is None:
+        new["model_bootstrap"] = True
+    return new
+
+
+def _matches_identity(path: Path, size: int, sha256: str, *, verify: bool = True) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        before = path.stat()
+        if before.st_size != size:
+            return False
+        if not verify:
+            return True
+        signature = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+        if _artifact_digest(str(path), *signature) != sha256:
+            return False
+        # Do not adopt a file modified during verification.
+        after = path.stat()
+        return signature == (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+    except OSError:
+        return False
 
 
 def _migrate_managed_artifact(cfg: dict, config_path: str | Path, legacy: tuple[str, int, str], filename: str) -> dict:
@@ -239,20 +293,8 @@ def _migrate_managed_artifact(cfg: dict, config_path: str | Path, legacy: tuple[
     old_name, old_size, old_sha = legacy
     if current is None or current != (directory / old_name).resolve():
         return cfg
-    if current.exists():
-        if not current.is_file():
-            return cfg
-        try:
-            stat = current.stat()
-            if stat.st_size != old_size or _artifact_digest(
-                    str(current), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != old_sha:
-                return cfg
-            # Do not adopt a file modified during verification.
-            after = current.stat()
-            if (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                return cfg
-        except OSError:
-            return cfg
+    if current.exists() and not _matches_identity(current, old_size, old_sha):
+        return cfg
     new = {**cfg, "args": list(cfg["args"]), "model_source": "managed"}
     target = directory / filename
     new["args"][new["args"].index("--model") + 1] = str(target)
@@ -495,6 +537,11 @@ def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str 
     model = Path(model_path).expanduser().resolve()
     if not model.is_file():
         raise ValueError(f"TinyStrata model not found: {model}")
+    if cfg.get("arch") == "inkling2_loop" and cfg.get("model_source") != "local":
+        from serve.model_download import FIXED_INKLING_MODEL
+        if ((cfg.get("model_source") == "managed" and model.name != FIXED_INKLING_MODEL.filename) or
+                (model.name == FIXED_INKLING_MODEL.filename and model.stat().st_size != FIXED_INKLING_MODEL.size)):
+            raise ValueError("The managed Inkling weights must match the pinned IQ3 revision")
     actual_arch = model_architecture(model)
     if actual_arch != cfg.get("arch", "qwen35moe"):
         raise ValueError("The GGUF architecture differs from this configuration; use --model-family with a separate config")

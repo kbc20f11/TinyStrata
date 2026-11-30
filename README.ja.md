@@ -44,7 +44,7 @@ Clover では反復 lookup も任意で使えます。`--clover-lookup N` は提
 
 Qwen・Gemma・Clover・LFM・Tiel Coder はいずれも、空き VRAM に合わせたエキスパートキャッシュ、システム RAM を使った CPU でのエキスパート計算、入力時の重みのストリーミング、CUDA Graph に対応しています。共通の API と起動中のモデル切り替えを利用でき、設定はモデルごとに保存します。モデルが選んだエキスパートは省略しません。また、最大コンテキスト容量を変えずに、会話の長さに応じて KV の物理メモリを自動で増やせます。
 
-**Inkling 2 Mini** は専用のループ型 MoE エンジンと画像エンコーダを使います。[固定版の Unsloth UD-IQ4_XS](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/tree/800c946d7b9c830c86290df49afbbe91db8455f5) と [Strata の画像用ファイル](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/04996a1e2c45009b6a04f2af126cb6bdb2ba3587) を合わせて **約16.37 GB** です。モデル管理からダウンロードでき、`run-api.bat --model-family inkling2` で単独の API プロファイルを起動できます（ポート **18086**）。思考の既定は **中**です。DSpark は対応する重みを `--draft-model` で指定すると選べます。対応する配布ビルドはCUDAとHIPです。
+**Inkling 2 Mini** は専用のループ型 MoE エンジンと画像エンコーダを使います。[固定版の Unsloth UD-IQ3_XXS](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/19bf97a66719d0165f6f8082a9d59581912a3863/Inkling-2-Mini-UD-IQ3_XXS.gguf) と [Strata の画像用ファイル](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/04996a1e2c45009b6a04f2af126cb6bdb2ba3587) を合わせて **約12.30 GB** です。現行版はモデル管理からダウンロードできます。`run-api.bat --model-family inkling2` で単独の API プロファイルを起動できます（ポート **18086**）。思考の既定は **中**です。DSpark は対応する重みを `--draft-model` で指定すると選べます。対応する配布ビルドは CUDA と HIP です。
 
 [InklingのRTX 3060ベンチと経路比較](benchmark/results/inkling2-rtx3060-route-parity-20261125.md)
 

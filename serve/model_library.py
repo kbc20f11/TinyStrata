@@ -133,9 +133,10 @@ def inventory(profile, peers):
         path = configured or directory / artifact.filename
         try:
             present = path.is_file()
-            availability.append(present)
-            if present:
-                metadata['disk_bytes'] += path.stat().st_size
+            size = path.stat().st_size if present else 0
+            required_size = artifact.size if index == 0 and managed and profile.arch == 'inkling2_loop' else None
+            availability.append(present and (required_size is None or required_size == size))
+            metadata['disk_bytes'] += size
         except OSError:
             availability.append(False)
     metadata['complete'] = all(availability)
@@ -152,9 +153,9 @@ def inventory(profile, peers):
         # The optional Inkling Vision shard remains an owned file after image input is disabled.
         owned_artifacts += (projector_for_arch(profile.arch, profile.id),)
     files = {}
-    def add(path, root, shared=False):
+    def add(path, root, shared=False, expected_size=None):
         info = _checked(path, root)
-        if info is not None:
+        if info is not None and (expected_size is None or info.st_size == expected_size):
             files[_key(path)] = ManagedFile(path, root, _signature(info), info.st_size, shared, info.st_nlink)
         return info
     try:
@@ -179,6 +180,13 @@ def inventory(profile, peers):
                 for filename in (*TOKENIZER_FILES, 'merges.json'):
                     add(cache / filename, cache_root, shared)
         metadata['disk_bytes'] = sum(file.size for file in files.values())
+        if profile.arch == 'inkling2_loop' and profile.config.get('inkling_previous_model'):
+            from serve.model_download import LEGACY_INKLING_MODELS
+            previous = next((asset for asset in LEGACY_INKLING_MODELS
+                             if asset.filename == profile.config['inkling_previous_model']), None)
+            if previous is not None:
+                path = directory / previous.filename
+                add(path, directory, _key(path) in references, expected_size=previous.size)
         metadata['shared_bytes'] = sum(file.size for file in files.values() if file.shared)
         metadata['hardlinked_bytes'] = sum(file.size for file in files.values() if file.links > 1)
         metadata['deletable_bytes'] = sum(file.size for file in files.values() if not file.shared)

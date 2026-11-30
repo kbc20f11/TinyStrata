@@ -406,7 +406,7 @@ class ModelProfiles:
         for profile in self._profiles.values():
             model = model_setup.model_path(profile.config)
             exe = model_setup.resolve_executable(profile.config)
-            installed = model is not None and model.is_file()
+            installed = model_setup.installed_model_path(profile.config) is not None
             entries.append({"id": profile.id, "arch": profile.arch, "installed": installed,
                             "path": str(model) if model is not None else None,
                             "executable": str(exe) if exe is not None else None,
