@@ -89,22 +89,22 @@
       "native_compile_commit": "e9ee2c1c550e20ed3985c97339645bcff05becae"
     },
     {
-      "id": "b390-qwen36-qwen3.6-35b-a3b-vision-c2048-c17177d",
+      "id": "b390-qwen36-qwen3.6-35b-a3b-vision-c2048-6e1b578",
       "profile": "b390-qwen36",
       "model": "qwen3.6-35b-a3b",
       "aot_target": "intel_gpu_ptl_h",
       "experimental": true,
-      "source_commit": "c17177de8d18dd7481afb41f0aaf7d853bd49592",
-      "native_compile_commit": "c17177de8d18dd7481afb41f0aaf7d853bd49592",
+      "source_commit": "6e1b578807362081240898ce9db2a57f6f4061f6",
+      "native_compile_commit": "6e1b578807362081240898ce9db2a57f6f4061f6",
       "encoder_source_commit": "8719ee420b93acc5e7fa38ba4334a076fe17a2e1",
       "encoder_compile_commit": "8719ee420b93acc5e7fa38ba4334a076fe17a2e1",
       "encoder_executable_sha256": "1b711f879f7bb322cface2bc48d337c629bb8ca6afd6958b6c16fdad931123d2",
       "vision": true,
-      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-qwen-tiel-c2048-20261201/TinyStrata-intel-windows-x64-qwen-family-ptl-h-vision-c17177d.zip",
-      "bytes": 290430298,
-      "sha256": "b90d3e325616904e056f7ffaa874dd00aa35d042feb5065bc466e2b5ae5fac06",
-      "manifest_sha256": "22ea09205569f59852de4fa028d3936092397ec9e5410ba846efb2f08faa8bb3",
-      "executable_sha256": "e0a16a342f6c617ddeb0598e39c20c7b1a89f5109d02f75e1699155a84e08265"
+      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-qwen-c2048-moe-6e1b578/TinyStrata-intel-windows-x64-qwen-family-ptl-h-vision-6e1b578.zip",
+      "bytes": 290449950,
+      "sha256": "d77f4d8876325cbe4e334d38fc11de7316cc3cedcd1b51b81802f92e1ffea8f7",
+      "manifest_sha256": "bee73303c772e1f50670e8aa177691f2525ea6eea12f9a5aed0b165390d473c7",
+      "executable_sha256": "955c26802e2aba3abc30ec184f60d7c899f5136f3533ef6bdf44de62777aedb4"
     },
     {
       "id": "b390-tiel-coder-tiel-coder-35b-a3b-vision-c2048-c17177d",
