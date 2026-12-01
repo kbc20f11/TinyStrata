@@ -40,6 +40,7 @@ class LfmEngine {
     bool q4_dp4a_enabled_=false,prefill_q4_dp4a_enabled_=false;
 #ifdef TINYSTRATA_INTEL_MKL
     std::unique_ptr<PrefillGemm> gemm_;
+    bool packed_expert_prefill_ = false;
 #endif
     struct State { GemmaKv kv;float* convolution=nullptr;float* backup=nullptr; };
     std::vector<State> states_;
@@ -80,7 +81,11 @@ class LfmEngine {
             q4_dp4a_->grouped(12,t.data,plan,input,output,rows,width,separate);return;
         }
 #ifdef TINYSTRATA_INTEL_MKL
-        if(gemm_&&tokens>=16){gemm_->selected(int(t.info.type),t.data,t.bytes/geometry_.experts,plan,input,output,rows,width,separate);return;}
+        if(gemm_&&tokens>=16){
+            gemm_->selected(int(t.info.type),t.data,t.bytes/geometry_.experts,plan,input,output,rows,width,separate,
+                false,packed_expert_prefill_&&tokens>128);
+            return;
+        }
 #endif
         if(lfm_q4_fp32_eligible(int(t.info.type),tokens,q4_fp32_blocks_)){
             lfm_q4_fp32_selected(q_,t.data,ids_,input,output,rows,width,separate);return;
@@ -186,6 +191,10 @@ public:
             attention_=std::make_unique<GemmaAttention>(q_,context,chunk,g.heads,g.dim,cache_elements,mkl,pv_split);
             std::printf("INFO lfm_pv_split=%d\n",int(pv_split));
 #ifdef TINYSTRATA_INTEL_MKL
+            const char* unpack=std::getenv("STRATA_REVIEW_INTEL_LFM_PACKED_EXPERT_PREFILL");
+            packed_expert_prefill_=mkl&&chunk==512&&measured_runtime&&measured_device&&
+                (!unpack||lfm_q4_candidate_flag(unpack,"STRATA_REVIEW_INTEL_LFM_PACKED_EXPERT_PREFILL"));
+            std::printf("INFO lfm_packed_expert_prefill=%d\n",int(packed_expert_prefill_));
             if(mkl)gemm_=std::make_unique<PrefillGemm>(q_,1,chunk);
 #else
             if(mkl)throw std::runtime_error("LFM oneMKL requires an MKL build");

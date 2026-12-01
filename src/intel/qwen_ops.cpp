@@ -133,6 +133,53 @@ template<int Type> sycl::event unpack(sycl::queue& q, const uint8_t* w, float* o
 template<int Type> sycl::event unpack_half(sycl::queue& q, const uint8_t* w, sycl::half* output, size_t elements) {
     return q.parallel_for(sycl::range<1>(elements), [=](sycl::id<1> index) { output[index] = sycl::half(quant::value<Type>(w, index[0])); });
 }
+sycl::event unpack_q4_k_half(sycl::queue& q, const block_q4_K* weights, sycl::half* output, size_t elements) {
+    constexpr int lanes = 4, block_elements = 256, items_per_block = block_elements / (2 * lanes);
+    return q.parallel_for(sycl::range<1>(elements / (2 * lanes)), [=](sycl::id<1> id) {
+        const size_t block_id = id[0] / items_per_block;
+        const int item = int(id[0] % items_per_block);
+        const int pair = item / (32 / lanes), lane = (item % (32 / lanes)) * lanes;
+        const auto& block = weights[block_id];
+        const auto low = quant::q4_k_scale(block, pair * 2);
+        const auto high = quant::q4_k_scale(block, pair * 2 + 1);
+        const float delta = quant::half(block.data.data.d);
+        const float minimum = quant::half(block.data.data.dmin);
+        const float low_scale = delta * low.scale, high_scale = delta * high.scale;
+        const float low_min = minimum * low.minimum, high_min = minimum * high.minimum;
+        const auto* codes = block.qs + pair * 32 + lane;
+        auto* values = output + block_id * block_elements + pair * 64 + lane;
+        // The two groups share the packed nibbles and the block's FP16 metadata.
+#pragma unroll
+        for (int i = 0; i < lanes; ++i) {
+            const uint8_t code = codes[i];
+            values[i] = sycl::half(low_scale * (code & 15) - low_min);
+            values[32 + i] = sycl::half(high_scale * (code >> 4) - high_min);
+        }
+    });
+}
+sycl::event unpack_q6_k_half(sycl::queue& q, const block_q6_K* weights, sycl::half* output, size_t elements) {
+    constexpr int lanes = 2, block_elements = 256, items_per_block = block_elements / (4 * lanes);
+    return q.parallel_for(sycl::range<1>(elements / (4 * lanes)), [=](sycl::id<1> id) {
+        const size_t block_id = id[0] / items_per_block;
+        const int item = int(id[0] % items_per_block);
+        const int segment = item / (32 / lanes), lane = (item % (32 / lanes)) * lanes;
+        const auto& block = weights[block_id];
+        const float delta = quant::half(block.d);
+        const uint8_t* low = block.ql + segment * 64 + lane;
+        const uint8_t* high = block.qh + segment * 32 + lane;
+        sycl::half* values = output + block_id * block_elements + segment * 128 + lane;
+#pragma unroll
+        for (int part = 0; part < 4; ++part) {
+            const float scale = delta * block.scales[segment * 8 + part * 2 + lane / 16];
+#pragma unroll
+            for (int i = 0; i < lanes; ++i) {
+                const int lo = (low[(part % 2) * 32 + i] >> (4 * (part / 2))) & 15;
+                const int hi = (high[i] >> (2 * part)) & 3;
+                values[part * 32 + i] = sycl::half(scale * ((lo | (hi << 4)) - 32));
+            }
+        }
+    });
+}
 template<int Type> sycl::event unpack_interleaved_iq_half(sycl::queue& q, const uint8_t* weights,
     sycl::half* output, int rows, int width) {
     static_assert(Type == 18 || Type == 21 || Type == 22);
@@ -398,6 +445,14 @@ sycl::event dequantize_half(sycl::queue& q, int type, const uint8_t* w, sycl::ha
 #define RUN(T) unpack_half<T>(q, w, output, elements)
     TINYSTRATA_INTEL_DISPATCH(RUN)
 #undef RUN
+}
+sycl::event dequantize_k_blocks_half(sycl::queue& q, int type, const uint8_t* w, sycl::half* output, size_t elements) {
+    require_in_order(q);
+    if (!w || !output || !elements || elements % 256)
+        throw std::invalid_argument("Invalid K-quant unpack extent");
+    if (type == 12) return unpack_q4_k_half(q, reinterpret_cast<const block_q4_K*>(w), output, elements);
+    if (type == 14) return unpack_q6_k_half(q, reinterpret_cast<const block_q6_K*>(w), output, elements);
+    throw std::invalid_argument("Unsupported K-quant unpack type");
 }
 sycl::event dequantize_interleaved_iq_half(sycl::queue& q, int type, const uint8_t* w, sycl::half* output,
     int rows, int width) {

@@ -32,6 +32,8 @@ sycl::event q4_0_verify_matmul_slm(sycl::queue& queue, const uint8_t* weights,
                                   const float* x, float* y, int rows, int width, int tokens);
 sycl::event dequantize(sycl::queue& queue, int type, const uint8_t* weights, float* output, size_t elements);
 sycl::event dequantize_half(sycl::queue& queue, int type, const uint8_t* weights, sycl::half* output, size_t elements);
+sycl::event dequantize_k_blocks_half(sycl::queue& queue, int type, const uint8_t* weights, sycl::half* output,
+                                   size_t elements);
 sycl::event dequantize_interleaved_iq_half(sycl::queue& queue, int type, const uint8_t* weights, sycl::half* output,
     int rows, int width);
 sycl::event convert_half(sycl::queue& queue, const float* input, sycl::half* output, size_t elements);

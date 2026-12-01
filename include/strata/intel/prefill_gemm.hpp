@@ -17,7 +17,7 @@ public:
     // read back for device USM; slots/weights/activations remain on the GPU.
     sycl::event selected(int type, const uint8_t* weights, size_t expert_bytes, ExpertPlan plan,
                          const float* input, float* output, int rows, int width, bool separate_inputs,
-                         bool interleaved = false);
+                         bool interleaved = false, bool packed_k_blocks = false);
     sycl::event attention(const float* queries, const float* gates, const float* keys, const float* values,
                           float* output, int heads, int kv_heads, int context, int position, int tokens);
     // The KV tail through min(context, ceil((position+tokens)/256)*256) must be

@@ -139,7 +139,7 @@ sycl::event PrefillGemm::dense_interleaved_q6(const uint8_t* weights, const floa
     return p.gemm(output, rows, width, tokens, {w,x}, true, output_stride);
 }
 sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t expert_bytes, ExpertPlan plan,
-    const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved) {
+    const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved, bool packed_k_blocks) {
     auto& p = *impl_;
     p.validate(rows, width, plan.tokens, true);
     const bool direct_unpack = plan.tokens == p.direct_iq_chunk && plan.experts == 256 &&
@@ -173,6 +173,8 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
         sycl::event w;
         if (direct_unpack) {
             w = dequantize_interleaved_iq_half(p.q, type, source, p.weights, rows, width);
+        } else if (packed_k_blocks && !interleaved && (type == 12 || type == 14)) {
+            w = dequantize_k_blocks_half(p.q, type, source, p.weights, size_t(rows) * width);
         } else {
             if (interleaved) {
                 // The output scratch holds one restored expert until GEMM.

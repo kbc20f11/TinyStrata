@@ -9,6 +9,15 @@
 
 namespace strata::intel::quant {
 inline float half(uint16_t value) { return float(sycl::bit_cast<sycl::half>(value)); }
+struct Q4KScale {
+    int scale, minimum;
+};
+inline Q4KScale q4_k_scale(const block_q4_K& block, int group) {
+    const auto* scales = block.scales;
+    if (group < 4) return {scales[group] & 63, scales[group + 4] & 63};
+    return {(scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4),
+        (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4)};
+}
 template<int Type> inline float value(const uint8_t* row, size_t col) {
     static_assert(Type == 0 || Type == 1 || Type == 2 || Type == 30 || Type == 8 || Type == 10 || Type == 11 || Type == 12 ||
                   Type == 14 || Type == 18 || Type == 21 || Type == 22 || Type == 23, "Unsupported Intel GGUF block type");
@@ -27,10 +36,7 @@ template<int Type> inline float value(const uint8_t* row, size_t col) {
     if constexpr (Type == 12) {
         const auto& b = reinterpret_cast<const block_q4_K*>(row)[col / 256];
         const int i = int(col % 256), group = i / 32;
-        const int scale = group < 4 ? b.scales[group] & 63 :
-            (b.scales[group + 4] & 15) | ((b.scales[group - 4] >> 6) << 4);
-        const int minimum = group < 4 ? b.scales[group + 4] & 63 :
-            (b.scales[group + 4] >> 4) | ((b.scales[group] >> 6) << 4);
+        const auto [scale, minimum] = q4_k_scale(b, group);
         const int bits = (b.qs[(i / 64) * 32 + i % 32] >> ((group % 2) * 4)) & 15;
         return half(b.data.data.d) * scale * bits - half(b.data.data.dmin) * minimum;
     }
