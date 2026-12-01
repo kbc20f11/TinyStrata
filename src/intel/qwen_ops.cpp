@@ -135,7 +135,9 @@ template<int Type> sycl::event unpack_half(sycl::queue& q, const uint8_t* w, syc
 }
 template<int Type> sycl::event unpack_interleaved_iq_half(sycl::queue& q, const uint8_t* weights,
     sycl::half* output, int rows, int width) {
-    using Block = std::conditional_t<Type == 22, block_iq2_s, block_iq3_s>;
+    static_assert(Type == 18 || Type == 21 || Type == 22);
+    using Block = std::conditional_t<Type == 22, block_iq2_s,
+        std::conditional_t<Type == 21, block_iq3_s, block_iq3_xxs>>;
     constexpr size_t block_words = (sizeof(Block) + 3) / 4;
     const size_t blocks_per_row = size_t(width) / 256;
     return q.parallel_for(sycl::range<2>(size_t(rows), size_t(width) / 8), [=](sycl::id<2> id) {
@@ -157,7 +159,7 @@ template<int Type> sycl::event unpack_interleaved_iq_half(sycl::queue& q, const 
             const int scale = (byte(offsetof(Block, scales) + group) >> (in_group >= 2 ? 4 : 0)) & 15;
             signs = byte(offsetof(Block, qs) + 32 + octet);
             multiplier = delta * (.5f + scale) * .25f;
-        } else {
+        } else if constexpr (Type == 21) {
             const uint8_t high = byte(offsetof(Block, qh) + group);
             for (int part = 0; part < 2; ++part) {
                 const int code = byte(offsetof(Block, qs) + 2 * octet + part) |
@@ -167,6 +169,15 @@ template<int Type> sycl::event unpack_interleaved_iq_half(sycl::queue& q, const 
             const int scale = (byte(offsetof(Block, scales) + group / 2) >> (4 * (group % 2))) & 15;
             signs = byte(offsetof(Block, signs) + octet);
             multiplier = delta * (1 + 2 * scale);
+        } else {
+            const size_t codes = offsetof(Block, qs) + 2 * octet;
+            const size_t meta = offsetof(Block, qs) + 64 + 4 * group;
+            const uint32_t aux = uint32_t(byte(meta)) | (uint32_t(byte(meta + 1)) << 8) |
+                (uint32_t(byte(meta + 2)) << 16) | (uint32_t(byte(meta + 3)) << 24);
+            grids[0] = iq3xxs_grid[byte(codes)];
+            grids[1] = iq3xxs_grid[byte(codes + 1)];
+            signs = ksigns_iq2xs[(aux >> (7 * in_group)) & 127];
+            multiplier = delta * (.5f + float(aux >> 28)) * .5f;
         }
         auto* values = output + row * width + id[1] * 8;
         for (int part = 0; part < 2; ++part) {
@@ -395,6 +406,7 @@ sycl::event dequantize_interleaved_iq_half(sycl::queue& q, int type, const uint8
         throw std::invalid_argument("Invalid interleaved IQ unpack geometry");
     if (type == 22) return unpack_interleaved_iq_half<22>(q, w, output, rows, width);
     if (type == 21) return unpack_interleaved_iq_half<21>(q, w, output, rows, width);
+    if (type == 18) return unpack_interleaved_iq_half<18>(q, w, output, rows, width);
     throw std::invalid_argument("Unsupported interleaved IQ unpack type");
 }
 sycl::event convert_half(sycl::queue& q, const float* input, sycl::half* output, size_t elements) {
