@@ -75,18 +75,18 @@
       "executable_sha256": "a2a1d728e6c2947cb62f3137a71ac283654952d8a757ea15aeb2a12f76697b4d"
     },
     {
-      "id": "b390-lfm25-lfm2.5-24b-a2b-20261128",
+      "id": "b390-lfm25-lfm2.5-24b-a2b-c512-a490267",
       "profile": "b390-lfm25",
       "model": "lfm2.5-24b-a2b",
       "aot_target": "intel_gpu_ptl_h",
       "experimental": true,
-      "source_commit": "e9ee2c1c550e20ed3985c97339645bcff05becae",
-      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-runtime-20261128/TinyStrata-intel-windows-x64-lfm25-ptl-h-e9ee2c1.zip",
-      "bytes": 273746936,
-      "sha256": "75e80b58b8a4b4b147d55c7974f3eb3ded60e78688498e494cb98830d002c47a",
-      "manifest_sha256": "49416937c520dd50c0c4c30dd8d182b5e0340bc026c7c820ee2e769d66f65bae",
-      "executable_sha256": "7349a3e1a5ecdd211e7e8f2f09b53d443ccab4da1564900ef8827ba0300c3b0f",
-      "native_compile_commit": "e9ee2c1c550e20ed3985c97339645bcff05becae"
+      "source_commit": "a4902675bb43a55fd41528d84d0297214730d1cf",
+      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-lfm-c512-moe-a490267/TinyStrata-intel-windows-x64-lfm25-ptl-h-a490267.zip",
+      "bytes": 273939334,
+      "sha256": "77cf114e864002f6f8e46aa4f87d4c685abba1456fc8951d237e2be366f869fc",
+      "manifest_sha256": "b866594efa5020909c41e4efdd13090b3657ffb10b8f2717d8235fc351f30304",
+      "executable_sha256": "b3ffb9cd78a9799a3ce10717ff69855905e8e09dc15203a18597a4793259fe9a",
+      "native_compile_commit": "a4902675bb43a55fd41528d84d0297214730d1cf"
     },
     {
       "id": "b390-qwen36-qwen3.6-35b-a3b-vision-c2048-6e1b578",
