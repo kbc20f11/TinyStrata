@@ -18,11 +18,11 @@ struct PrefillGemm::Impl {
     size_t output_elements;
     size_t score_elements;
     bool q6_tile = true;
-    const bool direct_iq_experts;
+    const int direct_iq_chunk;
     static constexpr size_t weight_elements = context_policy::gemm_weight_elements;
     static constexpr size_t input_elements = context_policy::gemm_input_elements;
-    explicit Impl(sycl::queue& queue, int context, int max_tokens, bool direct_iq_experts)
-        : q(queue), score_elements(size_t(context) * max_tokens), direct_iq_experts(direct_iq_experts) {
+    explicit Impl(sycl::queue& queue, int context, int max_tokens, int direct_iq_chunk)
+        : q(queue), score_elements(size_t(context) * max_tokens), direct_iq_chunk(direct_iq_chunk) {
         if (context < 1 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > context_policy::gemm_max_tokens)
             throw std::invalid_argument("Invalid GEMM attention scratch shape");
         output_elements = context_policy::gemm_output_elements(max_tokens);
@@ -47,7 +47,7 @@ struct PrefillGemm::Impl {
         std::fprintf(stderr, "Intel prefill_gemm=oneMKL FP16_multiplicands=1 FP32_output=1 bounded_scratch_bytes=%zu\n",
             (weight_elements + input_elements) * sizeof(sycl::half) + (output_elements + score_elements) * sizeof(float));
         std::fprintf(stderr, "Intel prefill_q6_tile=%d\n", int(q6_tile));
-        if (direct_iq_experts) std::fprintf(stderr, "Intel moe_direct_unpack=1\n");
+        if (direct_iq_chunk) std::fprintf(stderr, "Intel moe_direct_unpack=1\n");
     }
     ~Impl() {
         try { q.wait_and_throw(); } catch (...) {}
@@ -65,8 +65,8 @@ struct PrefillGemm::Impl {
             tokens, rows, width, 1.f, input, width, weights, transposed_storage ? rows : width, 0.f, destination, output_stride ? output_stride : rows, oneapi::mkl::blas::compute_mode::standard, dependencies);
     }
 };
-PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, bool direct_iq_experts)
-    : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_iq_experts)) {}
+PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, int direct_iq_chunk)
+    : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_iq_chunk)) {}
 PrefillGemm::~PrefillGemm() = default;
 sycl::event PrefillGemm::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens, int output_stride) {
     auto& p = *impl_;
@@ -142,7 +142,7 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
     const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved) {
     auto& p = *impl_;
     p.validate(rows, width, plan.tokens, true);
-    const bool direct_unpack = p.direct_iq_experts && plan.tokens == 2048 && plan.experts == 256 &&
+    const bool direct_unpack = plan.tokens == p.direct_iq_chunk && plan.experts == 256 &&
         plan.picks == 8 && interleaved && (type == 18 || type == 21 || type == 22);
     const int block_bytes = type == 14 ? 210 : type == 18 ? 98 : type == 21 ? 110 : type == 22 ? 82 : 0;
     const size_t original_bytes = block_bytes ? size_t(rows) * (width / 256) * block_bytes : 0;
