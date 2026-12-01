@@ -1046,7 +1046,10 @@ public:
             if(actual_allocations_.device!=chosen.bytes.owned_device||actual_allocations_.host_visible!=chosen.bytes.owned_host_visible||actual_allocations_.largest>chosen.bytes.largest)
                 throw std::logic_error("Qwen context planner differs from actual engine allocations");
 #ifdef TINYSTRATA_INTEL_MKL
-            if (prefill_mkl) gemm_ = std::make_unique<PrefillGemm>(q_, context_, chunk_);
+            const bool direct_qwen_moe = moe_recipe.qwen && expert_layout && chunk_ == qwen_prefill_max_chunk &&
+                moe_route_policy::measured_device({selected_device.vendor_id, selected_device.device_id,
+                    selected_device.integrated, moe_ptl_h_aot});
+            if (prefill_mkl) gemm_ = std::make_unique<PrefillGemm>(q_, context_, chunk_, direct_qwen_moe);
 #endif
             if (decode_dp4a) dp4a_ = std::make_unique<DecodeDp4a>(q_, verify_xmx || prefill_int8_xmx || expert_layout, dense_split_k);
             if (use_graph && !profiling) prepare_graph();

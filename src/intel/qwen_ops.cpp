@@ -2,7 +2,9 @@
 // adapted from Niko1221/Strata (MIT; see LICENSE and NOTICE).
 #include "strata/intel/qwen_ops.hpp"
 #include "strata/intel/quant.hpp"
+#include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 
 namespace strata::intel {
 namespace {
@@ -130,6 +132,52 @@ template<int Type> sycl::event unpack(sycl::queue& q, const uint8_t* w, float* o
 }
 template<int Type> sycl::event unpack_half(sycl::queue& q, const uint8_t* w, sycl::half* output, size_t elements) {
     return q.parallel_for(sycl::range<1>(elements), [=](sycl::id<1> index) { output[index] = sycl::half(quant::value<Type>(w, index[0])); });
+}
+template<int Type> sycl::event unpack_interleaved_iq_half(sycl::queue& q, const uint8_t* weights,
+    sycl::half* output, int rows, int width) {
+    using Block = std::conditional_t<Type == 22, block_iq2_s, block_iq3_s>;
+    constexpr size_t block_words = (sizeof(Block) + 3) / 4;
+    const size_t blocks_per_row = size_t(width) / 256;
+    return q.parallel_for(sycl::range<2>(size_t(rows), size_t(width) / 8), [=](sycl::id<2> id) {
+        const size_t row = id[0], block = id[1] / 32;
+        const int octet = int(id[1] % 32), group = octet / 4, in_group = octet % 4;
+        // Consecutive words of the same row are 16 rows apart in ExpertInterleaved16.
+        const auto* source = weights + (((row / 16) * blocks_per_row + block) * block_words * 16 + row % 16) * 4;
+        const auto byte = [=](size_t offset) { return source[(offset / 4) * 64 + offset % 4]; };
+        const float delta = quant::half(uint16_t(byte(0)) | (uint16_t(byte(1)) << 8));
+        uint32_t grids[2];
+        uint8_t signs;
+        float multiplier;
+        if constexpr (Type == 22) {
+            const uint8_t high = byte(offsetof(Block, qh) + group);
+            const int code = byte(offsetof(Block, qs) + octet) | (((high >> (2 * in_group)) & 3) << 8);
+            const uint64_t grid = iq2s_grid[code];
+            grids[0] = uint32_t(grid);
+            grids[1] = uint32_t(grid >> 32);
+            const int scale = (byte(offsetof(Block, scales) + group) >> (in_group >= 2 ? 4 : 0)) & 15;
+            signs = byte(offsetof(Block, qs) + 32 + octet);
+            multiplier = delta * (.5f + scale) * .25f;
+        } else {
+            const uint8_t high = byte(offsetof(Block, qh) + group);
+            for (int part = 0; part < 2; ++part) {
+                const int code = byte(offsetof(Block, qs) + 2 * octet + part) |
+                    (((high >> (2 * in_group + part)) & 1) << 8);
+                grids[part] = iq3s_grid[code];
+            }
+            const int scale = (byte(offsetof(Block, scales) + group / 2) >> (4 * (group % 2))) & 15;
+            signs = byte(offsetof(Block, signs) + octet);
+            multiplier = delta * (1 + 2 * scale);
+        }
+        auto* values = output + row * width + id[1] * 8;
+        for (int part = 0; part < 2; ++part) {
+            for (int lane = 0; lane < 4; ++lane) {
+                const int element = part * 4 + lane;
+                const int grid = (grids[part] >> (8 * lane)) & 255;
+                const float sign = (signs & (1 << element)) ? -1.f : 1.f;
+                values[element] = sycl::half(multiplier * grid * sign);
+            }
+        }
+    });
 }
 template<int Type> sycl::event embedding(sycl::queue& q, const uint8_t* w, const int32_t* ids, float* output, int width, int tokens) {
     const size_t stride = row_bytes<Type>(size_t(width));
@@ -339,6 +387,15 @@ sycl::event dequantize_half(sycl::queue& q, int type, const uint8_t* w, sycl::ha
 #define RUN(T) unpack_half<T>(q, w, output, elements)
     TINYSTRATA_INTEL_DISPATCH(RUN)
 #undef RUN
+}
+sycl::event dequantize_interleaved_iq_half(sycl::queue& q, int type, const uint8_t* w, sycl::half* output,
+    int rows, int width) {
+    require_in_order(q);
+    if (!w || !output || rows < 1 || rows % 16 || width < 256 || width % 256)
+        throw std::invalid_argument("Invalid interleaved IQ unpack geometry");
+    if (type == 22) return unpack_interleaved_iq_half<22>(q, w, output, rows, width);
+    if (type == 21) return unpack_interleaved_iq_half<21>(q, w, output, rows, width);
+    throw std::invalid_argument("Unsupported interleaved IQ unpack type");
 }
 sycl::event convert_half(sycl::queue& q, const float* input, sycl::half* output, size_t elements) {
     require_in_order(q);

@@ -6,7 +6,7 @@ class PrefillGemm {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 public:
-    explicit PrefillGemm(sycl::queue& queue, int context = 1, int max_tokens = 1024);
+    explicit PrefillGemm(sycl::queue& queue, int context = 1, int max_tokens = 1024, bool direct_qwen_moe = false);
     ~PrefillGemm();
     // Zero stride uses rows; larger strides write directly into a row slice.
     sycl::event dense(int type, const uint8_t* weights, const float* input, float* output,

@@ -18,9 +18,11 @@ struct PrefillGemm::Impl {
     size_t output_elements;
     size_t score_elements;
     bool q6_tile = true;
+    const bool direct_qwen_moe;
     static constexpr size_t weight_elements = context_policy::gemm_weight_elements;
     static constexpr size_t input_elements = context_policy::gemm_input_elements;
-    explicit Impl(sycl::queue& queue, int context, int max_tokens) : q(queue), score_elements(size_t(context) * max_tokens) {
+    explicit Impl(sycl::queue& queue, int context, int max_tokens, bool direct_qwen_moe)
+        : q(queue), score_elements(size_t(context) * max_tokens), direct_qwen_moe(direct_qwen_moe) {
         if (context < 1 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > context_policy::gemm_max_tokens)
             throw std::invalid_argument("Invalid GEMM attention scratch shape");
         output_elements = context_policy::gemm_output_elements(max_tokens);
@@ -45,6 +47,7 @@ struct PrefillGemm::Impl {
         std::fprintf(stderr, "Intel prefill_gemm=oneMKL FP16_multiplicands=1 FP32_output=1 bounded_scratch_bytes=%zu\n",
             (weight_elements + input_elements) * sizeof(sycl::half) + (output_elements + score_elements) * sizeof(float));
         std::fprintf(stderr, "Intel prefill_q6_tile=%d\n", int(q6_tile));
+        if (direct_qwen_moe) std::fprintf(stderr, "Intel moe_direct_unpack=1\n");
     }
     ~Impl() {
         try { q.wait_and_throw(); } catch (...) {}
@@ -62,7 +65,8 @@ struct PrefillGemm::Impl {
             tokens, rows, width, 1.f, input, width, weights, transposed_storage ? rows : width, 0.f, destination, output_stride ? output_stride : rows, oneapi::mkl::blas::compute_mode::standard, dependencies);
     }
 };
-PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens) : impl_(std::make_unique<Impl>(q, context, max_tokens)) {}
+PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, bool direct_qwen_moe)
+    : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_qwen_moe)) {}
 PrefillGemm::~PrefillGemm() = default;
 sycl::event PrefillGemm::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens, int output_stride) {
     auto& p = *impl_;
@@ -138,6 +142,8 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
     const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved) {
     auto& p = *impl_;
     p.validate(rows, width, plan.tokens, true);
+    const bool direct_unpack = p.direct_qwen_moe && plan.tokens == 2048 && plan.experts == 256 &&
+        plan.picks == 8 && interleaved && (type == 21 || type == 22);
     const int block_bytes = type == 14 ? 210 : type == 18 ? 98 : type == 21 ? 110 : type == 22 ? 82 : 0;
     const size_t original_bytes = block_bytes ? size_t(rows) * (width / 256) * block_bytes : 0;
     if (interleaved && (!block_bytes || rows % 16 || width % 256 ||
@@ -164,17 +170,20 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
         if (!count) continue;
         if (count < 0 || count > plan.tokens) throw std::runtime_error("Invalid expert token count");
         const uint8_t* source = weights + size_t(expert) * expert_bytes;
-        if (interleaved) {
-            // The output scratch is idle until GEMM. Restore one compressed
-            // expert here, dequantize it, then reuse that same memory for the
-            // result. No second persistent expert/model weight store.
-            auto restored = reinterpret_cast<uint8_t*>(p.output);
-            p.q.parallel_for(sycl::range<1>(original_bytes), [=](sycl::id<1> id) {
-                restored[id[0]] = source[quant_interleaved_offset(id[0], width, block_bytes)];
-            });
-            source = restored;
+        sycl::event w;
+        if (direct_unpack) {
+            w = dequantize_interleaved_iq_half(p.q, type, source, p.weights, rows, width);
+        } else {
+            if (interleaved) {
+                // The output scratch holds one restored expert until GEMM.
+                auto restored = reinterpret_cast<uint8_t*>(p.output);
+                p.q.parallel_for(sycl::range<1>(original_bytes), [=](sycl::id<1> id) {
+                    restored[id[0]] = source[quant_interleaved_offset(id[0], width, block_bytes)];
+                });
+                source = restored;
+            }
+            w = dequantize_half(p.q, type, source, p.weights, size_t(rows) * width);
         }
-        auto w = dequantize_half(p.q, type, source, p.weights, size_t(rows) * width);
         sycl::half* gathered = p.input;
         const int32_t* slots = plan.slots + size_t(expert) * plan.tokens;
         const int picks = plan.picks;
