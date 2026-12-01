@@ -125,22 +125,22 @@
       "executable_sha256": "5708ed289c440775a1530b791657a73db8ca2c9a239027a63c44b46c3d734709"
     },
     {
-      "id": "b390-clover-clover-35b-a3b-preview-vision-20261128",
+      "id": "b390-clover-clover-35b-a3b-preview-vision-c2048-d847a50",
       "profile": "b390-clover",
       "model": "clover-35b-a3b-preview",
       "aot_target": "intel_gpu_ptl_h",
       "experimental": true,
-      "source_commit": "a3edf81d96682512a31398f8c14531c132e85d3a",
-      "native_compile_commit": "a3edf81d96682512a31398f8c14531c132e85d3a",
+      "source_commit": "d847a50b7007d67f76f1e14477429f43fd86d0da",
+      "native_compile_commit": "d847a50b7007d67f76f1e14477429f43fd86d0da",
       "encoder_source_commit": "8719ee420b93acc5e7fa38ba4334a076fe17a2e1",
       "encoder_compile_commit": "8719ee420b93acc5e7fa38ba4334a076fe17a2e1",
       "encoder_executable_sha256": "1b711f879f7bb322cface2bc48d337c629bb8ca6afd6958b6c16fdad931123d2",
       "vision": true,
-      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-runtime-20261128/TinyStrata-intel-windows-x64-qwen-family-ptl-h-vision-c1e9012.zip",
-      "bytes": 290387081,
-      "sha256": "6c239e5d9f59cf336d7321e06e4afbbde1d075d71d431ba2a5eeeddafe73fd46",
-      "manifest_sha256": "6f79423edb4da73e2ac5755e501d01db80ac76ea957968c07e56668226da33eb",
-      "executable_sha256": "35150934d3fa948e7e8a22b950e00c3b4b8e0d0fb7d04cd3859299b6d82dffe2"
+      "url": "https://github.com/kbc20f11/TinyStrata/releases/download/intel-b390-clover-c512-moe-d847a50/TinyStrata-intel-windows-x64-qwen-family-ptl-h-vision-d847a50.zip",
+      "bytes": 290457665,
+      "sha256": "e6336296fb1f9c2605694f4449f258d429cbc029d132432203d7efc1d920cee4",
+      "manifest_sha256": "4f8920f87e2a8db39b2905e6ca31035d636b732c2480686e87cfa89c1481d965",
+      "executable_sha256": "34a49ba9d5f36f58abb6feb346b10ea69fca2d271f5863fcf2481fe701cb64df"
     },
     {
       "id": "generic-gemma-4-26b-a4b-it-vision-20261116",
