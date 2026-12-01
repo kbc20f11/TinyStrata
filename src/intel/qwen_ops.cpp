@@ -204,7 +204,7 @@ sycl::event quantized_matvec(sycl::queue& q, int type, const uint8_t* w, const f
 sycl::event quantized_matmul(sycl::queue& q, int type, const uint8_t* w, const float* x, float* y, int rows, int width, int tokens) {
     if (tokens == 1) return quantized_matvec(q, type, w, x, y, rows, width);
     require_in_order(q);
-    if (rows <= 0 || width <= 0 || tokens <= 0 || tokens > 1024) throw std::invalid_argument("Invalid batched matrix shape");
+    if (rows <= 0 || width <= 0 || tokens <= 0 || tokens > qwen_prefill_max_chunk) throw std::invalid_argument("Invalid batched matrix shape");
     validate_quantized_shape(type, size_t(width));
 #define RUN(T) matmul<T>(q, w, x, y, rows, width, tokens)
     TINYSTRATA_INTEL_DISPATCH(RUN)
@@ -277,7 +277,7 @@ sycl::event selected_matmul(sycl::queue& q, int type, const uint8_t* w, ExpertPl
 }
 sycl::event embedding_lookup(sycl::queue& q, int type, const uint8_t* w, const int32_t* ids, float* output, int width, int tokens) {
     require_in_order(q);
-    if (width <= 0 || tokens <= 0 || tokens > 1024) throw std::invalid_argument("Invalid embedding shape");
+    if (width <= 0 || tokens <= 0 || tokens > qwen_prefill_max_chunk) throw std::invalid_argument("Invalid embedding shape");
     validate_quantized_shape(type, size_t(width));
 #define RUN(T) embedding<T>(q, w, ids, output, width, tokens)
     TINYSTRATA_INTEL_DISPATCH(RUN)
@@ -289,7 +289,7 @@ sycl::event prepare_qwen_attention(sycl::queue& q, const float* packed_query_gat
     int heads, int kv_heads, int context, int rotary_dimensions, int tokens,
     const int32_t* position, const int32_t* mrope, float base, float epsilon, bool quantized_kv) {
     require_in_order(q);
-    if (heads < 1 || kv_heads < 1 || context < 1 || tokens < 1 || tokens > 1024 ||
+    if (heads < 1 || kv_heads < 1 || context < 1 || tokens < 1 || tokens > qwen_prefill_max_chunk ||
         rotary_dimensions < 2 || rotary_dimensions > 256 || rotary_dimensions % 2 ||
         !(base > 0) || !(epsilon > 0) || !packed_query_gate || !keys || !values ||
         !query_norm || !key_norm || !queries || !gates || !position ||

@@ -1,5 +1,6 @@
 #include "strata/intel/kv_q8.hpp"
 #include "strata/intel/attention_usage.hpp"
+#include "strata/intel/qwen_ops.hpp"
 #include <sycl/ext/intel/experimental/grf_size_properties.hpp>
 #include <sycl/ext/oneapi/experimental/device_architecture.hpp>
 #include <algorithm>
@@ -127,7 +128,7 @@ template<int Tokens> sycl::event token_reuse_attention(sycl::queue& q,const floa
 sycl::event store_q8_kv(sycl::queue& q,const float* key,const float* value,Q8Kv c,
     const int32_t* position,int tokens,int32_t* error) {
     validate(q,c);
-    if(tokens<1 || tokens>1024 || !error)throw std::invalid_argument("Invalid Q8 KV store");
+    if(tokens<1 || tokens>qwen_prefill_max_chunk || !error)throw std::invalid_argument("Invalid Q8 KV store");
     return q.parallel_for(sycl::nd_range<1>(size_t(tokens)*c.heads*256,32),[=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(32)]] {
         const size_t i=it.get_global_linear_id(), row=i/256, col=i%256, token=row/c.heads, head=row%c.heads;
         const int cell=position[0]+int(token);

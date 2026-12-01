@@ -44,9 +44,15 @@ struct Footprint {
     void own(){owned_device=device;owned_host_visible=host_visible;}
     uint64_t uma_total()const{return add(device,host_only);}
 };
+constexpr uint64_t gemm_weight_elements=8192ull*2048;
+constexpr uint64_t gemm_input_elements=1024ull*8192;
+constexpr int gemm_max_tokens=2048;
+inline uint64_t gemm_output_elements(uint64_t tokens){
+    return mul(std::max<uint64_t>(1024,tokens),2048);
+}
 inline void gemm(Footprint& p,uint64_t context,uint64_t tokens){
-    p.allocation(8192ull*2048,2);p.allocation(1024ull*8192,2);
-    p.allocation(1024ull*2048,4);p.allocation(mul(context,tokens),4);
+    p.allocation(gemm_weight_elements,2);p.allocation(gemm_input_elements,2);
+    p.allocation(gemm_output_elements(tokens),4);p.allocation(mul(context,tokens),4);
 }
 inline void attention(Footprint& p,uint64_t context,uint64_t tokens,uint64_t heads,uint64_t dim,uint64_t expansion,bool mkl){
     p.allocation(mul(context,std::max(tokens,mul(8,heads))),4);

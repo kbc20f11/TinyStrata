@@ -15,11 +15,15 @@ struct PrefillGemm::Impl {
     sycl::half *weights = nullptr, *input = nullptr;
     float* output = nullptr;
     float* scores = nullptr;
+    size_t output_elements;
     size_t score_elements;
     bool q6_tile = true;
-    static constexpr size_t weight_elements = 8192 * 2048, input_elements = 1024 * 8192, output_elements = 1024 * 2048;
+    static constexpr size_t weight_elements = context_policy::gemm_weight_elements;
+    static constexpr size_t input_elements = context_policy::gemm_input_elements;
     explicit Impl(sycl::queue& queue, int context, int max_tokens) : q(queue), score_elements(size_t(context) * max_tokens) {
-        if (context < 1 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > 1024) throw std::invalid_argument("Invalid GEMM attention scratch shape");
+        if (context < 1 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > context_policy::gemm_max_tokens)
+            throw std::invalid_argument("Invalid GEMM attention scratch shape");
+        output_elements = context_policy::gemm_output_elements(max_tokens);
         if (const char* raw = std::getenv("STRATA_REVIEW_INTEL_PREFILL_Q6_TILE")) {
             const std::string_view value(raw);
             if (value != "0" && value != "1") throw std::invalid_argument("STRATA_REVIEW_INTEL_PREFILL_Q6_TILE must be 0 or 1");
@@ -137,7 +141,7 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
     const int block_bytes = type == 14 ? 210 : type == 18 ? 98 : type == 21 ? 110 : type == 22 ? 82 : 0;
     const size_t original_bytes = block_bytes ? size_t(rows) * (width / 256) * block_bytes : 0;
     if (interleaved && (!block_bytes || rows % 16 || width % 256 ||
-            original_bytes > Impl::output_elements * sizeof(float) ||
+            original_bytes > p.output_elements * sizeof(float) ||
             expert_bytes != quant_interleaved_bytes(rows, width, block_bytes)))
         throw std::invalid_argument("Invalid interleaved expert GEMM layout/scratch");
     // Read only the small device-generated counts, once per projection. The

@@ -3,6 +3,8 @@
 #include <cstdint>
 
 namespace strata::intel {
+inline constexpr int qwen_prefill_max_chunk = 2048;
+
 struct Q8Block { sycl::half scale; int8_t values[32]; };
 static_assert(sizeof(Q8Block) == 34, "GGUF Q8_0 block layout");
 // Initial, unfused port kernels. Pointer ownership stays with the caller;

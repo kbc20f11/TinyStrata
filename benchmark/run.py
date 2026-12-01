@@ -287,7 +287,7 @@ def intel_text_config(original, model, folder, port, cases):
     def resolved(value):
         path = Path(value).expanduser()
         return str((path if path.is_absolute() else base / path).resolve())
-    cfg, _ = engine_config.apply(cfg, {'max_context': 32768, 'chunk': 'auto', 'kv_type': 'int8',
+    cfg, _ = engine_config.apply(cfg, {'max_context': 32768, 'chunk': 'auto' if model in INTEL_TARGET_ONLY else 1024, 'kv_type': 'int8',
                                      'mtp': 0 if model in INTEL_TARGET_ONLY else 3})
     model_at = cfg['args'].index('--model') + 1
     cfg['args'][model_at] = resolved(cfg['args'][model_at])
@@ -321,7 +321,7 @@ def intel_text_parameters(cfg):
     target = model in TARGET_ONLY_MODELS
     return {'model': model, 'profile': cfg['intel_profile'], 'context_tokens': int(value('--max-context')),
             'kv': value('--kv-type'), 'mtp': int(value('--mtp')), 'chunk_tokens': int(value('--chunk')),
-            'chunk_policy': 'Intel profile auto', 'draft_vocab': int(value('--draft-vocab', '0')),
+            'chunk_policy': 'Intel profile auto' if target else 'fixed C1024', 'draft_vocab': int(value('--draft-vocab', '0')),
             'mode': 'causal_d0' if model == CLOVER_MODEL else 'target_only' if target else 'mtp',
             'assistant': False,
             'native_profile': ('Dedicated Intel causal D0/INT8/MTP0; no assistant, draft, lookup or images'
@@ -468,8 +468,14 @@ def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
     preferred = int(resolved['--chunk'])
     actual_chunk = info.get('chunk')
     valid_chunks = {None, preferred}
-    if info.get('chunk_auto') and preferred in (512, 1024):
+    auto_chunk = config.value_of(cfg, 'chunk') in (None, 'auto', 0) and info.get('chunk_auto')
+    if auto_chunk and preferred in (512, 1024):
         valid_chunks.update(size for size in (128, 256, 512) if size < preferred)
+    from serve.intel_models import MODEL_PROFILES, QWEN_MODEL, TIEL_MODEL
+    model = cfg['model_name']
+    if (auto_chunk and preferred == 1024 and info.get('device_id') == 0xB082 and
+            model in (QWEN_MODEL, TIEL_MODEL) and cfg['intel_profile'] == MODEL_PROFILES[model]):
+        valid_chunks.add(2048)
     if (info.get('backend') != 'sycl' or info.get('device_vendor') != 0x8086 or
             info.get('device_integrated') != 1 or info.get('memory_model') != 'uma' or
             info.get('kv') != resolved['--kv-type'] or (not gemma_mtp and info.get('mtp') != int(resolved['--mtp'])) or
@@ -1394,7 +1400,8 @@ def main():
                       config_hashes_before={str(p): sha256(p) for p in options.config_dir.glob('config*.json')},
                       protocol_differences={'vision': {'supported': False, 'image_case': 'unsupported'},
                           'kv_growth': {'supported': False, 'mode': 'fixed'}, 'context_tokens': 32768,
-                          'chunk_tokens': None if options.model in INTEL_TARGET_ONLY else 1024, 'chunk_policy': 'Intel profile auto',
+                          'chunk_tokens': None if options.model in INTEL_TARGET_ONLY else 1024,
+                          'chunk_policy': 'Intel profile auto' if options.model in INTEL_TARGET_ONLY else 'fixed C1024',
                           'expert_cache': {'applicable': False, 'reason': 'UMA; no independent Expert cache'},
                           'expert_placement': {'applicable': False, 'reason': 'UMA single weight store; no discrete Expert VRAM budget'},
                           'cpu_workers': {'applicable': False, 'reason': 'Intel does not expose the CUDA/HIP Expert worker setting'},

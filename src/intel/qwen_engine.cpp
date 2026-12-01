@@ -138,7 +138,7 @@ class Engine {
     std::optional<graph_api::command_graph<graph_api::graph_state::executable>> decode_graph_;
     using ExecutableGraph = graph_api::command_graph<graph_api::graph_state::executable>;
     std::map<std::pair<int, int>, std::unique_ptr<ExecutableGraph>> verify_graphs_;
-    static constexpr int max_chunk = 1024, verify_capacity = 8;
+    static constexpr int standard_max_chunk = 1024, verify_capacity = 8;
     int chunk_ = 128, last_hidden_row_ = 0;
     int position_ = 0;
     int terminal_token_ = -1;
@@ -821,7 +821,12 @@ public:
         const char* turn_setting = std::getenv("TINYSTRATA_INTEL_TURN_CHECKPOINT");
         turn_checkpoint_enabled_ = turn_checkpoint::enabled(turn_setting);
         graph_extent_ = std::min(context_, 128);
-        if (chunk < 1 || chunk > max_chunk) throw std::runtime_error("Intel chunk must be in 1..1024");
+        const bool gpu_mkl_prefill = prefill_mkl && !prefill_npu && !std::getenv("STRATA_REVIEW_NPU_SPLIT");
+        const bool explicit_large_chunk = chunk == qwen_prefill_max_chunk;
+        if (chunk < 1 || (chunk > standard_max_chunk && !explicit_large_chunk))
+            throw std::runtime_error("Intel chunk must be in 1..1024 or the explicit Qwen/Tiel 2048 mode");
+        if (explicit_large_chunk && (!gpu_mkl_prefill || experimental_clover))
+            throw std::runtime_error("Intel chunk 2048 requires GPU-only Qwen or Tiel prefill with --prefill-mkl");
         if (mtp_depth < 0 || mtp_depth >= verify_capacity || (mtp_depth && chunk < std::max(4, mtp_depth + 1)))
             throw std::runtime_error("Experimental Intel MTP needs depth 1..7 and chunk >= max(4, depth+1)");
         try {
@@ -910,9 +915,16 @@ public:
             context_shape.direct_kv_prefill=direct_kv_prefill_;
             const int context_limit=context_policy::model_limit(metadata_number("context_length",0),clover_?context_policy::lfm_limit:context_policy::full_limit);
             const char* auto_chunk = std::getenv("TINYSTRATA_INTEL_CHUNK_AUTO");
-            const bool adaptive_chunk = selected_device.integrated && context <= context_limit && auto_chunk && std::string(auto_chunk) == "1";
+            const bool adaptive_chunk = !explicit_large_chunk && selected_device.integrated &&
+                context <= context_limit && auto_chunk && std::string(auto_chunk) == "1";
             if (adaptive_chunk) {
-                chunk_ = context_policy::uma_chunk(chunk_,context,context_limit,remaining_memory,selected_device.max_allocation,
+                // Managed profiles still launch with their original chunk preference. Promote
+                // the measured B390 Qwen and Tiel recipe after selecting the real device and model.
+                const bool prefer_large_chunk = chunk_ == standard_max_chunk && !clover_ &&
+                    selected_device.vendor_id == 0x8086 && selected_device.device_id == 0xB082 && moe_ptl_h_aot &&
+                    gpu_mkl_prefill && kv_int8 && decode_dp4a && expert_layout && dense_layout;
+                const int preferred_chunk = prefer_large_chunk ? qwen_prefill_max_chunk : chunk_;
+                chunk_ = context_policy::uma_chunk(preferred_chunk,context,context_limit,remaining_memory,selected_device.max_allocation,
                     [&](uint64_t tokens,int rows){auto shape=context_shape;shape.chunk=rows;return context_policy::qwen(tokens,shape);});
                 context_shape.chunk=chunk_;
             }
@@ -1697,7 +1709,7 @@ int main(int argc, char** argv) {
             if (option == "--host-profile") { strata::intel::host_profile::enabled = true; continue; }
             if (option == "--no-graph") { use_graph = false; continue; }
             if (option == "--help") {
-                std::puts("tinystrata-intel --model MODEL [--serve | --tokens IDS | --tokens-file FILE] [--n N] [--max-context auto|N] [--device N] [--chunk 1..1024] [--mtp 0..7] [--kv-type fp32|int8] [--draft-vocab 0|64..4096] [--dump-full-logits FILE] [--experimental-tiel | --experimental-clover] [--vision] [--host-profile]\ntinystrata-intel --device-info [--device N]\nExperimental Intel multimodal driver. Qwen/Tiel KV defaults to FP32; MTP and draft vocabulary selection default to 0 (off); --vision enables bounded SVE1 image input through GENI; ordinary GEN remains available. A nonzero draft vocabulary requires --serve --mtp-stochastic --mtp --vocab-xmx. --host-profile enables host phase wall timers without changing decode graphs. --experimental-tiel selects the separately pinned Ornith IQ3_XXS artifact. --experimental-clover selects the pinned Clover AD-IQ3_S-IQ3_XXS artifact with INT8 KV and causal D0 only (--clover-mode causal --clover-draft 0). It preserves Clover response-only penalties and stopping ramps; Clover MTP remains disabled; Clover images use the Qwen-compatible projector and interleaved M-RoPE.");
+                std::puts("tinystrata-intel --model MODEL [--serve | --tokens IDS | --tokens-file FILE] [--n N] [--max-context auto|N] [--device N] [--chunk 1..1024|2048] [--mtp 0..7] [--kv-type fp32|int8] [--draft-vocab 0|64..4096] [--dump-full-logits FILE] [--experimental-tiel | --experimental-clover] [--vision] [--host-profile]\ntinystrata-intel --device-info [--device N]\nExperimental Intel multimodal driver. Qwen/Tiel KV defaults to FP32; MTP and draft vocabulary selection default to 0 (off); --vision enables bounded SVE1 image input through GENI; ordinary GEN remains available. A nonzero draft vocabulary requires --serve --mtp-stochastic --mtp --vocab-xmx. --host-profile enables host phase wall timers without changing decode graphs. --experimental-tiel selects the separately pinned Ornith IQ3_XXS artifact. --experimental-clover selects the pinned Clover AD-IQ3_S-IQ3_XXS artifact with INT8 KV and causal D0 only (--clover-mode causal --clover-draft 0). It preserves Clover response-only penalties and stopping ramps; Clover MTP remains disabled; Clover images use the Qwen-compatible projector and interleaved M-RoPE.");
                 return 0;
             }
             if (option == "--capabilities") {
@@ -1740,7 +1752,7 @@ int main(int argc, char** argv) {
             else if (option == "--dump-full-logits") dump_path = argv[++i];
             else if (option == "--n") count = strata::intel::number(argv[++i], 16384);
             else if (option == "--context" || option == "--max-context") context = strata::intel::context_policy::parse(argv[++i],strata::intel::context_policy::full_limit);
-            else if (option == "--chunk") chunk = strata::intel::number(argv[++i], 1024);
+            else if (option == "--chunk") chunk = strata::intel::number(argv[++i], strata::intel::qwen_prefill_max_chunk);
             else if (option == "--device") device = strata::intel::number(argv[++i], 1024);
             else if (option == "--weight-memory") {
                 const std::string kind(argv[++i]);

@@ -341,7 +341,7 @@ class IntelTextBenchmarkVariant(unittest.TestCase):
         for flag, value in (('--max-context', '32768'), ('--chunk', '1024'), ('--kv-type', 'int8'),
                             ('--mtp', '3'), ('--draft-vocab', '2048')):
             self.assertEqual(actual[actual.index(flag) + 1], value)
-        self.assertEqual(config.value_of(cfg, 'chunk'), 'auto')
+        self.assertEqual(config.value_of(cfg, 'chunk'), 1024)
         self.assertNotIn('--kv-grow', actual)
         self.assertNotIn('--vision', actual)
         self.assertNotIn('vision', cfg)
@@ -879,6 +879,18 @@ class IntelApplicationBenchmarkTests(unittest.TestCase):
         args = ['--mtp', '3', '--kv-type', 'int8', '--chunk', '1024']
         bench.validate_intel_engine(info, health, cfg, args, 32)
         bench.validate_intel_engine({**info, 'chunk': 512, 'chunk_auto': 1}, health, cfg, args, 32)
+        large = {**info, 'chunk': 2048, 'chunk_auto': 1, 'device_id': 0xB082}
+        self.assertEqual(bench.validate_intel_engine(large, health, cfg, args, 32), 32768)
+        for change in ({'device_id': 0xB081}, {'chunk_auto': 0}):
+            with self.subTest(large_chunk=change), self.assertRaises(ValueError):
+                bench.validate_intel_engine({**large, **change}, health, cfg, args, 32)
+        with self.assertRaises(ValueError):
+            bench.validate_intel_engine(large, health, {**cfg, 'args': args}, args, 32)
+        tiel = {**cfg, 'intel_profile': 'b390-tiel-coder', 'model_name': 'tiel-coder-35b-a3b'}
+        tiel_health = {**health, 'intel_profile': tiel['intel_profile'], 'model': tiel['model_name']}
+        self.assertEqual(bench.validate_intel_engine(large, tiel_health, tiel, args, 32), 32768)
+        with self.assertRaises(ValueError):
+            bench.validate_intel_engine(large, tiel_health, {**tiel, 'args': args}, args, 32)
         for change in ({'backend': 'cuda'}, {'max_context': 16384}, {'vision': 0}, {'kv': 'fp32'}, {'chunk': 512}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 bench.validate_intel_engine({**info, **change}, health, cfg, args, 32)

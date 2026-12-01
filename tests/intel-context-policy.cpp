@@ -111,6 +111,13 @@ int main(){try{
     check(cp::uma_chunk(1024,0,262144,small,GiB,chunk_workspace)==512);
     check(cp::uma_chunk(1024,65536,262144,small,GiB,chunk_workspace)==256);
     check(cp::uma_chunk(128,65536,262144,small,GiB,chunk_workspace)==128);
+    const auto qwen_workspace = [&](uint64_t c, int rows) {
+        auto shape=q;shape.chunk=rows;return cp::qwen(c,shape);
+    };
+    check(qwen_workspace(32768,2048).cache==qwen_workspace(32768,1024).cache);
+    check(cp::uma_chunk(2048,0,262144,uma,16*GiB,qwen_workspace)==2048);
+    auto qwen_tight=uma;qwen_tight.wddm_available=uma_wddm_headroom+qwen_workspace(32768,1024).device;
+    check(cp::uma_chunk(2048,0,262144,qwen_tight,16*GiB,qwen_workspace)==1024);
     check(cp::select(65537,262144,wddm,GiB,linear).tokens==65537);
     rejected([&]{cp::select(65538,262144,wddm,GiB,linear);});
     for(uint64_t raw:{uint64_t{0},uma_wddm_headroom-1,uma_wddm_headroom}){
