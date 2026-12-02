@@ -212,6 +212,9 @@ public:
             && prop.totalGlobalMem <= (13ull << 30);
         const bool build_screen = opts.enable_dspark && mf.m.dspark.present;
         constexpr size_t gib = size_t{1} << 30;
+        const bool managed_ada_256k = opts.kv_gpu_first && kv_offload_mode == 0
+            && max_slots_ == 1 && sm_cc == 89 && all_gpus.size() == 1 && !build_screen
+            && opts.max_ctx == 262144 && prop.totalGlobalMem >= 15 * gib && prop.totalGlobalMem <= 17 * gib;
         const bool managed_blackwell_256k = opts.kv_gpu_first && max_slots_ == 1 && sm_cc == 120
             && all_gpus.size() == 1 && !build_screen && opts.max_ctx == 262144
             && prop.totalGlobalMem >= 15 * gib && prop.totalGlobalMem <= 25 * gib;
@@ -222,6 +225,10 @@ public:
             if (managed_ampere_128k) {
                 kv_dtype_ = KvDtype::K8V8;
                 std::fprintf(stderr, "[InkCUDA] auto KV: INT8 for the managed 128K cache on 12 GiB Ampere\n");
+            } else if (managed_ada_256k) {
+                // RTX 4060 Ti 16 GB: FP8 frees about 4 GiB for experts at 256K (#32).
+                kv_dtype_ = KvDtype::FP8_E4M3;
+                std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16 GiB Ada\n");
             } else if (managed_blackwell_256k) {
                 kv_dtype_ = KvDtype::FP8_E4M3;
                 std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16-24 GiB Blackwell\n");
