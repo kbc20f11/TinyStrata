@@ -4104,7 +4104,7 @@ __global__ void __launch_bounds__(64) k_vit_full_attn(
     O[(static_cast<size_t>(qi) * H + h) * hd + d] = o_acc / fmaxf(sum_e, 1e-30f);
 }
 
-// gfx1200 Vision, one Wave32 per query. Keep the original two width-32
+// RDNA 4 Vision, one Wave32 per query. Keep the original two width-32
 // reductions and their lane-zero addition. Combining each lane's two
 // products before the reduction would change the floating-point sum order.
 __global__ void __launch_bounds__(32) k_vit_full_attn_wave32(

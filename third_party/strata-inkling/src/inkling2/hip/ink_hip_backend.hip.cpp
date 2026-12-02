@@ -789,22 +789,19 @@ public:
 
         mem_info_ = query_device_memory(gpu0_id_);
         const char* arch = mem_info_.arch_name;
-        const bool gfx1200 = strata::hip_uma::arch_is_exact(arch, "gfx1200");
+        const bool rdna4 = mem_info_.gen == AmdGen::Rdna4;
         bool tuned_discrete_profile = false;
-        bool adaptive_kv_default = false;
 #if defined(_WIN32)
         constexpr uint64_t gib = 1ULL << 30;
-        const bool single_16gib_discrete = dev_count == 1 && !mem_info_.is_uma &&
-                                          mem_info_.carveout_total_bytes >= 15 * gib &&
-                                          mem_info_.carveout_total_bytes < 17 * gib;
-        tuned_discrete_profile = gfx1200 && single_16gib_discrete;
-        adaptive_kv_default = mem_info_.gen == AmdGen::Rdna4 && single_16gib_discrete;
+        tuned_discrete_profile = rdna4 && dev_count == 1 && !mem_info_.is_uma &&
+                                 mem_info_.carveout_total_bytes >= 15 * gib &&
+                                 mem_info_.carveout_total_bytes < 17 * gib;
 #endif
         const char* vision_attention = std::getenv("STRATA_INK_VISION_HIP_WAVE32");
         const bool compare_vision_attention = vision_attention && std::strcmp(vision_attention, "compare") == 0;
         const bool wave32_requested = vision_attention
             ? compare_vision_attention || std::strcmp(vision_attention, "1") == 0 : tuned_discrete_profile;
-        vision_wave32_ = vision_gpu_enabled_ && wave32_requested && gfx1200;
+        vision_wave32_ = vision_gpu_enabled_ && wave32_requested && rdna4;
         vision_wave32_compare_ = vision_wave32_ && compare_vision_attention;
         if (vision_gpu_enabled_ && wave32_requested) {
             const char* active = vision_wave32_compare_ ? "comparison" : vision_wave32_ ? "enabled" : "unavailable";
@@ -1323,7 +1320,7 @@ public:
         const size_t kv_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * kv_dim * sizeof(uint16_t);
         const size_t h_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * c_.hidden * sizeof(uint16_t);
         const char* adaptive = std::getenv("STRATA_INK_HIP_ADAPTIVE_KV");
-        const bool use_adaptive = adaptive_placement && (adaptive ? std::strcmp(adaptive, "1") == 0 : adaptive_kv_default);
+        const bool use_adaptive = adaptive_placement && (adaptive ? std::strcmp(adaptive, "1") == 0 : tuned_discrete_profile);
         adaptive_kv_ = use_adaptive && InkHipVmm::api().ok;
 #if defined(_WIN32)
         // Keep WDDM off the PCIe paging cliff when dedicated memory is nearly full.

@@ -1626,7 +1626,7 @@ struct Engine {
                 // Largest variant is 4 heads x4 rows x3 FP32[256] arrays.
                 // No opt-in enlarged LDS allocation or device-wide sync.
                 if (status != cudaSuccess ||
-                    (clover_gqa_auto && !strata::kernels::gfx_arch_is(properties.gcnArchName, "gfx1200")) ||
+                    (clover_gqa_auto && !strata::kernels::gfx_arch_is_gfx12(properties.gcnArchName)) ||
                     properties.maxThreadsPerBlock < 256 || properties.sharedMemPerBlock < 49152) {
                     clover_gqa_heads = 0;
                     if (status != cudaSuccess) (void) cudaGetLastError();
