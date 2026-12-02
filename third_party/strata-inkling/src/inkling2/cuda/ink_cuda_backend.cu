@@ -13,6 +13,7 @@
 #include "ink_spec.cuh"
 #include "ink_topk.cuh"
 #include "strata/core/arch_probe.hpp"
+#include "strata/core/ink_caps.hpp"
 #include "strata/core/ink_chunk.hpp"
 #include "strata/core/volta_forever.hpp"
 
@@ -212,10 +213,9 @@ public:
             && prop.totalGlobalMem <= (13ull << 30);
         const bool build_screen = opts.enable_dspark && mf.m.dspark.present;
         constexpr size_t gib = size_t{1} << 30;
-        const bool managed_ada_256k = opts.kv_gpu_first && kv_offload_mode == 0
-            && max_slots_ == 1 && sm_cc == 89 && all_gpus.size() == 1 && !build_screen
-            && opts.max_ctx == 262144 && prop.totalGlobalMem >= 15 * gib && prop.totalGlobalMem <= 17 * gib;
-        const bool managed_blackwell_256k = opts.kv_gpu_first && max_slots_ == 1 && sm_cc == 120
+        const bool native_fp8 = strata::core::ink_cap_native_fp8(sm_cc);
+        // GPU-first already selects device KV regardless of the requested offload mode.
+        const bool managed_fp8_profile = opts.kv_gpu_first && max_slots_ == 1 && native_fp8
             && all_gpus.size() == 1 && !build_screen && opts.max_ctx == 262144
             && prop.totalGlobalMem >= 15 * gib && prop.totalGlobalMem <= 25 * gib;
         kv_dtype_ = opts.kv_dtype;
@@ -225,19 +225,15 @@ public:
             if (managed_ampere_128k) {
                 kv_dtype_ = KvDtype::K8V8;
                 std::fprintf(stderr, "[InkCUDA] auto KV: INT8 for the managed 128K cache on 12 GiB Ampere\n");
-            } else if (managed_ada_256k) {
-                // RTX 4060 Ti 16 GB: FP8 frees about 4 GiB for experts at 256K (#32).
+            } else if (managed_fp8_profile) {
                 kv_dtype_ = KvDtype::FP8_E4M3;
-                std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16 GiB Ada\n");
-            } else if (managed_blackwell_256k) {
-                kv_dtype_ = KvDtype::FP8_E4M3;
-                std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16-24 GiB Blackwell\n");
+                std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16-24 GiB CUDA sm_89+\n");
             } else if (max_slots_ >= 16) {
                 kv_dtype_ = KvDtype::FP8_E4M3;
             } else if (kv_offload_mode < 0) {
                 if (prop.totalGlobalMem <= (13ull << 30)) {
                     kv_dtype_ = KvDtype::FP8_E4M3;
-                } else if (sm_cc >= 89 && opts.max_ctx > 16384 && prop.totalGlobalMem < (40ull << 30)) {
+                } else if (native_fp8 && opts.max_ctx > 16384 && prop.totalGlobalMem < (40ull << 30)) {
                     kv_dtype_ = KvDtype::FP8_E4M3;
                 }
             }
@@ -283,7 +279,7 @@ public:
         const char* lend = std::getenv("STRATA_INK_KV_LEND");
         const bool lend_forced = lend && std::strcmp(lend, "1") == 0;
         const bool can_lend = opts.kv_gpu_first && opts.vram_experts_gb < 0.0;
-        const bool default_lend_profile = !lend && can_lend && managed_blackwell_256k;
+        const bool default_lend_profile = !lend && can_lend && managed_fp8_profile;
         size_t free_before_load = 0;
         size_t total_before_load = 0;
         // The explicit FP16 profile still needs the measured 24 GiB headroom.
@@ -373,7 +369,7 @@ public:
         struct ThrowGuard { ~ThrowGuard() { strata::ink::ink_alloc_throws() = false; } } throw_guard;
         const int initial_chunk = std::max(64, opts.chunk);
         int chunk_try = initial_chunk;
-        bool blackwell_chunk_tuned = false;
+        bool fp8_chunk_tuned = false;
         // Leave 512 MiB plus room for the buffers allocated after the runner.
         constexpr double tuned_chunk_free_mib = 544.0;
         // No --chunk: the memory left after the experts decides (strata/core/ink_chunk.hpp); STRATA_INK_CHUNK_AUTO=0 keeps the old 512.
@@ -384,18 +380,18 @@ public:
                 const int remaining_kv_rows = opts.kv_gpu_first ? std::max(0, planned_glob - 8192)
                     : (kv_offload_mode == 1 ? 0 : std::max(0, requested_ctx - init_glob));
                 const double kv_pending_mib = (double)8 * max_slots_ * remaining_kv_rows * (double)per_visit_pos / 1048576.0;
-                const bool managed_fp8 = managed_blackwell_256k && cuda_kvd == strata::ink::InkKvDtype::FP8
+                const bool managed_fp8 = managed_fp8_profile && cuda_kvd == strata::ink::InkKvDtype::FP8
                     && opts.vram_experts_gb < 0.0;
                 if (managed_fp8) {
                     const double workspace_mib = led_loaded - kv_pending_mib;
-                    // Measured SM120 FP8 at 256K. Larger chunks help when most
-                    // Experts are in RAM. Check the actual allocation again below.
+                    // Budget the FP8 KV before choosing the larger chunk. Check the
+                    // actual context and remaining device memory again after allocation.
                     if (model_.n_host_experts > model_.n_vram_experts && workspace_mib >= 2464.0) {
                         chunk_try = std::max(chunk_try, 1536);
                     } else if (workspace_mib >= 1856.0) {
                         chunk_try = std::max(chunk_try, 1024);
                     }
-                    blackwell_chunk_tuned = chunk_try > initial_chunk;
+                    fp8_chunk_tuned = chunk_try > initial_chunk;
                 } else {
                     chunk_try = std::max(chunk_try, strata::core::ink_auto_chunk(led_loaded, max_slots_, kv_pending_mib));
                 }
@@ -428,7 +424,7 @@ public:
             }
             try {
                 runner_->init(max_slots_, requested_ctx, chunk_try, cuda_kvd, kv_offload_mode, opts.kv_gpu_first);
-                if (blackwell_chunk_tuned && chunk_try > initial_chunk &&
+                if (fp8_chunk_tuned && chunk_try > initial_chunk &&
                     (runner_->max_ctx < requested_ctx || free_mib() < tuned_chunk_free_mib)) {
                     const int next = chunk_try > 1024 ? std::max(initial_chunk, 1024) : initial_chunk;
                     std::fprintf(stderr, "[InkCUDA] chunk %d did not leave full KV capacity and working memory headroom; retrying with chunk %d\n",

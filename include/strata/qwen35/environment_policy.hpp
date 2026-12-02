@@ -18,9 +18,13 @@ constexpr int resolve_context(int requested, std::size_t total_bytes) {
     return requested == 0 ? context_for_total_vram(total_bytes) : requested;
 }
 
+constexpr bool cuda_ada_or_newer(int compute_capability) {
+    return compute_capability >= 89;
+}
+
 constexpr bool clover_auto_fp8_eligible(int gpu_cc, std::size_t total_bytes, int context) {
     constexpr std::size_t gib = std::size_t{1} << 30;
-    return gpu_cc >= 89 && total_bytes >= 15 * gib && total_bytes <= 25 * gib && context == 262144;
+    return cuda_ada_or_newer(gpu_cc) && total_bytes >= 15 * gib && total_bytes <= 25 * gib && context == 262144;
 }
 
 // `native_fp8_available` includes the active device, the compiled kernel image

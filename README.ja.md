@@ -48,9 +48,9 @@ Qwen・Gemma・Clover・LFM・Tiel Coder はいずれも、空き VRAM に合わ
 
 [InklingのRTX 3060ベンチと経路比較](benchmark/results/inkling2-rtx3060-route-parity-20261125.md)
 
-CUDA・HIP のディスクリート GPU では、Inkling も VRAM **8／12／16 GB 以上**に応じて **64K／128K／256K** を自動設定の目安にします。標準の起動経路では KV に必要な GPU メモリを見積もってから Expert を配置します。Windows の RX 9060 XT 16 GB で自動配置を使うと、会話が伸びるにつれて KV の実領域を GPU に確保し、空き領域を Expert に使います。コンテキスト上限、確保済みの KV 行数、現在の Expert 配置は API で確認できます。
+CUDA・HIP のディスクリート GPU では、Inkling も VRAM **8／12／16 GB 以上**に応じて **64K／128K／256K** を自動設定の目安にします。標準の起動経路では KV に必要な GPU メモリを見積もってから Expert を配置します。Windows で 16 GB の RDNA 4 GPU（gfx1200／gfx1201）を1枚使い、自動配置を選ぶと、会話が伸びるにつれて KV の実領域を GPU に確保し、空き領域を Expert に使います。コンテキスト上限、確保済みの KV 行数、現在の Expert 配置は API で確認できます。
 
-**16〜24 GB の Blackwell CUDA GPU** の単一GPU・256K自動設定では、**FP8 KV** を選びます。KV全体がGPUに収まると、未使用のKV行を自動でExpertに貸し出します。生成には融合型Flash-GQAを使います。
+**16〜24 GB の Ada 以降の CUDA GPU** の単一GPU・256K自動設定では、**FP8 KV** を選びます。KV全体がGPUに収まると、未使用のKV行を自動でExpertに貸し出します。生成には融合型Flash-GQAを使います。
 
 [RX 9060 XT の Inkling ベンチマーク](benchmark/results/inkling2-rx9060-xt-20261127.md)
 

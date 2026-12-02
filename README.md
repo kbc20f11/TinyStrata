@@ -46,9 +46,9 @@ Gemma automatically groups long text around fresh images when its current Expert
 
 **Inkling 2 Mini** uses its own looped MoE engine and native image encoder. The managed download contains the [pinned Unsloth UD-IQ3_XXS weights](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/19bf97a66719d0165f6f8082a9d59581912a3863/Inkling-2-Mini-UD-IQ3_XXS.gguf) and the [Strata Vision shard](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/04996a1e2c45009b6a04f2af126cb6bdb2ba3587), about **12.30 GB** combined. Install the current package in Model Management. Its standalone API profile is available with `run-api.bat --model-family inkling2` (port **18086**). Thinking defaults to **medium**. DSpark is opt-in with `--draft-model` and a compatible checkpoint. Managed Inkling builds support CUDA and HIP.
 
-On discrete CUDA/HIP GPUs, Inkling uses automatic context targets of **64K / 128K / 256K** for **8 / 12 / 16+ GB** of VRAM. The managed route budgets device KV before Expert placement. On Windows with an RX 9060 XT 16 GB, automatic placement commits KV in GPU memory as the conversation grows and lends the remaining space to Experts. The API reports the context limit, committed KV rows and current Expert placement.
+On discrete CUDA/HIP GPUs, Inkling uses automatic context targets of **64K / 128K / 256K** for **8 / 12 / 16+ GB** of VRAM. The managed route budgets device KV before Expert placement. On Windows with a single 16 GB RDNA 4 GPU (gfx1200 or gfx1201), automatic placement commits KV in GPU memory as the conversation grows and lends the remaining space to Experts. The API reports the context limit, committed KV rows and current Expert placement.
 
-On **16–24 GB Blackwell CUDA GPUs**, the managed single-GPU 256K profile selects **FP8 KV** and automatically lends unused KV rows to Experts when the cache fits on the GPU. Generation uses fused Flash-GQA.
+On **16–24 GB Ada and newer CUDA GPUs**, the managed single-GPU 256K profile selects **FP8 KV** and automatically lends unused KV rows to Experts when the cache fits on the GPU. Generation uses fused Flash-GQA.
 
 [RX 9060 XT Inkling benchmark](benchmark/results/inkling2-rx9060-xt-20261127.md)
 
