@@ -96,7 +96,7 @@ class VisionPolicy(unittest.TestCase):
         cfg=profiles._defaults('clover-35b-a3b-preview','clover_moe')
         self.assertEqual(cfg['vision_mode'],'gpu');self.assertEqual(config.value_of(cfg,'clover_draft'),0)
         self.assertEqual(config.value_of(cfg,'clover_mode'),'causal')
-        self.assertEqual(config.value_of(cfg,'kv_type'),'int8')
+        self.assertEqual(config.value_of(cfg,'kv_type'),'clover-auto')
         for arch,name in (('qwen35moe','qwen3.6-35b-a3b'),('gemma4','gemma-4-26b-a4b-it'),('lfm2moe','lfm2.5-24b-a2b')):
             cfg=profiles._defaults(name,arch);self.assertNotIn('clover_vision_policy_version',cfg)
         self.assertEqual(tinyconfig.check_vision_options({'arch':'clover_moe'}),'gpu')
