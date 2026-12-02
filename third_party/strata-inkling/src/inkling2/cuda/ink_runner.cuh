@@ -3805,12 +3805,11 @@ struct InkCudaRunner {
                     ge = cudaStreamEndCapture(st, &gr);
                     if (ge == cudaSuccess && gr) {
                         ge = cudaGraphInstantiate(&exec, gr, nullptr, nullptr, 0);
-                        cudaGraphDestroy(gr);
                     }
                 }
+                if (gr) cudaGraphDestroy(gr);
                 if (ge != cudaSuccess || !exec) {
-                    cudaGetLastError();
-                    if (gr) cudaGraphDestroy(gr);
+                    (void)cudaGetLastError();
                     use_cuda_graph = false;
                     std::fprintf(stderr, "[InkCUDA] CUDA Graph capture unavailable (err=%d): falling back to eager mode\n", (int)ge);
                     emit_48_visits(M, 0, slot0, p0, want_taps);
@@ -3925,12 +3924,11 @@ struct InkCudaRunner {
                     ge = cudaStreamEndCapture(st, &gr);
                     if (ge == cudaSuccess && gr) {
                         ge = cudaGraphInstantiate(&exec, gr, nullptr, nullptr, 0);
-                        cudaGraphDestroy(gr);
                     }
                 }
+                if (gr) cudaGraphDestroy(gr);
                 if (ge != cudaSuccess || !exec) {
-                    cudaGetLastError();
-                    if (gr) cudaGraphDestroy(gr);
+                    (void)cudaGetLastError();
                     use_cuda_graph = false;
                     std::fprintf(stderr, "[InkCUDA] Tree CUDA Graph capture unavailable (err=%d): falling back to eager mode\n", (int)ge);
                     emit_48_visits(M, 2, slot0, p0, want_taps);
@@ -3976,12 +3974,11 @@ struct InkCudaRunner {
                     ge = cudaStreamEndCapture(st, &gr);
                     if (ge == cudaSuccess && gr) {
                         ge = cudaGraphInstantiate(&exec, gr, nullptr, nullptr, 0);
-                        cudaGraphDestroy(gr);
                     }
                 }
+                if (gr) cudaGraphDestroy(gr);
                 if (ge != cudaSuccess || !exec) {
-                    cudaGetLastError();
-                    if (gr) cudaGraphDestroy(gr);
+                    (void)cudaGetLastError();
                     use_cuda_graph = false;
                     std::fprintf(stderr, "[InkCUDA] Batched CUDA Graph capture unavailable (err=%d): falling back to eager mode\n", (int)ge);
                     emit_48_visits(B, 1, 0, 0, want_taps);
