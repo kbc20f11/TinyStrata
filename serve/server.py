@@ -302,8 +302,8 @@ PP_SLACK = 3.0
 # Reads that had no timeout (#1317).  A blocking read of the image encoder's pipe or of the engine's READY line that
 # never returned held the request turn for good: the engine then sat idle in its command loop, so no watchdog could
 # fire and every later request queued behind it (the "lost step" class of #481).  Generous on purpose: a cold model
-# load, a slow disk or a slow CPU encode is not a hang.  Only a process that says nothing at all for this long is
-# ended; the next request starts it again.
+# load, a slow disk or a slow CPU encode is not a hang.  During a model load, new log data or reads renew the
+# inactivity window up to a separate total startup limit.
 # STRATA_ENGINE_READY_S / STRATA_VISION_READY_S / STRATA_VISION_ENCODE_S override them (0 = wait for ever, as before).
 
 
@@ -311,6 +311,8 @@ def _timeout_env(name: str, default: float) -> float | None:
     try:
         v = float(os.environ.get(name, default))
     except ValueError:
+        v = default
+    if not math.isfinite(v):
         v = default
     return None if v <= 0 else v
 
@@ -334,10 +336,46 @@ def engine_frozen(base: tuple[float, int], now: tuple[float, int]) -> bool:
 VISION_READY_S = _timeout_env("STRATA_VISION_READY_S", 300.0)
 VISION_ENCODE_S = _timeout_env("STRATA_VISION_ENCODE_S", 300.0)
 ENGINE_READY_S = _timeout_env("STRATA_ENGINE_READY_S", 900.0)
+READY_POLL_S = 5.0
+READY_CEILING_S = 2 * 60 * 60
 # A stalled client must release its handler and any acquired generation turn.
 # This bounds each socket operation, not the duration of a working request.
 # Ported from aflin/momoe e7fe3200; zero keeps unbounded peer waits.
 PEER_STALL_S = _timeout_env("STRATA_PEER_STALL_S", 120.0)
+
+
+class _ReadyDeadline:
+    """Allow a slow model load to finish while bounding a startup that never reports READY."""
+
+    def __init__(self, window_s, probe):
+        self.window = window_s
+        self.probe = probe
+        self.poll_interval = min(READY_POLL_S, window_s / 2)
+        self.started = time.monotonic()
+        self.deadline = self.started + window_s
+        self.ceiling = self.started + max(READY_CEILING_S, 4 * window_s)
+        self.next_probe = self.started + self.poll_interval
+        self.counters = probe()
+
+    def wait_seconds(self) -> float:
+        now = time.monotonic()
+        if now >= self.ceiling:
+            return 0.0
+        if now >= min(self.deadline, self.next_probe):
+            sample = self.probe()
+            now = time.monotonic()
+            if any(old is not None and new is not None and new > old for old, new in zip(self.counters, sample)):
+                self.deadline = now + self.window
+            # Retain the last high-water mark if a counter becomes unavailable or resets.
+            self.counters = tuple(old if new is None or (old is not None and old > new) else new
+                                  for old, new in zip(self.counters, sample))
+            self.next_probe = now + self.poll_interval
+        return min(self.ceiling, self.deadline, self.next_probe) - now
+
+    def timeout_reason(self) -> str:
+        if time.monotonic() >= self.ceiling:
+            return f"the engine did not report READY before the {self.ceiling - self.started:g} s startup limit"
+        return f"the engine did not report READY within {self.window:g} s without loading progress"
 
 
 # ------------------------------------------------------------------------------------------------ engines
@@ -921,18 +959,18 @@ class StrataEngine:
             if log:
                 self.log.close()
             raise
-        # the READY read has a timeout (#1317): the lines come from a thread, up to READY, so the rest of the stream
-        # stays for _pump (one reader at a time)
+        # The lines come from a thread up to READY so the rest of the stream stays for _pump (one reader at a time).
+        # A cold load can exceed the original timeout (#1317) while its log grows or it is still reading weights.
         ready_q: queue.Queue = queue.Queue()
         ready_thread = threading.Thread(target=self._ready_pump, args=(self.proc, ready_q), daemon=True)
         ready_thread.start()
-        ready_deadline = None if ENGINE_READY_S is None else time.monotonic() + ENGINE_READY_S
-        timed_out = False
+        ready_deadline = None if ENGINE_READY_S is None else _ReadyDeadline(ENGINE_READY_S, self._startup_progress)
+        timeout_reason = ""
         protocol_error = ""
         while True:
-            left = None if ready_deadline is None else ready_deadline - time.monotonic()
+            left = None if ready_deadline is None else ready_deadline.wait_seconds()
             if left is not None and left <= 0:
-                timed_out = True
+                timeout_reason = ready_deadline.timeout_reason()
                 break
             try:
                 line = ready_q.get(timeout=left)
@@ -953,7 +991,7 @@ class StrataEngine:
                 break
         loading.set()
         if self.max_context <= 0:
-            if timed_out:                               # still loading, or hung: end it, so the turn is not held for good
+            if timeout_reason:                          # release the turn on a stalled startup or at the hard limit
                 try:
                     self.proc.kill()
                 except OSError:
@@ -976,7 +1014,7 @@ class StrataEngine:
                     pass
             if log:
                 self.log.close()
-            if not timed_out and not protocol_error and _attempt < START_RETRIES and \
+            if not timeout_reason and not protocol_error and _attempt < START_RETRIES and \
                     transient_start_failure(log, log_start, time.monotonic() - spawned_at, self.proc.returncode):
                 wait_s = 2.0 * (2 ** _attempt)              # 2, 4, 8 s: the previous process's GPU queues go away
                 exit_words = engine_exit_words(self.proc.returncode)
@@ -993,11 +1031,11 @@ class StrataEngine:
                 time.sleep(wait_s)
                 StrataEngine.__init__(self, exe, args, cwd, log, env, lazy, cpus, _attempt + 1)
                 return
-            why = (f"the engine did not report READY within {ENGINE_READY_S:.0f} s" if timed_out else
-                   "the engine exited before it was ready")
+            why = timeout_reason or "the engine exited before it was ready"
             # EngineDied, not bare RuntimeError: a request waiting on this load must end with a 503
             # through the request path's handler - a RuntimeError there left the turn with no answer (#1527)
-            note = "" if timed_out else start_exit_note(self.proc.returncode)
+            note = (" Set STRATA_ENGINE_READY_S to allow a longer startup." if timeout_reason
+                    else start_exit_note(self.proc.returncode))
             tail = start_log_tail(log, log_start)
             lines = [x for x in tail.split("\n")[2:] if x.strip()]
             if tail and lines and not protocol_error and all(x.strip().startswith("[strata]") for x in lines):
@@ -1158,6 +1196,21 @@ class StrataEngine:
         self.unloaded = True
 
     RESTART_RETRY_S = 15.0   # between the tries of restart(): a dying engine's VRAM may take a while to come back
+
+    def _startup_progress(self) -> tuple[int | None, int | None]:
+        """Use the new engine's stderr and read bytes where the OS exposes them."""
+        log_bytes = read_bytes = None
+        if self.log_path:
+            try:
+                log_bytes = os.fstat(self.log.fileno()).st_size
+            except (OSError, ValueError):
+                pass
+        try:
+            import psutil
+            read_bytes = psutil.Process(self.proc.pid).io_counters().read_bytes
+        except Exception:  # noqa: BLE001 - optional psutil, no permission, no counter, or the process exited
+            pass
+        return log_bytes, read_bytes
 
     @staticmethod
     def _ready_pump(proc, out: queue.Queue) -> None:
