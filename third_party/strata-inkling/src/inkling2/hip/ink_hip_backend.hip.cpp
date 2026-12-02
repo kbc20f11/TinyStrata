@@ -791,10 +791,14 @@ public:
         const char* arch = mem_info_.arch_name;
         const bool gfx1200 = strata::hip_uma::arch_is_exact(arch, "gfx1200");
         bool tuned_discrete_profile = false;
+        bool adaptive_kv_default = false;
 #if defined(_WIN32)
         constexpr uint64_t gib = 1ULL << 30;
-        tuned_discrete_profile = gfx1200 && dev_count == 1 && !mem_info_.is_uma &&
-                                 mem_info_.carveout_total_bytes >= 15 * gib && mem_info_.carveout_total_bytes < 17 * gib;
+        const bool single_16gib_discrete = dev_count == 1 && !mem_info_.is_uma &&
+                                          mem_info_.carveout_total_bytes >= 15 * gib &&
+                                          mem_info_.carveout_total_bytes < 17 * gib;
+        tuned_discrete_profile = gfx1200 && single_16gib_discrete;
+        adaptive_kv_default = mem_info_.gen == AmdGen::Rdna4 && single_16gib_discrete;
 #endif
         const char* vision_attention = std::getenv("STRATA_INK_VISION_HIP_WAVE32");
         const bool compare_vision_attention = vision_attention && std::strcmp(vision_attention, "compare") == 0;
@@ -1319,7 +1323,7 @@ public:
         const size_t kv_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * kv_dim * sizeof(uint16_t);
         const size_t h_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * c_.hidden * sizeof(uint16_t);
         const char* adaptive = std::getenv("STRATA_INK_HIP_ADAPTIVE_KV");
-        const bool use_adaptive = adaptive ? adaptive_placement && std::strcmp(adaptive, "1") == 0 : tuned_placement;
+        const bool use_adaptive = adaptive_placement && (adaptive ? std::strcmp(adaptive, "1") == 0 : adaptive_kv_default);
         adaptive_kv_ = use_adaptive && InkHipVmm::api().ok;
 #if defined(_WIN32)
         // Keep WDDM off the PCIe paging cliff when dedicated memory is nearly full.
