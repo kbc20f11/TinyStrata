@@ -831,7 +831,12 @@ def image_encoder(cfg):
 
 def validate_controlled_engine(info, cfg, *, application_defaults=False):
     requested_kv = config.value_of(cfg, 'kv_type') or 'auto'
-    valid_kv = tuple(fmt for fmt in config.ENGINE_OPTIONS['kv_type'][1] if fmt != 'auto') if requested_kv == 'auto' else (requested_kv,)
+    if requested_kv == 'clover-auto':
+        valid_kv = ('int8',) if cfg.get('backend') == 'hip' else ('int8', 'fp8-mma')
+    elif requested_kv == 'auto':
+        valid_kv = tuple(fmt for fmt in config.ENGINE_OPTIONS['kv_type'][1] if fmt not in ('auto', 'clover-auto'))
+    else:
+        valid_kv = (requested_kv,)
     valid_growth = (0, 1) if application_defaults else (1,)
     requested_mtp = config.value_of(cfg, 'mtp') or 0
     if (info.get('kv') not in valid_kv or info.get('kv_grow') not in valid_growth or

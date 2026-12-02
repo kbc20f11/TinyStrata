@@ -167,7 +167,7 @@ class DecodeCompatibility(unittest.TestCase):
             for requested in ('cuda','hip'):
                 original=tinyconfig.clover_decode_defaults({'arch':'clover_moe','args':[],**({'backend':saved} if saved else {})})
                 changed=backend.configure_backend(original,requested)
-                self.assertEqual(config.value_of(changed,'kv_type'),'int8')
+                self.assertEqual(config.value_of(changed,'kv_type'),'clover-auto')
                 for selected in ('auto','fp8-mma'):
                     manual,_=config.apply(original,{'kv_type':selected})
                     expected='auto' if requested=='hip' and saved!='hip' else selected
@@ -199,7 +199,7 @@ class DecodeCompatibility(unittest.TestCase):
                 self.assertEqual(config.value_of(new,'clover_mode'),'causal')
                 self.assertEqual(config.value_of(new,'clover_draft'),0)
                 self.assertEqual(config.value_of(new,'clover_accept'),'exact')
-                self.assertEqual(config.value_of(new,'kv_type'),'int8')
+                self.assertEqual(config.value_of(new,'kv_type'),'clover-auto')
                 self.assertEqual(new['env'],{'STRATA_IQ_MT_MIN':'1'})
                 self.assertEqual(new['clover_decode_policy_version'],tinyconfig.CLOVER_DECODE_POLICY_VERSION)
             else:
@@ -253,7 +253,7 @@ class LauncherPolicy(unittest.TestCase):
         self.assertEqual(config.value_of(cfg,'clover_mode'),'causal')
         self.assertEqual(config.value_of(cfg,'clover_draft'),0)
         self.assertEqual(config.value_of(cfg,'clover_accept'),'exact')
-        self.assertEqual(config.value_of(cfg,'kv_type'),'int8')
+        self.assertEqual(config.value_of(cfg,'kv_type'),'clover-auto')
         self.assertEqual(cfg['env'],{'STRATA_IQ_MT_MIN':'1'})
         self.assertEqual(cfg['clover_decode_policy_version'],tinyconfig.CLOVER_DECODE_POLICY_VERSION)
 
@@ -383,7 +383,7 @@ class HotSwitchPolicy(unittest.TestCase):
                     cfg=profiles.get('clover').config
                     self.assertEqual(config.value_of(cfg,'clover_mode'),'causal')
                     self.assertEqual(config.value_of(cfg,'clover_draft'),0)
-                    self.assertEqual(config.value_of(cfg,'kv_type'),'int8')
+                    self.assertEqual(config.value_of(cfg,'kv_type'),'clover-auto' if saved is None else 'int8')
                     self.assertEqual(cfg['env'],{'STRATA_IQ_MT_MIN':'1'})
                     def prepared(cfg,path,model,**kwargs):
                         model_setup.save_settings(path,cfg)

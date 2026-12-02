@@ -117,6 +117,8 @@ def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: s
         raise ValueError("backend must be auto, cuda, hip or sycl")
     if backend == "sycl":
         from serve.intel_backend import configure_backend as configure_intel
+        if config.value_of(cfg, "kv_type") == "clover-auto":
+            cfg, _ = config.apply(cfg, {"kv_type": "int8"})
         return configure_intel(cfg, explicit_kv=explicit_kv)
     result = {**cfg, "args": list(cfg.get("args") or []), "backend": backend}
     if backend != (saved or "cuda"):
@@ -125,7 +127,10 @@ def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: s
         result.pop("hip_ordinal", None)
     if backend == "hip":
         inkling = cfg.get("arch") == "inkling2_loop"
+        clover = cfg.get("arch") == "clover_moe"
         formats = ("auto", "fp16", "fp8") if inkling else ("auto", "int8", "fp8", "fp8-mma")
+        if clover:
+            formats += ("clover-auto",)
         if explicit_kv is not None and explicit_kv not in formats:
             raise ValueError("The AMD HIP route supports --kv-type " + ", ".join(formats))
         # Let the model engine choose FP8 or INT8 from its actual capabilities.
@@ -136,7 +141,7 @@ def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: s
         if explicit_kv is not None:
             chosen_kv = explicit_kv
         elif previous_kv in formats and (
-                saved == "hip" or (previous_kv == "int8" and cfg.get("arch") == "clover_moe" and
+                saved == "hip" or (previous_kv in ("int8", "clover-auto") and clover and
                                     "clover_decode_policy_version" in cfg)):
             chosen_kv = previous_kv
         else:

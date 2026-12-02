@@ -10,7 +10,7 @@ from pathlib import Path
 CHUNK_POLICY_VERSION = 1
 
 ENGINE_OPTIONS = {
-    "kv_type": ("--kv-type", ("auto", "fp16", "fp32", "fp8", "fp8-mma", "int8")),
+    "kv_type": ("--kv-type", ("auto", "fp16", "fp32", "fp8", "fp8-mma", "int8", "clover-auto")),
     "max_context": ("--max-context", 16, 262144, True),
     "expert_vram": ("--expert-vram", 0, None, False),
     "vram_reserve_mib": ("--vram-reserve-mib", 0, None, True),
@@ -70,6 +70,10 @@ def check(key: str, value, cfg: dict):
     if isinstance(spec[1], tuple):
         if value not in spec[1]:
             raise ValueError(f"{key}: expected one of {', '.join(spec[1])}, not {value!r}")
+        if key == "kv_type" and value == "clover-auto":
+            if cfg.get("arch") != "clover_moe" or cfg.get("backend") == "sycl":
+                raise ValueError("clover-auto requires Clover on CUDA or HIP")
+            return value
         if key == "kv_type" and cfg.get("backend") == "hip":
             if cfg.get("arch") == "inkling2_loop" and value not in ("auto", "fp16", "fp8"):
                 raise ValueError("The Inkling 2 Mini AMD HIP route supports auto, fp16 or fp8")

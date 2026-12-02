@@ -6071,6 +6071,7 @@ int strata::qwen35::run(int argc, char** argv) {
 #else
                         "  --kv-type auto|fp32|int8|fp8|fp8-mma  Default auto: native FP8, otherwise INT8; fp8 = fp8-mma\n"
 #endif
+                        "  --kv-type clover-auto    Apply the managed Clover KV policy\n"
                         "  --kv-grow --kv-whole      Grow physical KV with sequence length (default: grow)\n"
                         "  --chunk auto|N           Prompt chunk size (default: auto)\n"
                         "  --mtp N                  MTP drafts, 0..7 (default: 0)\n"
@@ -6129,11 +6130,15 @@ int strata::qwen35::run(int argc, char** argv) {
         else if (a == "--no-warmup") warm = false;
         else if (a == "--kv-type") {
             const std::string v = next();
-            if (v != "auto" && v != "fp32" && v != "fp8" && v != "int8" && v != "fp8-mma") {
-                std::fprintf(stderr, "tinystrata: --kv-type takes auto, fp32, fp8, int8 or fp8-mma\n");
+            if (v == "clover-auto") kv_format = P::kCloverAutomaticKv;
+            else if (v == "auto") kv_format = P::kAutomaticKv;
+            else if (v == "int8") kv_format = P::kInt8Kv;
+            else if (v == "fp8" || v == "fp8-mma") kv_format = P::kNativeFp8Kv;
+            else if (v == "fp32") kv_format = 0;
+            else {
+                std::fprintf(stderr, "tinystrata: --kv-type takes auto, clover-auto, fp32, fp8, int8 or fp8-mma\n");
                 return 2;
             }
-            kv_format = v == "auto" ? P::kAutomaticKv : (v == "fp8-mma" || v == "fp8") ? 3 : v == "int8" ? 2 : 0;
         }
         else if (a == "--mtp") {
             // The MTP weights come from this model's GGUF.
@@ -6264,7 +6269,8 @@ int strata::qwen35::run(int argc, char** argv) {
     if (std::getenv("CUDA_MODULE_LOADING") == nullptr) _putenv_s("CUDA_MODULE_LOADING", "EAGER");
 #endif
 #if defined(STRATA_USE_HIP) || defined(__HIPCC__)
-    if (kv_format != P::kAutomaticKv && kv_format != P::kInt8Kv && kv_format != P::kNativeFp8Kv) {
+    if (kv_format != P::kAutomaticKv && kv_format != P::kCloverAutomaticKv &&
+        kv_format != P::kInt8Kv && kv_format != P::kNativeFp8Kv) {
         std::fprintf(stderr, "tinystrata: the HIP backend supports --kv-type auto, int8 or native fp8\n");
         return 2;
     }
@@ -6286,6 +6292,11 @@ int strata::qwen35::run(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::fprintf(stderr, "tinystrata: %s\n", e.what());
         return 1;
+    }
+    const bool clover_kv_auto = kv_format == P::kCloverAutomaticKv;
+    if (clover_kv_auto && !m.clover) {
+        std::fprintf(stderr, "tinystrata: --kv-type clover-auto requires a Clover model\n");
+        return 2;
     }
     if ((mtp_auto || lookup_draft) && (m.clover || !serve_mode)) {
         std::fprintf(stderr, "tinystrata: --mtp-auto/--lookup-draft require a Qwen model and --serve\n"); return 2;
@@ -6380,8 +6391,10 @@ int strata::qwen35::run(int argc, char** argv) {
     E.vision_enabled = vision;
     E.kv_grow = kv_grow;
     E.context_auto = context_auto;
-    E.kv_auto = kv_format == P::kAutomaticKv;
+    E.kv_auto = kv_format == P::kAutomaticKv || clover_kv_auto;
+    const char* kv_policy_reason = nullptr;
 #if defined(STRATA_USE_HIP) || defined(__HIPCC__)
+    if (clover_kv_auto) kv_policy_reason = "managed HIP Clover default";
     // Same eager combine arithmetic with fewer CPU upload rows and no scatter
     // launch. Shape/graph eligibility is checked at dispatch; explicit0 keeps
     // the original merge for a paired measurement or a driver-specific fallback.
@@ -6393,6 +6406,8 @@ int strata::qwen35::run(int argc, char** argv) {
     CK(cudaGetDevice(&dev));
     CK(cudaGetDeviceProperties(&prop, dev));
     E.gpu_cc = prop.major * 10 + prop.minor;
+    if (clover_kv_auto && !P::clover_auto_fp8_eligible(E.gpu_cc, prop.totalGlobalMem, ctx))
+        kv_policy_reason = "managed Clover FP8 requires Ada or newer, 15-25 GiB installed VRAM, and 256K context";
     // Measured CUDA Blackwell path; explicit0 keeps the legacy merge.
     const char* compact = std::getenv("TINYSTRATA_Q36_CPU_COMPACT");
     E.cpu_compact_enabled = prop.major == 12 && (!compact || std::strcmp(compact, "1") == 0);
@@ -6418,10 +6433,11 @@ int strata::qwen35::run(int argc, char** argv) {
 #endif
     if (E.kv_auto) {
         const bool shape = m.g.head_dim == 256 && m.g.n_head == 8 * m.g.n_head_kv;
-        const bool native_fp8 = shape && strata::qwen35::fp8_attention::available();
+        const bool native_fp8 = !kv_policy_reason && shape && strata::qwen35::fp8_attention::available();
         if (!native_fp8) cudaGetLastError(); // optional capability probe must leave a clean fallback error state
-        kv_format = P::resolve_kv(kv_format, shape, native_fp8);
-        const char* reason = native_fp8 ? "native FP8 device, compiled kernel and shared memory supported"
+        kv_format = P::resolve_kv(P::kAutomaticKv, shape, native_fp8);
+        const char* reason = kv_policy_reason ? kv_policy_reason
+                           : native_fp8 ? "native FP8 device, compiled kernel and shared memory supported"
                            : !shape ? "model shape does not support native FP8"
                            : E.gpu_cc > 0 && E.gpu_cc < 89 ? "device has no native FP8 MMA"
                            : "native FP8 kernel unavailable in this backend/build";

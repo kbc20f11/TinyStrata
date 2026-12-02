@@ -47,6 +47,8 @@ class FakeService:
         kv = option('--kv-type', 'int8')
         if kv == 'auto':
             kv = 'int8' if self.cfg['arch'] == 'gemma4' else 'fp8-mma'
+        elif kv == 'clover-auto':
+            kv = 'int8' if self.cfg.get('backend') == 'hip' else 'fp8-mma'
         kv = self.reported_kv.get(self.cfg['model_name'], kv)
         return dict(kv=kv, kv_grow=1, mtp=int(option('--mtp', '0')),
                     max_context=self.capacity, clover_mode=mode,
@@ -329,7 +331,7 @@ class Benchmark64K(unittest.TestCase):
 
     def test_v3_records_managed_kv_requests_and_formats_selected_by_the_engine(self):
         snapshots = self.write_discrete_profiles()
-        requested = {'qwen': 'auto', 'gemma': 'auto', 'lfm': 'auto', 'clover': 'int8', 'tiel': 'auto'}
+        requested = {'qwen': 'auto', 'gemma': 'auto', 'lfm': 'auto', 'clover': 'clover-auto', 'tiel': 'auto'}
         observed = {'qwen': 'fp8-mma', 'gemma': 'int8', 'lfm': 'fp8-mma', 'clover': 'int8', 'tiel': 'fp8-mma'}
 
         plan = self.invoke('--prepare-only', model='all')

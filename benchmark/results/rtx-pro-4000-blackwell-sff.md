@@ -2,13 +2,26 @@
 
 [English](#english) · [日本語](#日本語)
 
+## Clover KV follow-up (2026-12-02)
+
+RTX PRO 4000 Blackwell SFF 24 GB, driver 597.30, native CUDA build from `0b8f14a` and the v3 runner at `71ab04b`. Each format used two independent API starts in alternating order, the same pinned Clover weights, 256K context, causal D0 and resident GPU Vision. The 16 GB condition reserved VRAM on the same 24 GB card. These are diagnostic v3 workloads with explicit KV formats.
+
+| Available VRAM class | KV | Generation (tok/s) | 4K input (tok/s) | 16K input (tok/s) |
+| --- | --- | ---: | ---: | ---: |
+| Physical 24 GB | INT8 | 95.04 | 2,381.95 | 2,053.49 |
+| Physical 24 GB | FP8 | 97.96 | 2,378.70 | 2,118.12 |
+| Virtual 16 GB | INT8 | 62.44 | 2,291.21 | 2,091.50 |
+| Virtual 16 GB | FP8 | 62.91 | 2,308.78 | 2,196.64 |
+
+Both formats extracted all seven facts from the 16,423-token dispatch ledger at both capacities. They also read the codes on two different images, rejected a malformed image with HTTP 400, and answered the corrected retry. The managed CUDA profile selects FP8 on Ada and newer at 256K with 15–25 GiB of installed VRAM and a supported native kernel. The CUDA performance measurements in this comparison are from Blackwell.
+
 ## English
 
 Measured on **2026-11-02** under **Windows 11 Pro build 26300**, using an **RTX PRO 4000 Blackwell SFF Edition (24 GB; 24,467 MiB; 70 W power limit)**, NVIDIA driver **597.30**, a **Ryzen 9 7945HX3D (16 cores / 32 threads)** and **64 GiB installed system RAM**. Engine source: [7ad7904](https://github.com/kbc20f11/TinyStrata/commit/7ad7904175f50836383b020940aa321fba1e7e1c); the **CUDA compiler nvcc/NVVM is 13.2.86**. Runtime and cuBLAS DLLs were retained from the official **CUDA 13.2.0 redistributables**, with exact identities below; this measurement did not use a complete CUDA 13.2.2 component set. The model is [AtomicChat's pinned Clover AD-IQ3_S-IQ3_XXS](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf): Expert gate/up IQ3_XXS, down IQ3_S. The **15.515 GB** language model retains Clover's own tokenizer and learned GDN parameters. The shared **0.899 GB Qwen3.6 projector** remains resident on the GPU throughout text tests. Image support is TinyStrata's extension; official Clover is text-only.
 
 ### Conditions and results
 
-Protocol: **`tinystrata-bench-v1-clover-causal-vision-vram-variant`**, a controlled variant using the [v1 fixed workloads and timers](../README.md#english). It is separate from fixed standard v1 and uses explicit tuning and simulated VRAM limits. The current managed-profile default is **causal D0/INT8/MT1**, with D3 optional. All rows use **causal D0**, no MTP/draft model, **automatic CPU workers, prompt chunks and Expert placement**, physical KV growth, normal Graph selection, `STRATA_IQ_MT_MIN=1` and `STRATA_EXP_MODE=8`. The saved local fixed-2,048 tuning profile was not substituted for the automatic-chunk comparison.
+Protocol: **`tinystrata-bench-v1-clover-causal-vision-vram-variant`**, a controlled variant using the [v1 fixed workloads and timers](../README.md#english). It is separate from fixed standard v1 and uses explicit tuning and simulated VRAM limits. The managed-profile default at the time of this comparison was **causal D0/INT8/MT1**, with D3 optional. All rows use **causal D0**, no MTP/draft model, **automatic CPU workers, prompt chunks and Expert placement**, physical KV growth, normal Graph selection, `STRATA_IQ_MT_MIN=1` and `STRATA_EXP_MODE=8`. The saved local fixed-2,048 tuning profile was not substituted for the automatic-chunk comparison.
 
 | Nominal VRAM | KV | Successful / planned starts | Context | Generation tok/s | 4K input tok/s | 16K input tok/s | Image first / end s | Expert GiB: startup → 16K |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -123,7 +136,7 @@ Record the reservation size, initial/retouch checks, context, actual automatic s
 
 ### 条件と測定値
 
-計測ラベルは **`tinystrata-bench-v1-clover-causal-vision-vram-variant`** です。[v1 の固定入力・計時方法](../README.md#日本語)を使う比較条件であり、固定の標準 v1 とは別で、調整用環境変数と仮想的な VRAM 制限を明示した条件です。現在の配布版の既定は **因果 D0／INT8／MT1** で、D3 は任意選択です。全条件で **因果実行 D0**、MTP／別 draft モデルなし、**CPU ワーカー数・入力チャンク・Expert 配置は自動**、KV 段階確保、通常の Graph 選択を使い、`STRATA_IQ_MT_MIN=1` と `STRATA_EXP_MODE=8` を指定しました。保存済みのチャンク 2048 固定設定は、このチャンク自動の比較へ持ち込んでいません。
+計測ラベルは **`tinystrata-bench-v1-clover-causal-vision-vram-variant`** です。[v1 の固定入力・計時方法](../README.md#日本語)を使う比較条件であり、固定の標準 v1 とは別で、調整用環境変数と仮想的な VRAM 制限を明示した条件です。この比較当時の配布版の既定は **因果 D0／INT8／MT1** で、D3 は任意選択です。全条件で **因果実行 D0**、MTP／別 draft モデルなし、**CPU ワーカー数・入力チャンク・Expert 配置は自動**、KV 段階確保、通常の Graph 選択を使い、`STRATA_IQ_MT_MIN=1` と `STRATA_EXP_MODE=8` を指定しました。保存済みのチャンク 2048 固定設定は、このチャンク自動の比較へ持ち込んでいません。
 
 | 名目 VRAM | KV | 成功／計画起動数 | コンテキスト | 生成 tok/s | 4K 入力 tok/s | 16K 入力 tok/s | 画像 最初／完了 秒 | Expert GiB：起動 → 16K |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |

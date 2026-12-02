@@ -40,8 +40,9 @@ def clover_decode_defaults(cfg: dict, *, process_env=None) -> dict:
     """The managed API/launcher profile; native direct-CLI defaults are separate."""
     if cfg.get("arch") != "clover_moe":
         return cfg
+    kv_type = "int8" if cfg.get("backend") == "sycl" else "clover-auto"
     new, _ = config.apply(cfg, {"clover_mode": "causal", "clover_draft": 0,
-                                "clover_accept": "exact", "kv_type": "int8"})
+                                "clover_accept": "exact", "kv_type": kv_type})
     env = dict(new.get("env") or {})
     # A supplied CPU arithmetic rule wins, including an explicit process env.
     process_env = os.environ if process_env is None else process_env

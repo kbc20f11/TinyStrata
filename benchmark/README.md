@@ -38,7 +38,7 @@ It retains the canonical input hashes, seed 1234, excluded warm-up, four starts,
 
 ### Run
 
-The default controlled protocol is **`tinystrata-bench-v3`** with `kv_policy: application-default`. It measures Qwen, Gemma, LFM, Clover and Tiel Coder, with four fresh starts per model. The current Clover profile uses causal D0, INT8 KV and `STRATA_IQ_MT_MIN=1`. Its shared Qwen projector uses 1,024–4,096 image tokens. Tiel uses its installed Ornith projector and currently defaults to MTP 3. The Tiel weights are `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf`.
+The default controlled protocol is **`tinystrata-bench-v3`** with `kv_policy: application-default`. It measures Qwen, Gemma, LFM, Clover and Tiel Coder, with four fresh starts per model. The current Clover profile uses causal D0, its managed KV policy and `STRATA_IQ_MT_MIN=1`. Its shared Qwen projector uses 1,024–4,096 image tokens. Tiel uses its installed Ornith projector and currently defaults to MTP 3. The Tiel weights are `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf`.
 
 Use `--protocol v2` to reproduce historical fixed-INT8 v2 and its Clover settings. Use `--protocol v1` to reproduce the four-model baseline with text-only Clover. The saved-profile, `--intel-text` and Clover diagnostic protocols use their original v1 labels.
 
@@ -71,7 +71,9 @@ Gemma HIP and CUDA batch up to 32 cached token/Expert pairs per launch. A [match
 
 Windows HIP also combines small Qwen-family routing transfers. A [matched-work development screen](results/hip-hybrid-publish-20261109.md) with a 6 GiB Expert budget measured short-generation gains of **26.17% for Qwen, 35.42% for causal Clover and 23.84% for Tiel**, with matching output tokens and Expert work. A smaller 4 GiB Qwen budget improved 18.07%. These are development measurements, separate from the standard v1 tables. `TINYSTRATA_HYBRID_PUBLISH=0` retains the old DMA path; CUDA and other OS defaults remain unchanged.
 
-Managed Clover defaults to causal decoding without drafts, D0, with INT8 KV and `STRATA_IQ_MT_MIN=1`. Exact D3 is optional. The fixed v1 benchmark uses causal D0 and INT8 KV. Native LowConfidence block diffusion has its own benchmark:
+Managed Clover defaults to causal decoding without drafts, D0, and `STRATA_IQ_MT_MIN=1`. Its CUDA profile uses native FP8 KV at 256K on Ada and newer cards with 15–25 GiB of installed VRAM when the kernel is available, and INT8 in the other CUDA conditions. The HIP profile uses INT8. Exact D3 is optional. The fixed v1 benchmark uses causal D0 and INT8 KV. [Blackwell KV comparison](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
+
+Native LowConfidence block diffusion has its own benchmark.
 
 ```powershell
 & $python .\benchmark\run.py --protocol v1 --model clover --clover-mode causal
@@ -170,7 +172,7 @@ Candidates are powers of two, half the observed automatic count, and that count 
 
 Use the project's fixed model files: Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS, Google Gemma 4 26B-A4B-it QAT Q4_0 with its matching vision projector and QAT MTP assistant, LiquidAI LFM2.5-24B-A2B Q4_K_M, and [AtomicChat Clover-35B-A3B-Preview IQ3_XXS](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf) (`Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf`; Expert gate/up IQ3_XXS, down IQ3_S). Keep older Clover Q4_0 measurements labeled separately; they do not represent this IQ3_XXS profile. Record the actual model and binary hashes, TinyStrata version/commit, GPU/VRAM, CPU, system RAM, OS and driver version with a submission.
 
-- **v3 KV** follows the managed CUDA/HIP policy. In the current profile, Qwen, Tiel and LFM use native FP8 when the GPU and build support it, with INT8 as the fallback. Gemma and managed Clover default to INT8. Record the effective KV format reported by the engine for each start. **Historical v1 and v2** use fixed INT8 for the standard CUDA/HIP models.
+- **v3 KV** follows the managed CUDA/HIP policy. In the current profile, Qwen, Tiel and LFM use native FP8 when the GPU and build support it, with INT8 as the fallback. Gemma uses INT8, and Clover uses the managed policy described above. Record the effective KV format reported by the engine for each start. **Historical v1 and v2** use fixed INT8 for the standard CUDA/HIP models.
 - The current managed profiles use KV growth, automatic context capacity, automatic input chunk size, automatic Expert placement, automatic CPU worker selection and the engine's graph defaults.
 - Qwen, Gemma and Tiel currently default to **MTP 3**. Qwen, Gemma, Clover and Tiel keep Vision on the GPU during text and image tests in v3. LFM is text-only and runs without MTP. The historical v2 protocol measures the same four models with GPU Vision. The v1 Clover control uses causal decoding (`--clover-mode causal`, D0) without Vision.
 - The workload uses one request at a time and **seed 1234**. v3 gets sampling from the fresh app profile at run time. For example, the current Qwen3.6 profile uses temperature 1.0. The table below records the historical v1/v2 sampler from `cases.json` and `benchmark/run.py`.
@@ -259,7 +261,7 @@ $python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.
 
 ### 実行方法
 
-既定は **`tinystrata-bench-v3`**（`kv_policy: application-default`）です。Qwen・Gemma・LFM・Clover・Tiel Coder を各4起動で計測します。現行の Clover は因果 D0・INT8 KV・`STRATA_IQ_MT_MIN=1` を使い、共有 Qwen プロジェクターで画像を1,024〜4,096トークンに設定します。Tiel は専用の Ornith プロジェクターと、現行の既定 MTP 3 を使います。モデルファイルは `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf` です。
+既定は **`tinystrata-bench-v3`**（`kv_policy: application-default`）です。Qwen・Gemma・LFM・Clover・Tiel Coder を各4起動で計測します。現行の Clover は因果 D0・アプリ既定のKV・`STRATA_IQ_MT_MIN=1` を使い、共有 Qwen プロジェクターで画像を1,024〜4,096トークンに設定します。Tiel は専用の Ornith プロジェクターと、現行の既定 MTP 3 を使います。モデルファイルは `Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf` です。
 
 旧 v2 の INT8 固定と当時の Clover 設定は `--protocol v2` で再現できます。4モデルで Clover をテキストのみで測る旧規約は `--protocol v1` を指定します。保存済み設定・`--intel-text`・Clover の診断モードには従来の v1 ラベルを使います。
 
@@ -286,7 +288,9 @@ Gemma の HIP・CUDA 経路は、キャッシュ済み token／Expert を最大3
 
 Windows HIP では Qwen 系の小さいルーティング転送もまとめます。6 GiB Expert 配置による[同一処理の開発時比較](results/hip-hybrid-publish-20261109.md)で、短文生成は **Qwen +26.17%、Clover 因果 +35.42%、Tiel +23.84%**となり、出力トークン・Expert 処理件数が一致しました。Qwen の4 GiB配置でも18.07%改善しました。標準 v1 表とは別枠の結果です。`TINYSTRATA_HYBRID_PUBLISH=0` で従来 DMA に戻せます。CUDA と他 OS の既定は維持します。
 
-Clover のアプリの既定はドラフトを使わない因果生成 D0・INT8 KV・`STRATA_IQ_MT_MIN=1` です。exact D3 は任意選択です。固定 v1 では因果生成 D0・INT8 KV を使用します。LowConfidence 方式のネイティブなブロック拡散は専用の条件で測定します。
+Clover のアプリの既定はドラフトを使わない因果生成 D0 と `STRATA_IQ_MT_MIN=1` です。CUDAでは Ada以降・搭載VRAM 15〜25 GiB・256Kで対応カーネルが利用できる場合にネイティブFP8 KVを選び、それ以外のCUDA条件とHIPではINT8を選びます。exact D3 は任意選択です。固定 v1 では因果生成 D0・INT8 KV を使用します。 [BlackwellのKV比較](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
+
+LowConfidence 方式のネイティブなブロック拡散は専用の条件で測定します。
 
 ```powershell
 & $python .\benchmark\run.py --protocol v1 --model clover --clover-mode causal
@@ -385,7 +389,7 @@ Gemma の検証用の容量は起動時に確保します。必要な幅はラ�
 
 モデルはプロジェクト指定の Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS、Google Gemma 4 26B-A4B-it QAT Q4_0 と対応する画像プロジェクタ・QAT MTP アシスタント、LiquidAI LFM2.5-24B-A2B Q4_K_M、[AtomicChat Clover-35B-A3B-Preview IQ3_XXS](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf)（`Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf`、エキスパートの gate/up は IQ3_XXS、down は IQ3_S）を使います。過去の Clover Q4_0 の計測は別途 Q4_0 と明記し、この IQ3_XXS プロファイルの結果として扱いません。モデルとバイナリのハッシュ、TinyStrata のバージョン／コミット、GPU・搭載 VRAM、CPU、RAM、OS、ドライバーを結果に併記します。
 
-- **v3 の KV** は CUDA／HIP の通常起動の方針に従います。現行の Qwen・Tiel・LFM は GPU とビルドが対応する場合はネイティブ FP8、その他の場合は INT8 を使用します。Gemma とアプリの Clover は既定で INT8 です。各起動でエンジンが実際に選んだ KV 形式を記録します。**旧 v1・v2** の標準 CUDA／HIP モデルは INT8 固定です。
+- **v3 の KV** は CUDA／HIP の通常起動の方針に従います。現行の Qwen・Tiel・LFM は GPU とビルドが対応する場合はネイティブ FP8、その他の場合は INT8 を使用します。Gemma はINT8、Clover は上記のアプリ既定に従います。各起動でエンジンが実際に選んだ KV 形式を記録します。**旧 v1・v2** の標準 CUDA／HIP モデルは INT8 固定です。
 - 現行プロファイルでは KV を段階確保し、コンテキスト容量・入力チャンク・Expert 配置・CPU ワーカー数を自動選択します。Graph はエンジンの既定の動作に従います。
 - 現行の Qwen・Gemma・Tiel の既定は **MTP 3** です。v3 の Qwen・Gemma・Clover・Tiel はテキストと画像の両方で Vision を GPU に常駐させます。LFM はテキスト専用で、MTP を使いません。旧 v2 でも同じ4モデルで GPU Vision を使います。v1 の Clover は画像なしの因果 D0（`--clover-mode causal`）です。
 - 同時実行は 1 リクエスト、**seed は 1234** です。v3 のサンプラーは実行時点のアプリの初期プロファイルから取得します。たとえば現行の Qwen3.6 の温度は 1.0 です。下表は `cases.json` と `benchmark/run.py` に定義された旧 v1・v2 の設定です。

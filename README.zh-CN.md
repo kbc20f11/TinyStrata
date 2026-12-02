@@ -34,7 +34,7 @@ TinyStrata 会根据你的硬件自动选择推理和内存设置，因此无需
 
 **Clover-35B-A3B-Preview IQ3_XXS** 默认使用 [AtomicChat 提供的 GGUF](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf)，专家的 **gate/up 使用 IQ3_XXS，down 使用 IQ3_S**。语言模型大小为 **15.515 GB**，保留 Clover 自己的分词器和已学习的双向 GDN 参数。TinyStrata 将上下文容量扩展至 **256K**。[官方 Clover 的标称上限为 128K](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview/blob/main/config.json)，超过 128K 时的整体回答质量尚未评估。官方 Clover 仅支持文本；TinyStrata 通过复用 Qwen3.6 projector 添加图像输入。projector 为 **0.899 GB**，总计 **16.414 GB**，已为 Qwen 下载时会直接复用。通过 `run-api.bat --model-family clover` 选择；新建的独立配置使用端口 **18083**，设置保存在 `config-clover.json`。
 
-托管的 Clover 配置默认使用不带草稿的因果生成 D0、INT8 KV（`--clover-mode causal --clover-draft 0 --kv-type int8`）和 MT1（`STRATA_IQ_MT_MIN=1`）。exact 自投机 D3 仍可显式选择（`--clover-mode self-spec --clover-draft 3 --clover-accept exact`）；启用前请在自己的硬件上与因果生成比较速度。图像编码器默认常驻 GPU；`--vision cpu` 使用 CPU，`--vision no` 关闭图像功能。Vision 支持因果生成或 exact 自投机；块扩散和阈值接受需要 `--vision no`。LowConfidence 块扩散和近似阈值接受仍为需显式启用的实验性选项，参见[解码设置](benchmark/README.md#english)。
+托管的 Clover 配置默认使用不带草稿的因果生成 D0（`--clover-mode causal --clover-draft 0`）和 MT1（`STRATA_IQ_MT_MIN=1`）。托管 KV 设置（`--kv-type clover-auto`）在 Ada 或更新的 CUDA GPU 上选择 FP8，条件是显卡配有 15–25 GiB 显存、上下文为 256K，并支持原生 FP8。其余配置使用 INT8。显式指定的 KV 格式优先。exact 自投机 D3 仍可显式选择（`--clover-mode self-spec --clover-draft 3 --clover-accept exact`）；启用前请在自己的硬件上与因果生成比较速度。图像编码器默认常驻 GPU；`--vision cpu` 使用 CPU，`--vision no` 关闭图像功能。Vision 支持因果生成或 exact 自投机；块扩散和阈值接受需要 `--vision no`。LowConfidence 块扩散和近似阈值接受仍为需显式启用的实验性选项，参见[解码设置](benchmark/README.md#english)。
 
 Clover 还提供可选的重复片段 lookup：`--clover-lookup N` 指定最多提议 **0–7 个 token**，**默认 0（关闭）**。它复制输入或历史中已有的后续片段，再由完整的因果模型应用相同惩罚进行验证。需要因果 D0 和温度 0，支持图像。请在自己的任务中比较 **3** 和 **7**；参见[测量结果与一致性验证范围](benchmark/results/clover-lookup-20261107.md)。 匹配片段不足 8 个 token 时最多提议 3 个；提议 4–7 个需要至少匹配 8 个 token。
 
@@ -225,7 +225,7 @@ INT8 和 FP8 按交替顺序各独立启动 4 次，每次启动将 3 段输入�
 | 约 12 GB | 128K | 51.31 tok/s | 50.89 tok/s | 专家 GiB — INT8: 3.08–3.18 → 2.80–3.04; FP8: 2.94–3.18 → 2.80–3.04 |
 | 约 8 GB | 64K | 不稳定（成功 3/4） | 39.75 tok/s | 专家 GiB — INT8: 0.00 → 0.00 (3/4); FP8: 0.00 → 0.00; INT8/FP8: 解码专家在 CPU，稠密计算及输入流式处理在 GPU |
 
-每个 KV／显存条件均尝试四次独立启动，采用 v1 的输入、采样和计时方式。数值仅用于四次均成功的条件；启动失败或成功失败混合的情况会明确标记。这是单独标记的受控比较，不属于标准 v1，也不改变应用默认的因果 D0／INT8。专家缓存显示成功启动时的实际分配范围，顺序为启动时 → 16K 输入后。[完整结果与条件](benchmark/results/rtx-pro-4000-blackwell-sff.md)。
+每个 KV／显存条件均尝试四次独立启动，采用 v1 的输入、采样和计时方式。数值仅用于四次均成功的条件；启动失败或成功失败混合的情况会明确标记。这是单独标记的受控比较，与标准 v1 和当时托管配置默认的因果 D0／INT8 分开。专家缓存显示成功启动时的实际分配范围，顺序为启动时 → 16K 输入后。[完整结果与条件](benchmark/results/rtx-pro-4000-blackwell-sff.md)。
 
 显存受限行在同一块 24 GB GPU 上另行分配并写入 8、12 或 16 GiB，上下文容量为 256K／256K／128K／64K。它们不是实际 16／12／8 GB GPU 的性能测试。这里使用自动分块，与此前固定 2,048-token 分块的本机调优条件不同。
 
@@ -253,7 +253,7 @@ Radeon 显卡上的速度，使用 [tinystrata-bench-v1](benchmark/README.md#eng
 | exact 自投机 D3（可选） | INT8 | 49.39 | 963.95 | 33.06 | 878.30 | 33.83 | 9.98 → 9.83 |
 | exact 自投机 D3 | FP8（可选） | 46.11 | 959.49 | 28.94 | 872.02 | 18.00 | 9.98 → 9.83 |
 
-以上是 Attention 共享之前的历史对照测量。目前 Clover 默认使用因果 D0、INT8 KV 和 MT1，exact D3 为可选项。这些历史 D3 数据并非当前默认设置的测量结果。块扩散与阈值接受仍为实验性功能。[设置与质量检查](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01)／[此前的 IQ3 对照](benchmark/results/rx-9060-xt.md#clover-iq3-2026-10-31)／[此前的 Q4_0 测量](benchmark/results/rx-9060-xt.md#clover-causal-and-native-block-diffusion-2026-10-31)。
+以上是 Attention 共享之前的历史对照测量。目前 HIP 上的 Clover 默认使用因果 D0、INT8 KV 和 MT1，exact D3 为可选项。这些历史 D3 数据并非当前默认设置的测量结果。块扩散与阈值接受仍为实验性功能。[设置与质量检查](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01)／[此前的 IQ3 对照](benchmark/results/rx-9060-xt.md#clover-iq3-2026-10-31)／[此前的 Q4_0 测量](benchmark/results/rx-9060-xt.md#clover-causal-and-native-block-diffusion-2026-10-31)。
 
 **Clover HIP INT8 Attention 共享 — RX 9060 XT（2026-11-01，Vision 添加前的历史记录）**
 
