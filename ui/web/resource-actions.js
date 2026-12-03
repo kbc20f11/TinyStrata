@@ -67,12 +67,7 @@ async function readResourcePlacement({signal, model}) {
 }
 
 async function readIntelMemory({signal, model}) {
-  let result;
-  try { result = await modelControl("v1/model/intel-memory-reserve", {signal}); }
-  catch (error) {
-    if (error.status === 404) throw new Error(tr("resources.intelMemoryUpdate", "Update the Intel runtime to adjust Windows memory."));
-    throw error;
-  }
+  const result = await modelControl("v1/model/intel-memory-reserve", {signal});
   if (model !== health.model || result.reserve?.model !== model)
     throw new Error(tr("resources.modelChanged", "The model changed. Reopen this dialog to continue."));
   resourceIntelMemory = result.reserve;

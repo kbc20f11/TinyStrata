@@ -167,6 +167,8 @@ async function main(){
  f.api.openIntelMemory();
  const intelRange=f.find('[data-intel-memory-range]');
  ok(!f.find('[data-intel-memory]').hidden&&f.find('[data-placement]').hidden,'Intel opens only the Windows memory section');
+ ok(f.find('.resource-dialog__model').hidden&&f.find('[data-dismiss]').hidden,'the Windows memory dialog hides the backend label and duplicate close action');
+ ok(f.find('#'+f.api.element.attributes['aria-describedby']).textContent==='Leave memory available for Windows and other apps.','the Windows memory dialog keeps one short explanation');
  ok(intelRange.value==='4'&&!intelRange.disabled&&f.find('[data-action]').disabled,'Intel shows 4 GB before editing');
  intelRange.value='1';intelRange.emit('input');
  ok(f.find('[data-intel-memory-value]').textContent==='1 GB'&&!f.find('[data-action]').disabled,'Intel permits the 1 GB endpoint');
@@ -178,6 +180,14 @@ async function main(){
  ok(intelRange.value==='5'&&f.find('[data-action]').disabled,'Intel retains the confirmed reserve after Apply');
  f.api.close();f.state.intelMemory.supported=false;f.api.openIntelMemory();
  ok(intelRange.disabled&&f.find('[data-action]').disabled,'an older Intel runtime keeps its memory control unavailable');
+ f.api.close();f.api.openKV();
+ ok(!f.find('.resource-dialog__model').hidden&&!f.find('[data-dismiss]').hidden,'the context dialog restores its model name and dismiss control');
+ f.api.destroy();
+ f=fixture({readIntelMemory:async()=>{throw Error('Internal SYCL initialization trace');}});
+ f.state.intelMemory={supported:true,gib:4,loaded:true};
+ f.api.openIntelMemory();await tick();
+ ok(!f.find('.resource-dialog__status').textContent.includes('SYCL')&&f.find('.resource-dialog__status').textContent.includes("Couldn't read"),'the Windows memory dialog replaces technical errors with instructions');
+ ok(f.find('[data-intel-memory-range]').disabled,'a failed read cannot reuse an earlier editable state');
  f.api.destroy();
  await resourcePolicyChecks();
  console.log(`PASS ${checks} resource dialog checks`);

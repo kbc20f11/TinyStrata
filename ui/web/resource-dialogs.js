@@ -19,9 +19,11 @@
     countStep: "{n} experts per step",
     placementNote: "Applying reloads the current model. Available VRAM and the model’s placement granularity can limit the actual number of GPU-resident experts.",
     placementDisabled: "Expert placement cannot be adjusted right now.", apply: "Apply and reload", applying: "Reloading model…", applied: "Expert placement updated.",
-    intelMemoryTitle: "Memory for Windows", intelMemoryDescription: "Set how much RAM TinyStrata leaves available for Windows and other apps. This setting applies to all Intel models.",
-    intelMemoryLabel: "RAM to leave free", intelMemoryValue: "{n} GB", intelMemoryNote: "Leaving more RAM for Windows may reduce the context size.",
-    intelMemoryUpdate: "Update the Intel runtime to adjust Windows memory.", intelMemorySaved: "Windows memory setting saved.", applySetting: "Apply",
+    intelMemoryTitle: "Memory for Windows", intelMemoryDescription: "Leave memory available for Windows and other apps.",
+    intelMemoryValue: "{n} GB", intelMemoryUpdate: "Update TinyStrata to change this setting.",
+    intelMemoryReadFailed: "Couldn't read the setting. Try reopening this window.",
+    intelMemorySaveFailed: "Couldn't save the setting. Try again.",
+    intelMemoryApplying: "Applying…", intelMemorySaved: "Saved.", applySetting: "Apply",
     loading: "Loading…", close: "Close", stop: "Stop", stopping: "Stopping…", stopped: "Summarization stopped.", busy: "Wait for the current operation to finish.",
     failed: "The operation could not be completed. Please try again.", modelChanged: "The model changed. Reopen this dialog to continue.",
   };
@@ -51,7 +53,11 @@
       <div class="resource-dialog__body"><p class="resource-dialog__description" id="${id}-description"></p>
         <section data-kv><div class="resource-dialog__usage"><div class="resource-dialog__donut" role="img"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="resource-dialog__ring-track" cx="80" cy="80" r="62" pathLength="100"/><circle class="resource-dialog__ring-fill" cx="80" cy="80" r="62" pathLength="100"/></svg><div class="resource-dialog__donut-value"><strong data-percent>–</strong><span data-count>–</span></div></div><dl class="resource-dialog__legend"><div><dt data-used-label></dt><dd data-used>–</dd></div><div><dt data-available-label></dt><dd data-remaining>–</dd></div></dl></div><p class="resource-dialog__note" data-compact-note></p><details class="resource-dialog__summary" hidden><summary></summary><div></div></details></section>
         <section data-placement hidden><h3 data-actual-label></h3><div class="resource-dialog__devices"><div><span data-gpu-label></span><strong data-gpu-actual>–</strong><small class="resource-dialog__device-share" data-gpu-share hidden></small></div><div><span data-cpu-label></span><strong data-cpu-actual>–</strong><small class="resource-dialog__device-share" data-cpu-share hidden></small></div></div><div class="resource-dialog__placement-track" aria-hidden="true"><span></span></div><p class="resource-dialog__requested"></p><fieldset class="resource-dialog__mode"><legend class="resource-dialog__sr-only"></legend><label><input type="radio" name="${id}-mode" value="auto"><span data-auto-label></span></label><label><input type="radio" name="${id}-mode" value="manual"><span data-manual-label></span></label></fieldset><div class="resource-dialog__range"><div><label id="${id}-target-label" for="${id}-range" data-target-label></label><input class="st-input resource-dialog__number" type="number" min="0" inputmode="numeric" aria-labelledby="${id}-target-label" aria-describedby="${id}-step" hidden><output for="${id}-range">–</output></div><input id="${id}-range" type="range" min="0" max="100" step="10" value="50"><div class="resource-dialog__range-ticks" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div></div><p class="resource-dialog__step" id="${id}-step" data-count-step hidden></p><p class="resource-dialog__note" data-placement-note></p></section>
-        <section data-intel-memory hidden><div class="resource-dialog__range"><div><label for="${id}-intel-memory" data-intel-memory-label></label><output for="${id}-intel-memory" data-intel-memory-value>4 GB</output></div><input id="${id}-intel-memory" data-intel-memory-range type="range" min="1" max="5" step="1" value="4" aria-describedby="${id}-intel-memory-note"><div class="resource-dialog__range-ticks" aria-hidden="true"><span>1 GB</span><span>3 GB</span><span>5 GB</span></div></div><p class="resource-dialog__note" id="${id}-intel-memory-note" data-intel-memory-note></p></section>
+        <section data-intel-memory hidden><div class="resource-dialog__range">
+          <output class="resource-dialog__memory-value" for="${id}-intel-memory" data-intel-memory-value>–</output>
+          <input id="${id}-intel-memory" data-intel-memory-range type="range" min="1" max="5" step="1" value="4" aria-labelledby="${id}-title">
+          <div class="resource-dialog__range-ticks" aria-hidden="true"><span>1 GB</span><span>5 GB</span></div>
+        </div></section>
         <p class="resource-dialog__status" role="status" aria-live="polite"></p><p class="resource-dialog__reason" hidden></p>
       </div><footer class="resource-dialog__actions"><button type="button" class="st-btn st-btn--secondary" data-close></button><button type="button" class="st-btn st-btn--primary" data-action></button></footer>`;
     doc.body.appendChild(dialog);
@@ -74,6 +80,7 @@
     function statusText() {
       if (failureText) return failureText;
       if (stopping) return text("stopping");
+      if (pending && kind === "intel-memory") return text("intelMemoryApplying");
       if (pending) return progressText || text(kind === "kv" ? "compacting" : "applying");
       if (reading) return text("loading");
       return status ? text(status.key, status.values) : "";
@@ -88,7 +95,9 @@
       const data = fixed ? {...snapshot.placement, adjustable: false} :
         {...(kv ? snapshot.kv : intelMemory ? snapshot.intelMemory : snapshot.placement), ...(cached || {})};
       const busy = !!snapshot.busy || changed;
-      find(".resource-dialog__model").textContent = intelMemory ? "Intel SYCL" : model;
+      dialog.dataset.kind = kind;
+      find(".resource-dialog__model").hidden = intelMemory;
+      find(".resource-dialog__model").textContent = intelMemory ? "" : model;
       find(`#${id}-title`).textContent = text(kv ? "kvTitle" : intelMemory ? "intelMemoryTitle" : "placementTitle");
       countMode = kind === "placement" && !fixed ? countGeometry(data) : null;
       find(`#${id}-description`).textContent = fixed ? data.reason || text("fixedPolicy") :
@@ -97,13 +106,14 @@
       find("[data-placement]").hidden = kind !== "placement";
       find("[data-intel-memory]").hidden = !intelMemory;
       find("[data-dismiss]").setAttribute("aria-label", text("close"));
+      find("[data-dismiss]").hidden = intelMemory;
       find("[data-dismiss]").disabled = pending && !kv;
       find("[data-close]").textContent = text(pending && kv ? "stop" : "close");
       find("[data-close]").disabled = stopping || pending && !kv;
-      find("[data-action]").textContent = text(pending ? kv ? "compacting" : "applying" :
+      find("[data-action]").textContent = text(pending && !intelMemory ? kv ? "compacting" : "applying" :
         kv ? "compact" : intelMemory && data.loaded === false ? "applySetting" : "apply");
       find("[data-action]").hidden = fixed;
-      let reason = changed ? text("modelChanged") : busy ? text("busy") : fixed ? "" : data.reason || "";
+      let reason = changed ? text("modelChanged") : busy ? text("busy") : fixed || intelMemory ? "" : data.reason || "";
       if (kv) {
         const sample = usage(data), donut = find(".resource-dialog__donut"), ring = find(".resource-dialog__ring-fill");
         donut.dataset.available = String(!!sample);
@@ -121,18 +131,17 @@
         const summary = find(".resource-dialog__summary"); summary.hidden = !lastSummary;
         summary.querySelector("summary").textContent = text("summary"); summary.querySelector("div").textContent = lastSummary;
       } else if (intelMemory) {
-        const saved = Number.isInteger(data.gib) && data.gib >= 1 && data.gib <= 5 ? data.gib : 4;
+        const saved = Number.isInteger(data.gib) && data.gib >= 1 && data.gib <= 5 ? data.gib : null;
         if (!dirty && !pending) draft = saved;
-        intelRange.value = String(draft ?? saved);
-        intelRange.disabled = pending || reading || busy || data.supported !== true;
-        const value = text("intelMemoryValue", {n: number(+intelRange.value)});
-        intelRange.setAttribute("aria-valuetext", value);
-        find("[data-intel-memory-label]").textContent = text("intelMemoryLabel");
-        find("[data-intel-memory-value]").textContent = value;
-        find("[data-intel-memory-note]").textContent = text("intelMemoryNote");
+        intelRange.value = String(draft ?? 4);
+        intelRange.disabled = pending || reading || busy || data.supported !== true || saved == null;
+        const value = draft == null ? "" : text("intelMemoryValue", {n: number(draft)});
+        if (value) intelRange.setAttribute("aria-valuetext", value);
+        else intelRange.removeAttribute("aria-valuetext");
+        find("[data-intel-memory-value]").textContent = value || "–";
         find("[data-action]").disabled = intelRange.disabled || !dirty || draft === saved || typeof options.onIntelMemory !== "function";
-        if (!reason && !reading && !failureText && data.supported !== true)
-          reason = data.error || text("intelMemoryUpdate");
+        if (!reason && !reading && !failureText && intelRange.disabled && !pending && (data.supported !== true || saved == null))
+          reason = text(data.error || data.supported === true ? "intelMemoryReadFailed" : "intelMemoryUpdate");
       } else {
         const gpu = percent(data.gpuPct), cpu = percent(data.cpuPct);
         find("[data-actual-label]").textContent = text(fixed ? "fixedPolicy" : "actual"); find("[data-gpu-label]").textContent = text("gpu"); find("[data-cpu-label]").textContent = text("cpu");
@@ -189,7 +198,13 @@
         if (current !== epoch || !dialog.open || selected !== kind) return;
         if (String(get().model || "") !== selectedModel) throw new Error(text("modelChanged"));
         cached = value && typeof value === "object" ? value : null;
-      } catch (error) { if (current === epoch && error.name !== "AbortError") failureText = error.message || text("failed"); }
+      } catch (error) {
+        if (current === epoch && error.name !== "AbortError") {
+          if (selected === "intel-memory") cached = {supported: false};
+          failureText = selected === "intel-memory" ? text(error.status === 404 ? "intelMemoryUpdate" : "intelMemoryReadFailed") :
+            error.message || text("failed");
+        }
+      }
       finally { if (current === epoch) {reading = false; render();} }
     }
     function close() {
@@ -202,8 +217,8 @@
       if (dialog.open) close();
       kind = next; opener = trigger || doc.activeElement; snapshot = get(); model = String(snapshot.model || "");
       cached = null; pending = false; reading = false; stopping = false; dirty = false; status = null; failureText = ""; lastSummary = ""; progressText = ""; numberEditing = false;
-      draft = kind === "intel-memory" ? snapshot.intelMemory?.gib ?? 4 : targetPercent(snapshot.placement?.requestedGpuPercent);
-      render(); dialog.showModal(); render(); find("[data-dismiss]").focus(); read(); return true;
+      draft = kind === "intel-memory" ? snapshot.intelMemory?.gib ?? null : targetPercent(snapshot.placement?.requestedGpuPercent);
+      render(); dialog.showModal(); render(); find(kind === "intel-memory" ? "[data-close]" : "[data-dismiss]").focus(); read(); return true;
     }
     async function act() {
       if (countMode && !commitNumber()) return;
@@ -228,7 +243,7 @@
       } catch (error) {
         if (current !== epoch || !dialog.open) return;
         if (signal.aborted || error.name === "AbortError") status = {key: "stopped"};
-        else failureText = error.message || text("failed");
+        else failureText = selected === "intel-memory" ? text("intelMemorySaveFailed") : error.message || text("failed");
       } finally {
         if (current === epoch) {pending = false; stopping = false; render(); if (!failureText && !signal.aborted) read();}
       }

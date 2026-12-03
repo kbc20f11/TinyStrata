@@ -42,6 +42,8 @@
 .resource-dialog__range > div:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--st-s-2) var(--st-s-3); margin-bottom: var(--st-s-3); }
 .resource-dialog__range label { font-weight: var(--st-fw-bold); font-size: var(--st-fs-sm); }
 .resource-dialog__range output { color: var(--st-accent-text); font-weight: var(--st-fw-bold); font-size: var(--st-fs-sm); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.resource-dialog[data-kind="intel-memory"] { width: min(27rem, calc(100vw - 1rem)); }
+.resource-dialog__range .resource-dialog__memory-value { display: block; margin-bottom: var(--st-s-2); text-align: center; font-size: var(--st-fs-stat); }
 .resource-dialog__range input[type="range"] { display: block; width: 100%; height: 26px; margin: 0; accent-color: var(--st-accent-text); cursor: pointer; }
 .resource-dialog__range input[type="range"]:disabled { cursor: default; }
 .resource-dialog__range .resource-dialog__number { width: 8.5rem; min-width: 0; height: 38px; padding: var(--st-s-2) var(--st-s-3); font-variant-numeric: tabular-nums; }
