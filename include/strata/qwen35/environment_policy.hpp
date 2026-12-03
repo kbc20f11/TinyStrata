@@ -22,11 +22,6 @@ constexpr bool cuda_ada_or_newer(int compute_capability) {
     return compute_capability >= 89;
 }
 
-constexpr bool clover_auto_fp8_eligible(int gpu_cc, std::size_t total_bytes, int context) {
-    constexpr std::size_t gib = std::size_t{1} << 30;
-    return cuda_ada_or_newer(gpu_cc) && total_bytes >= 15 * gib && total_bytes <= 25 * gib && context == 262144;
-}
-
 // `native_fp8_available` includes the active device, the compiled kernel image
 // and the shared-memory requirement, not only the GPU product name.
 constexpr int resolve_kv(int requested, bool supported_shape, bool native_fp8_available) {

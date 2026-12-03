@@ -36,7 +36,7 @@ TinyStrata は Strata を基盤に、限られた VRAM でも 30B 級の MoE モ
 
 **Clover-35B-A3B-Preview IQ3_XXS** は、[AtomicChat 配布の GGUF](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf) を既定で使います。エキスパートの **gate/up は IQ3_XXS、down は IQ3_S** です。本体は **15.515 GB** で、Clover 専用のトークナイザーと学習済みの双方向 GDN の追加重みを保持しています。TinyStrata ではコンテキスト容量を最大 **256K** に拡張します。[公式 Clover の公称上限は 128K](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview/blob/main/config.json) で、128K を超える長文全般の回答品質は未評価です。公式 Clover はテキスト専用ですが、TinyStrata は Qwen3.6 の projector を流用して画像入力に対応します。projector は **0.899 GB**、合計 **16.414 GB** で、Qwen 用にダウンロード済みなら再利用します。`run-api.bat --model-family clover` で選択でき、新規の単独プロファイルではポート **18083** を使い、設定は `config-clover.json` に保存します。
 
-管理対象の Clover プロファイルは、ドラフトを使わない因果生成 D0（`--clover-mode causal --clover-draft 0`）と MT1（`STRATA_IQ_MT_MIN=1`）を既定とします。KV の既定（`--kv-type clover-auto`）は、Ada 以降の CUDA GPU で搭載 VRAM が 15～25 GiB、コンテキストが 256K、かつネイティブ FP8 に対応する場合に FP8 を選びます。それ以外は INT8 です。明示した KV 形式が優先されます。exact 自己投機 D3 は任意で選べます（`--clover-mode self-spec --clover-draft 3 --clover-accept exact`）。有効にする前に、使う環境で因果生成との速度を比較してください。画像エンコーダは既定で GPU に常駐し、`--vision cpu` で CPU、`--vision no` で無効にできます。画像入力は因果生成と exact 自己投機に対応し、ブロック拡散・閾値採用には `--vision no` が必要です。LowConfidence 方式のブロック拡散と閾値による近似採用は、明示的に選ぶ実験的な機能です。[生成方式の設定](benchmark/README.md#日本語)を参照してください。
+管理対象の Clover プロファイルは、ドラフトを使わない因果生成 D0（`--clover-mode causal --clover-draft 0`）と MT1（`STRATA_IQ_MT_MIN=1`）を既定とします。KV の既定（`--kv-type clover-auto`）は、Ada 以降の CUDA GPU でネイティブ FP8 Attention が利用できる場合に FP8 を選びます。それ以外は INT8 です。明示した KV 形式が優先されます。exact 自己投機 D3 は任意で選べます（`--clover-mode self-spec --clover-draft 3 --clover-accept exact`）。有効にする前に、使う環境で因果生成との速度を比較してください。画像エンコーダは既定で GPU に常駐し、`--vision cpu` で CPU、`--vision no` で無効にできます。画像入力は因果生成と exact 自己投機に対応し、ブロック拡散・閾値採用には `--vision no` が必要です。LowConfidence 方式のブロック拡散と閾値による近似採用は、明示的に選ぶ実験的な機能です。[生成方式の設定](benchmark/README.md#日本語)を参照してください。
 
 Clover では反復 lookup も任意で使えます。`--clover-lookup N` は提案するトークン数の上限 **0～7** を指定し、**既定は 0（無効）**です。入力・履歴にある続きをコピーして候補とし、同じペナルティを適用した因果モデル全体で検証します。因果 D0・温度 0 が必要で、画像にも対応します。使う入力で **3**・**7** を試してください。[測定結果と一致検証の範囲](benchmark/results/clover-lookup-20261107.md)を参照してください。 一致区間が 8 トークン未満なら提案は最大 3 トークンに抑え、4～7 トークンの提案には 8 トークン以上の一致が必要です。
 
@@ -50,13 +50,13 @@ Qwen・Gemma・Clover・LFM・Tiel Coder はいずれも、空き VRAM に合わ
 
 CUDA・HIP のディスクリート GPU では、Inkling も VRAM **8／12／16 GB 以上**に応じて **64K／128K／256K** を自動設定の目安にします。標準の起動経路では KV に必要な GPU メモリを見積もってから Expert を配置します。Windows で 16 GB の RDNA 4 GPU（gfx1200／gfx1201）を1枚使い、自動配置を選ぶと、会話が伸びるにつれて KV の実領域を GPU に確保し、空き領域を Expert に使います。コンテキスト上限、確保済みの KV 行数、現在の Expert 配置は API で確認できます。
 
-**16〜24 GB の Ada 以降の CUDA GPU** の単一GPU・256K自動設定では、**FP8 KV** を選びます。KV全体がGPUに収まると、未使用のKV行を自動でExpertに貸し出します。生成には融合型Flash-GQAを使います。
+通常のGPU優先設定では、CUDAのAda以降とディスクリートRDNA 4で**FP8 KV**、CUDAのAmpereで**INT8 KV**を選びます。VRAM容量とコンテキスト長はメモリ確保とExpert配置に使います。16〜24 GBのAda以降のCUDA GPUでは、条件を満たす単一GPU・256K設定で未使用のKV行をExpertに貸し出せます。生成には融合型Flash-GQAを使います。
 
 [RX 9060 XT の Inkling ベンチマーク](benchmark/results/inkling2-rx9060-xt-20261127.md)
 
 画像入力を有効にしたCUDA・ディスクリートHIPでは、KVとExpertの配置を決める前に画像エンコーダーをGPUに載せます。画像の作業領域がVRAMに収まらない場合はCPUで処理します。CUDA版は画像パックの重みの精度を維持し、FP32で演算します。AttentionとMLPは同じ作業領域を使い回します。WindowsのNVIDIA環境では、CUDAの空き容量を使い、ドライバーから専用VRAMの空き容量を取得できる場合は、その値も上限にします。
 
-CUDAのsm_86・12 GB級・128Kの自動設定では、実測に基づいてINT8 KVを使います。VRAMに余裕があれば入力を1,024トークンずつ処理します。CUDAでは `--kv-type fp16`／`int8`／`fp8`、HIPでは `fp16`／`fp8` を明示指定できます。HIPの自動選択は独自のVRAM条件に従います。
+CUDAのsm_86・12 GB級・128Kの自動設定では、VRAMに余裕があれば入力を1,024トークンずつ処理します。CUDAでは `--kv-type fp16`／`int8`／`fp8`、HIPでは `fp16`／`fp8` を明示指定できます。
 
 **GPT-OSS の対応は終了しました。** 現在のダウンロード・起動・ベンチマークの対象から外し、[過去の計測記録](benchmark/results/gptoss-adoption-20261110.md)は保持しています。[対応状況と再対応の条件](docs/gpt-oss-reintroduction.md)を参照してください。
 

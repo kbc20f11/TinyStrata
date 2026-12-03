@@ -10,6 +10,7 @@
 
 #include "ink_batch.h"
 #include "ink_manifest.h"
+#include "strata/core/ink_caps.hpp"
 
 namespace ink2 {
 
@@ -43,6 +44,19 @@ struct BackendOpts {
     std::string dspark_path;     // optional external mtp.safetensors or dspark-*.gguf
     std::string vision_path;
 };
+
+// GPU-first KV precision is a device policy. Memory planning can vary the
+// context and placement without changing the selected precision.
+inline std::optional<KvDtype> cuda_gpu_first_auto_kv(const BackendOpts& opts, int sm_cc) noexcept {
+    if (!opts.kv_dtype_auto || !opts.kv_gpu_first) return std::nullopt;
+    if (strata::core::ink_cap_native_fp8(sm_cc)) return KvDtype::FP8_E4M3;
+    if (sm_cc == 80 || sm_cc == 86 || sm_cc == 87) return KvDtype::K8V8;
+    return std::nullopt;
+}
+
+inline bool hip_gpu_first_auto_fp8(const BackendOpts& opts, bool gpu_first_kv, bool rdna4) noexcept {
+    return opts.kv_dtype_auto && gpu_first_kv && rdna4;
+}
 
 struct BackendStats {
     size_t vram_experts_loaded = 0;

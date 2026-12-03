@@ -6406,8 +6406,8 @@ int strata::qwen35::run(int argc, char** argv) {
     CK(cudaGetDevice(&dev));
     CK(cudaGetDeviceProperties(&prop, dev));
     E.gpu_cc = prop.major * 10 + prop.minor;
-    if (clover_kv_auto && !P::clover_auto_fp8_eligible(E.gpu_cc, prop.totalGlobalMem, ctx))
-        kv_policy_reason = "managed Clover FP8 requires Ada or newer, 15-25 GiB installed VRAM, and 256K context";
+    if (clover_kv_auto && !P::cuda_ada_or_newer(E.gpu_cc))
+        kv_policy_reason = "managed Clover FP8 requires Ada or newer";
     // Ada and newer CUDA GPUs share the compact eager CPU merge policy.
     const char* compact = std::getenv("TINYSTRATA_Q36_CPU_COMPACT");
     E.cpu_compact_enabled = P::cuda_ada_or_newer(E.gpu_cc) && (!compact || std::strcmp(compact, "1") == 0);

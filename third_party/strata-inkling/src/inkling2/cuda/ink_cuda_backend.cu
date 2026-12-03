@@ -208,27 +208,22 @@ public:
         // Keep lossless FP16 KV as default when Host KV Offload handles capacity (#552)!
         max_slots_ = std::max(1, std::min(kMaxParallelSlots, opts.parallel));
         const int kv_offload_mode = (opts.kv_offload == "on") ? 1 : ((opts.kv_offload == "off") ? -1 : 0);
-        const bool managed_ampere_128k = opts.kv_gpu_first && max_slots_ == 1 && sm_cc == 86
+        const bool tuned_ampere_128k_profile = opts.kv_gpu_first && max_slots_ == 1 && sm_cc == 86
             && opts.max_ctx == 131072 && prop.totalGlobalMem >= (11ull << 30)
             && prop.totalGlobalMem <= (13ull << 30);
         const bool build_screen = opts.enable_dspark && mf.m.dspark.present;
         constexpr size_t gib = size_t{1} << 30;
         const bool native_fp8 = strata::core::ink_cap_native_fp8(sm_cc);
-        // GPU-first already selects device KV regardless of the requested offload mode.
-        const bool managed_fp8_profile = opts.kv_gpu_first && max_slots_ == 1 && native_fp8
+        const bool tuned_256k_profile = opts.kv_gpu_first && max_slots_ == 1 && native_fp8
             && all_gpus.size() == 1 && !build_screen && opts.max_ctx == 262144
             && prop.totalGlobalMem >= 15 * gib && prop.totalGlobalMem <= 25 * gib;
         kv_dtype_ = opts.kv_dtype;
-        if (opts.kv_dtype_auto) {
-            // A 128K device cache on the RTX 3060 12 GB leaves more room for experts in INT8.
-            // Limit the measured choice to the same CUDA architecture, memory tier and context.
-            if (managed_ampere_128k) {
-                kv_dtype_ = KvDtype::K8V8;
-                std::fprintf(stderr, "[InkCUDA] auto KV: INT8 for the managed 128K cache on 12 GiB Ampere\n");
-            } else if (managed_fp8_profile) {
-                kv_dtype_ = KvDtype::FP8_E4M3;
-                std::fprintf(stderr, "[InkCUDA] auto KV: FP8 for the managed 256K cache on 16-24 GiB CUDA sm_89+\n");
-            } else if (max_slots_ >= 16) {
+        if (const auto selected = cuda_gpu_first_auto_kv(opts, sm_cc)) {
+            kv_dtype_ = *selected;
+            std::fprintf(stderr, "[InkCUDA] auto KV: %s for the GPU-first cache on CUDA sm_%d\n",
+                         kv_dtype_ == KvDtype::FP8_E4M3 ? "FP8" : "INT8", sm_cc);
+        } else if (opts.kv_dtype_auto) {
+            if (max_slots_ >= 16) {
                 kv_dtype_ = KvDtype::FP8_E4M3;
             } else if (kv_offload_mode < 0) {
                 if (prop.totalGlobalMem <= (13ull << 30)) {
@@ -279,7 +274,7 @@ public:
         const char* lend = std::getenv("STRATA_INK_KV_LEND");
         const bool lend_forced = lend && std::strcmp(lend, "1") == 0;
         const bool can_lend = opts.kv_gpu_first && opts.vram_experts_gb < 0.0;
-        const bool default_lend_profile = !lend && can_lend && managed_fp8_profile;
+        const bool default_lend_profile = !lend && can_lend && tuned_256k_profile;
         size_t free_before_load = 0;
         size_t total_before_load = 0;
         // The explicit FP16 profile still needs the measured 24 GiB headroom.
@@ -303,7 +298,7 @@ public:
             }
         }
 
-        model_.hybrid.pf_routed_stage = managed_ampere_128k && kv_dtype_ == KvDtype::K8V8 && !build_screen;
+        model_.hybrid.pf_routed_stage = tuned_ampere_128k_profile && kv_dtype_ == KvDtype::K8V8 && !build_screen;
         // Load .strata v1.1 / .gguf (Unsloth + ggml-org) / HF safetensors trunk + experts (Single-GPU, EP2, Layer-Split, or 4-tier GPU+RAM+SSD!)
         if (!model_.load_from_model_file(mf, gpu_id_, peer_gpu_id, (float)opts.ep_split, build_screen, err,
                                          min_reserve_bytes, gguf_detail::gguf_dequant_row_f32, gguf_detail::gguf_row_bytes,
@@ -380,7 +375,7 @@ public:
                 const int remaining_kv_rows = opts.kv_gpu_first ? std::max(0, planned_glob - 8192)
                     : (kv_offload_mode == 1 ? 0 : std::max(0, requested_ctx - init_glob));
                 const double kv_pending_mib = (double)8 * max_slots_ * remaining_kv_rows * (double)per_visit_pos / 1048576.0;
-                const bool managed_fp8 = managed_fp8_profile && cuda_kvd == strata::ink::InkKvDtype::FP8
+                const bool managed_fp8 = tuned_256k_profile && cuda_kvd == strata::ink::InkKvDtype::FP8
                     && opts.vram_experts_gb < 0.0;
                 if (managed_fp8) {
                     const double workspace_mib = led_loaded - kv_pending_mib;
@@ -397,7 +392,7 @@ public:
                 }
                 // On the measured INT8 route, chunk 1024 used about 3,585 MiB including KV.
                 // Keep at least 400 MiB of headroom at startup and retain allocation retries.
-                if (managed_ampere_128k && kv_dtype_ == KvDtype::K8V8 && !build_screen && led_loaded >= 4000.0) {
+                if (tuned_ampere_128k_profile && kv_dtype_ == KvDtype::K8V8 && !build_screen && led_loaded >= 4000.0) {
                     chunk_try = std::max(chunk_try, 1024);
                 }
                 std::fprintf(stderr, "[InkCUDA] prefill chunk %d (auto: %.0f MiB free after the experts, %.0f MiB additional K/V to budget, %d slot(s); --chunk N sets it)\n",
