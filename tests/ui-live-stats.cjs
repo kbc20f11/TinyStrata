@@ -5,11 +5,13 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const source=fs.readFileSync(path.join(__dirname,'../ui/web/app.js'),'utf8');
 const statsSource=source.slice(source.indexOf('const terminalWords ='),source.indexOf('function msgEl('));
 const formatSource=source.slice(source.indexOf('const numberFormats ='),source.indexOf('const kfmt ='));
-const replyStart=source.indexOf('async function generateReply()');
+const replyStart=source.indexOf('async function generateReply(');
 const replyEnd=source.indexOf('\n$("composer").onsubmit',replyStart);
+assert(replyStart>=0&&replyEnd>replyStart,'Could not locate the production generateReply function');
 const replySource=source.slice(replyStart,replyEnd);
 const readinessSource=source.slice(source.indexOf('function modelIsSelectable('),source.indexOf('function syncComposerInput('));
-assert(statsSource.includes('terminalStreamStats')&&replySource.includes('stopStatsClock()'));
+assert(statsSource.includes('terminalStreamStats'),'Could not locate the production stream statistics helpers');
+assert(replySource.includes('stopStatsClock()'),'generateReply must stop the statistics clock');
 let checks=0;
 const ok=(value,label)=>{assert(value,label);checks++;};
 const equal=(actual,expected,label)=>{assert.deepStrictEqual(actual,expected,label);checks++;};
@@ -146,6 +148,7 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
 async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
  const f=fixture(),c=f.ctx;let fetches=0,paintCalls=0,scrollCalls=0,telemetryChecks=0;
  c.messages=[];c.busy=null;c.modelSwitching=false;c.modelSwitchAvailable=false;c.modelCatalog=[];c.resourceOperation=null;c.health={model:'clover-35b-a3b-preview'};
+ c.chat={id:'streaming-chat',messages:c.messages};c.renderSidebar=()=>{};
  c.settings={temperature:0,mcp:false};c.mcpInfo={tools:0};c.globalTools={max_concurrency:1};c.headers=()=>({});
  c.saveChat=()=>{};c.settlePending=()=>{};c.setBusy=()=>{};c.paintLive=()=>{};c.apiMessages=()=>[];c.apiMessageSerializer=()=>c.apiMessages;c.effortForModel=()=> 'none';c.projectionLoaded=()=>false;
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../ui/web/thinking-controls.js'),'utf8')+'\n'+

@@ -11,6 +11,7 @@ const shared=app.slice(app.indexOf('function sharedDefaults('),app.indexOf('asyn
 const reset=app.slice(app.indexOf('$("s-reset").onclick'),app.indexOf('$("s-apply").onclick'));
 const apply=app.slice(app.indexOf('$("s-apply").onclick'),app.indexOf('$("sampling-btn").onclick'));
 const ids=['qwen3.6-35b-a3b','clover-35b-a3b-preview','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','tiel-coder-35b-a3b'];
+const inkling='inkling-2-mini';
 const plain=value=>JSON.parse(JSON.stringify(value));let checks=0;
 function equal(value,expected,label){assert.deepStrictEqual(plain(value),expected,label);checks++;}
 function ok(value,label){assert.ok(value,label);checks++;}
@@ -64,7 +65,7 @@ async function main(){
  ok(!Object.hasOwn(f.ctx.settings,'thinking'),'retired global preference removed');
  for(const value of [null,'high','max',3,{},false])equal(T.choice(ids[4],{thinkingByModel:{[ids[4]]:value}}),'medium','invalid saved Tiel level falls back safely');
  equal(T.migrate({thinking:'none',thinkingByModel:{[ids[0]]:'none',[ids[4]]:'xhigh',unknown:'on'},seed:'123'}),
-  {thinkingByModel:{[ids[0]]:'none',[ids[1]]:'none',[ids[2]]:'none',[ids[4]]:'xhigh'},seed:'123'},'explicit legacy off is preserved; valid per-model choice wins and unrelated settings retained');
+  {thinkingByModel:{[ids[0]]:'none',[ids[1]]:'none',[ids[2]]:'none',[ids[4]]:'xhigh',[inkling]:'none'},seed:'123'},'explicit legacy off is preserved; valid per-model choice wins and unrelated settings retained');
  for(const legacy of ['none','low','medium','high']){
   const migrated=T.migrate({thinking:legacy,seed:'keep',futureOption:{enabled:true}});
   for(const id of ids){
@@ -75,6 +76,9 @@ async function main(){
  }
  equal(T.choice(ids[0],T.migrate({thinking:'none',thinkingByModel:{[ids[0]]:'on'}})),'on','explicit model ON takes precedence over legacy OFF');
  equal(T.choice(ids[4],T.migrate({thinking:'low',thinkingByModel:{[ids[4]]:'medium'}})),'medium','explicit model effort takes precedence over legacy effort');
+ equal(T.payload(inkling,T.migrate({})),{reasoning_effort:'medium'},'fresh Inkling settings send its native medium default');
+ equal(T.payload(inkling,T.migrate({thinking:'none',thinkingByModel:{[inkling]:'high'}})),
+  {reasoning_effort:'high'},'saved Inkling effort takes precedence over legacy OFF');
  for(const metadata of [null,{}, {mode:'effort',default:'max',options:['none','max']},{mode:'toggle',default:'on',options:['none','on','max']}])
   equal(T.contract(ids[4],metadata).options,['none','low','medium','xhigh'],'invalid/older metadata has known-model fallback');
  f.model(ids[0]);f.element('composer-effort').value='none';await f.element('composer-effort').onchange();

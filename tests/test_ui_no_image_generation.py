@@ -62,17 +62,20 @@ class ImageGenerationUiRemoval(unittest.TestCase):
     def test_legacy_images_hash_returns_home_and_current_tabs_still_work(self):
         source = (WEB / "app.js").read_text(encoding="utf-8")
         navigation = source[source.index('let tab = "chat";'):source.index('for (const b of document.querySelectorAll(".st-tab")) b.onclick')]
+        availability = source[source.index("function modelIsSelectable("):source.index("function syncChatModelGate(")]
         script = r'''
 const assert = require("node:assert/strict");
 const buttons = ["chat", "models", "monitor", "about"].map((name) => ({dataset: {tab: name}, setAttribute(key, value) {this[key] = value;}}));
-const nodes = new Map(["input", "view-chat", "view-models", "view-monitor", "view-about", "cfg-card"].map((id) => [id, {id, hidden: false, focus() {this.focused = true;}}]));
+const ids = ["input", "chat-model-gate-open", "view-chat", "view-models", "view-monitor", "view-about", "cfg-card"];
+const nodes = new Map(ids.map((id) => [id, {id, hidden: false, focus() {this.focused = true;}}]));
 const $ = (id) => {assert.ok(nodes.has(id), "unexpected retired element: " + id); return nodes.get(id);};
 const location = {hash: "#images", pathname: "/"};
 const history = {replaceState(a, b, url) {location.hash = url.startsWith("#") ? url : "";}};
 const document = {querySelectorAll: () => buttons}, requestAnimationFrame = (fn) => fn();
 let lastMetrics = null, mcpLoads = 0, catalogLoads = 0;
+let modelCatalog = [{installed: true}];
 const loadMcp = () => mcpLoads++, renderModelLibrary = () => catalogLoads++, refreshModelCatalog = () => catalogLoads++, render = () => {};
-''' + navigation + r'''
+''' + availability + navigation + r'''
 showTab("images");
 assert.equal(tab, "chat"); assert.equal(location.hash, ""); assert.equal($("view-chat").hidden, false);
 assert.equal($("input").focused, true);
@@ -83,6 +86,11 @@ for (const name of ["models", "monitor", "about", "chat"]) {
   for (const view of ["chat", "models", "monitor", "about"]) assert.equal($("view-" + view).hidden, view !== name);
 }
 assert.equal(mcpLoads, 1); assert.equal(catalogLoads, 2); assert.equal($("cfg-card").hidden, true);
+modelCatalog = [{installed: false}];
+$("input").focused = false;
+showTab("images");
+assert.equal(tab, "chat"); assert.equal($("chat-model-gate-open").focused, true);
+assert.equal($("input").focused, false);
 '''
         result = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
