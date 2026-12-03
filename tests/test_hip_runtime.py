@@ -48,7 +48,7 @@ class RuntimeFiles(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="tinystrata-hip-runtime-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.engine = self.root / "engine"
         self.sdk = self.root / "new SDK"
         self.old_sdk = self.root / "old SDK"
