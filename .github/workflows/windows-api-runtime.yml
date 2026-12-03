@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      backend:
+        description: Windows runtime candidate to prepare
+        type: choice
+        options: [cuda, hip, sycl, hip-and-intel]
+        default: cuda
 
 permissions:
   contents: read
@@ -34,20 +40,33 @@ jobs:
             -NativeDirectory (Join-Path $env:RUNNER_TEMP 'ts-native')
 
       - name: Exercise the archive layout with local fixtures
-        run: python -m unittest discover -s tests -p test_package_windows_api.py
+        run: |
+          python -m unittest discover -s tests -p test_package_windows_api.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_hip_runtime.py
+
+      - name: Check the HIP and Intel distribution plans without downloads
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ts-optional'
+          .\cmake\build-windows-hip.ps1 -DryRun -BuildDirectory (Join-Path $root 'build') -NativeDirectory (Join-Path $root 'hip') -Python (Get-Command python.exe).Source
+          .\cmake\stage-windows-intel-api.ps1 -DryRun -NativeDirectory (Join-Path $root 'sycl') -CacheDirectory (Join-Path $root 'cache')
 
       - name: Parse the setup helper with Windows PowerShell
         shell: powershell
         run: |
           $tokens = $null
           $errors = $null
-          $helper = (Resolve-Path -LiteralPath '.\installer\install-runtime.ps1').Path
-          [void][System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
-          if ($errors) { throw ($errors | Out-String) }
+          foreach ($script in @('.\installer\install-runtime.ps1', '.\scripts\build-windows-setup.ps1')) {
+            $helper = (Resolve-Path -LiteralPath $script).Path
+            [void][System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors | Out-String) }
+          }
 
   candidate:
     name: Build and verify a release candidate
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.backend == 'cuda'
     needs: dry-run
     runs-on: windows-2022
     timeout-minutes: 180
@@ -96,4 +115,111 @@ jobs:
           path: ${{ runner.temp }}/ts/candidate/*
           if-no-files-found: error
           compression-level: 0
+          retention-days: 14
+
+  gpu-candidate:
+    name: Prepare the Windows ${{ matrix.backend }} candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.backend != 'cuda'
+    needs: dry-run
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: ${{ inputs.backend == 'hip-and-intel' && fromJSON('["hip","sycl"]') || fromJSON(format('["{0}"]', inputs.backend)) }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: powershell
+    env:
+      TINYSTRATA_CI_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Build both RDNA 4 targets or verify the pinned B390 engines
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ts'
+          $native = Join-Path $root 'native'
+          if ($env:TINYSTRATA_CI_BACKEND -eq 'hip') {
+            .\cmake\build-windows-hip.ps1 -BuildDirectory (Join-Path $root 'build') -NativeDirectory $native -Python (Get-Command python.exe).Source -Parallel 2
+          } else {
+            .\cmake\stage-windows-intel-api.ps1 -NativeDirectory $native -CacheDirectory (Join-Path $root 'downloads')
+          }
+
+      - name: Package and verify the Windows API ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ts'
+          $out = Join-Path $root 'candidate'
+          $backend = $env:TINYSTRATA_CI_BACKEND
+          $zipName = "TinyStrata-api-windows-x64-$backend-$($env:GITHUB_SHA.Substring(0, 12)).zip"
+          $zip = Join-Path $out $zipName
+          python .\scripts\package-windows-gpu-api.py --backend $backend --native-dir (Join-Path $root 'native') --output $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Windows API package verification failed.' }
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zip.sha256" -Encoding ASCII -Value "$sha  $zipName"
+          $receipt = if ($backend -eq 'hip') { 'hip-build.json' } else { 'intel-build.json' }
+          Copy-Item -LiteralPath (Join-Path $root "native/$receipt") -Destination $out
+          "Candidate SHA-256: $sha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-api-${{ matrix.backend }}-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ts/candidate/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  setup:
+    name: Compile the combined Setup candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.backend == 'hip-and-intel'
+    needs: gpu-candidate
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-api-hip-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/setup/hip
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-api-sycl-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/setup/sycl
+
+      - name: Compile Setup with pinned candidate ZIPs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'setup'
+          $installer = Join-Path $root 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Unexpected Inno Setup download hash.'
+          }
+          $tool = Join-Path $root 'inno'
+          $parameters = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $tool + '"'
+          $process = Start-Process -FilePath $installer -ArgumentList $parameters -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Inno Setup installer failed.' }
+          $hip = (Get-ChildItem (Join-Path $root 'hip') -Filter '*.zip').FullName
+          $intel = (Get-ChildItem (Join-Path $root 'sycl') -Filter '*.zip').FullName
+          .\scripts\build-windows-setup.ps1 -Compiler (Join-Path $tool 'ISCC.exe') -OutputDirectory (Join-Path $root 'candidate') -HipPackage $hip -IntelPackage $intel
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-api-setup-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/setup/candidate/TinyStrataSetup.exe
+          if-no-files-found: error
           retention-days: 14

@@ -86,6 +86,19 @@ def prepare_python(target: Path, archive: Path | None) -> None:
     ], check=True)
 
 
+def stage_api_source(target: Path) -> tuple[Path, dict[str, str]]:
+    source = target / "TinyStrata"
+    source.mkdir()
+    for name in API_FILES:
+        shutil.copy2(ROOT / name, source)
+    shutil.copytree(ROOT / "serve", source / "serve",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    version = source_version()
+    (source / "COMMIT").write_text(version["revision"] + "\n", encoding="utf-8")
+    (source / "VERSION.json").write_text(json.dumps(version, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return source, version
+
+
 def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -> None:
     receipt = json.loads(receipt_bytes.decode("utf-8-sig"))
     if not isinstance(receipt, dict) or receipt.get("revision") != revision:
@@ -116,15 +129,7 @@ def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path
     native = required_files([build_dir], NATIVE_FILES)
     cuda = required_files([cuda_bin / "x64", cuda_bin], CUDA_DLLS)
     crt = redistributable_crt(vc_redist)
-    source = target / "TinyStrata"
-    source.mkdir()
-    for name in API_FILES:
-        shutil.copy2(ROOT / name, source)
-    shutil.copytree(ROOT / "serve", source / "serve",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    version = source_version()
-    (source / "COMMIT").write_text(version["revision"] + "\n", encoding="utf-8")
-    (source / "VERSION.json").write_text(json.dumps(version, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    source, version = stage_api_source(target)
 
     native_receipt = build_dir.parent / "cuda-build.json"
     native_licenses = build_dir.parent / "share" / "licenses"
@@ -210,6 +215,14 @@ def smoke_archive(archive: Path) -> None:
 def package(output: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,
             embedded_python: Path | None = None, smoke: bool = False,
             require_verified_native: bool = False, cuda_licenses: Path | None = None) -> None:
+    def stage(root):
+        stage_package(root, build_dir, cuda_bin, vc_redist, embedded_python,
+                      require_verified_native, cuda_licenses)
+
+    write_package(output, stage, smoke_archive if smoke else None)
+
+
+def write_package(output, stage_files, validate=None):
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tinystrata-package-") as stage, tempfile.NamedTemporaryFile(
@@ -219,14 +232,13 @@ def package(output: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,
         temporary.close()  # Windows must release the temporary file before ZipFile opens it.
         try:
             root = Path(stage)
-            stage_package(root, build_dir, cuda_bin, vc_redist, embedded_python,
-                          require_verified_native, cuda_licenses)
+            stage_files(root)
             with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
                 for path in sorted(root.rglob("*")):
                     if path.is_file():
                         archive.write(path, path.relative_to(root).as_posix())
-            if smoke:
-                smoke_archive(pending)
+            if validate is not None:
+                validate(pending)
             os.replace(pending, output)
         finally:
             pending.unlink(missing_ok=True)

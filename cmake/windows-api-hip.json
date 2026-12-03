@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "rocm": "10.2.0a20260930",
+  "hip_runtime": "amdhip64_7.dll",
+  "architectures": ["gfx1200", "gfx1201"],
+  "binaries": [
+    "tinystrata.exe",
+    "tinystrata-lfm2.exe",
+    "tinystrata-gemma4.exe",
+    "tinystrata-inkling2.exe",
+    "tinystrata-vision.exe"
+  ],
+  "wheels": [
+    {
+      "name": "rocm_sdk_core-10.2.0a20260930-py3-none-win_amd64.whl",
+      "url": "https://nightly.repo.amd.com/rocm/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0a20260930-py3-none-win_amd64.whl",
+      "sha256": "409c53559d34d217407b80c3982391aa2497be9d3c20d2881176179f57f836fa",
+      "bytes": 820667415,
+      "architecture": null,
+      "archive_root": "_rocm_sdk_core",
+      "files": ["bin/amdhip64_7.dll", "bin/amd_comgr.dll", "bin/rocm_kpack.dll", "share/doc/amd_comgr/LICENSE.txt"],
+      "directories": []
+    },
+    {
+      "name": "rocm_sdk_libraries-10.2.0a20260930-py3-none-win_amd64.whl",
+      "url": "https://nightly.repo.amd.com/rocm/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.2.0a20260930-py3-none-win_amd64.whl",
+      "sha256": "ef7cfd1443888f1caaec130ef36704e7420b3e0aed56fdafc28680b12ac694ac",
+      "bytes": 120958460,
+      "architecture": null,
+      "archive_root": "_rocm_sdk_libraries",
+      "files": ["bin/hipblas.dll", "bin/rocblas.dll", "bin/rocsolver.dll", "bin/libhipblaslt.dll", "bin/libtensilelite-host.dll", "bin/origami.dll"],
+      "directories": []
+    },
+    {
+      "name": "rocm_sdk_device_gfx1200-10.2.0a20260930-py3-none-win_amd64.whl",
+      "url": "https://nightly.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.2.0a20260930-py3-none-win_amd64.whl",
+      "sha256": "8afe22a84e4219e8bff6d9542c24d8187958267b8951cc0d5c56cb701672fc3b",
+      "bytes": 380046665,
+      "architecture": "gfx1200",
+      "archive_root": "_rocm_sdk_libraries",
+      "files": [".kpack/blas_lib_gfx1200.kpack", ".kpack/solver_lib_gfx1200.kpack"],
+      "directories": ["bin/rocblas/library", "bin/hipblaslt/library"]
+    },
+    {
+      "name": "rocm_sdk_device_gfx1201-10.2.0a20260930-py3-none-win_amd64.whl",
+      "url": "https://nightly.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.2.0a20260930-py3-none-win_amd64.whl",
+      "sha256": "ddb2c285a9874d51dead3537a0ffe793636a7b54f9729c400d4029a489e47aa9",
+      "bytes": 315387492,
+      "architecture": "gfx1201",
+      "archive_root": "_rocm_sdk_libraries",
+      "files": [".kpack/blas_lib_gfx1201.kpack", ".kpack/solver_lib_gfx1201.kpack"],
+      "directories": ["bin/rocblas/library", "bin/hipblaslt/library"]
+    }
+  ]
+}

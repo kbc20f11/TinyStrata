@@ -447,13 +447,15 @@ Windows setup prepares engines and GPU runtime libraries without downloading mod
 
 The [Windows CUDA API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) offers `TinyStrataSetup.exe`. Select **Install** to download and verify the required files. If you already downloaded the installer package from the release page, you can select it from the confirmation screen. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's bundled API, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
 
-The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) checks the build plan and ZIP layout on every push and pull request. A maintainer can run it manually to produce a CUDA release candidate. That run checks the machine code in the native binaries, starts the extracted API without a model from a Japanese path, and saves the ZIP, SHA-256 checksum, and build report as Actions artifacts.
+The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) runs a dry run on every push and pull request. A manual run can build CUDA, build both AMD RDNA 4 architectures (gfx1200 and gfx1201), or package the pinned Intel Arc B390 engines. The combined AMD and Intel run also builds a Setup candidate. The CUDA run checks native machine code and starts the API without model weights from a Japanese path. AMD and Intel candidates verify their archive contents in CI and require a supported GPU for the install-time startup check.
 
 The ZIP matches AVITO's `runtime/bundled/tinystrata` layout for development and `runtime/tinystrata` for the installed app. It includes embedded Python, the API, the native engines, and their runtime libraries. For an update, stop the bundled API, preserve AVITO's TinyStrata state directory (including `model-files`), and replace the packaged runtime files. The default state directory is `TinyStrata-work/runtime/.tinystrata` within the bundle. AVITO can also use a separate state directory, for example when the bundle path contains Japanese characters.
 
 Release publication is a separate maintainer action. Verify the candidate with a model on the intended GPU, and use the SHA-256 checksum to confirm the ZIP being released is the one that was tested.
 
-Build the beta Setup EXE with Inno Setup 6 using `ISCC.exe installer\TinyStrataSetup.iss`. Its source pins the ZIP for this release, including the download URL and SHA-256.
+The Setup candidate selects CUDA, AMD HIP or Intel SYCL from the detected GPU. AMD Setup fetches the matching pinned HIP files directly from AMD on first install, about 1.3 GB for one RDNA 4 target. Intel Setup uses the published B390 engines for Qwen, Tiel, Gemma, LFM and Clover and requires the Intel graphics driver. AMD and Intel installs use their own folders. The AVITO bundle option is available for CUDA.
+
+Maintainers can build Setup with Inno Setup using `scripts/build-windows-setup.ps1`. It pins each supplied ZIP by SHA-256 and records its size. The combined CI candidate uses local ZIPs for AMD and Intel. Supply the package URLs with `-HipUrl` and `-IntelUrl` when building Setup for a release.
 
 ## Acknowledgments
 

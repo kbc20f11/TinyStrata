@@ -105,8 +105,22 @@ def _manifest(path: str, identity: tuple[int, ...]) -> dict:
         raise HipRuntimeError(f"Cannot read managed HIP runtime manifest {path}: {error}") from error
     if _identity(Path(path)) != identity:
         raise HipRuntimeError(f"HIP runtime manifest changed during the check: {path}")
-    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] not in (1, 2):
         raise HipRuntimeError(f"Unsupported managed HIP runtime manifest: {path}")
+    if data["schema"] == 2:
+        # Portable installers use one fixed layout so they can move with the install folder.
+        if data.get("sdk_root") != "hip-sdk" or data.get("lib_dirs") != ["hip-sdk/bin"]:
+            raise HipRuntimeError(f"Invalid portable HIP SDK layout: {path}")
+        sdk = Path(path).parent / "hip-sdk"
+        libraries = sdk / "bin"
+        portable_dependencies = data.get("dependencies", [])
+        if not isinstance(portable_dependencies, list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                or item["path"] not in _MATH_FILES for item in portable_dependencies):
+            raise HipRuntimeError(f"Invalid portable HIP math dependencies: {path}")
+        data = {**data, "sdk_root": str(sdk), "lib_dirs": [str(libraries)],
+                "dependencies": [{**item, "path": str(libraries / item["path"])}
+                                 for item in portable_dependencies]}
     runtime, directories, files = data.get("runtime_dll"), data.get("lib_dirs"), data.get("files")
     sdk_root = data.get("sdk_root")
     if sdk_root is not None and (not isinstance(sdk_root, str) or not sdk_root or not Path(sdk_root).is_absolute()):

@@ -38,9 +38,14 @@
 !/installer/TinyStrataSetup.iss
 !/installer/install-runtime.ps1
 !/installer/start-api.cmd
+!/installer/portable_api.py
+!/installer/portable_hip.py
+!/installer/portable_intel.py
 !/scripts/
 /scripts/**
 !/scripts/package-windows-api.py
+!/scripts/package-windows-gpu-api.py
+!/scripts/build-windows-setup.ps1
 !/assets/
 !/benchmark/
 !/cmake/
@@ -191,6 +196,9 @@
 !/assets/automatic-settings.png
 /cmake/**
 !/cmake/build-windows-cuda.ps1
+!/cmake/build-windows-hip.ps1
+!/cmake/stage-windows-intel-api.ps1
+!/cmake/windows-api-hip.json
 !/cmake/windows-api-cuda.json
 !/cmake/install-intel-ui-runtimes.ps1
 !/cmake/**/

@@ -913,7 +913,7 @@ function Invoke-TinyStrataPortableBuild {
         [ValidateSet('cuda', 'hip')][string]$Backend = 'cuda',
         [string]$HipDirectory,
         [ValidatePattern('^gfx[0-9a-f]+(;gfx[0-9a-f]+)*$')][string]$HipArchitectures,
-        [ValidateScript({ Test-TinyStrataCudaBuildArchitectures -Architectures $_ })][string]$Architectures = (Get-TinyStrataBuildArchitectures),
+        [ValidateScript({ Test-TinyStrataCudaBuildArchitectures -Architectures $_ })][string]$Architectures,
         [ValidateRange(1, 32)][int]$Parallel = 4,
         [switch]$Clean
     )
@@ -926,6 +926,7 @@ function Invoke-TinyStrataPortableBuild {
         $hipArchs = Get-TinyStrataHipArchitectures -Directory $hipRoot -Requested $HipArchitectures
         $hipCompiler = Get-TinyStrataHipCompiler -Directory $hipRoot
     } else {
+        if (-not $Architectures) { $Architectures = Get-TinyStrataBuildArchitectures }
         $cudaRoot = (Resolve-Path -LiteralPath $CudaDirectory).Path
         $nvcc = Join-Path $cudaRoot 'bin\nvcc.exe'
         if (-not (Test-Path -LiteralPath $nvcc -PathType Leaf)) { throw "CUDA compiler not found: $nvcc" }

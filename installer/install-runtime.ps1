@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$InstallRoot,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
     [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$ExpectedRevision,
-    [string]$StatusFile
+    [ValidateSet('cuda', 'hip', 'sycl')][string]$Backend = 'cuda',
+    [string]$StatusFile,
+    [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
 $encoding = New-Object Text.UTF8Encoding($false)
@@ -14,8 +16,11 @@ $engineFiles = @('tinystrata.exe', 'tinystrata-gemma4.exe', 'tinystrata-lfm2.exe
                  'tinystrata-inkling2.exe', 'tinystrata-vision.exe', 'strata_kq.dll')
 # The AVITO configuration and model store under runtime\.tinystrata are outside
 # this list. Do not replace runtime as a whole.
-$payload = @('python', 'TinyStrata', 'TinyStrata-work\build') +
-    @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+$backendDirectory = @{ cuda = 'build'; hip = 'build-hip'; sycl = 'intel-stages' }[$Backend]
+$payload = @('python', 'TinyStrata', "TinyStrata-work\$backendDirectory")
+if ($Backend -eq 'cuda') {
+    $payload += @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+}
 $markerKind = 'tinystrata-windows-api-beta'
 
 function Assert-PlainPath {
@@ -60,8 +65,8 @@ function Expand-VerifiedArchive {
             foreach ($entry in $archiveFile.Entries) {
                 $relative = $entry.FullName.Replace('\', '/').TrimEnd('/')
                 $components = $relative.Split('/')
-                $allowed = $relative -match '^(python|TinyStrata|TinyStrata-work/build)(/|$)' -or
-                    ($relative -match '^TinyStrata-work/runtime/[^/]+$' -and
+                $allowed = $relative -match "^(python|TinyStrata|TinyStrata-work/$backendDirectory)(/|$)" -or
+                    ($Backend -eq 'cuda' -and $relative -match '^TinyStrata-work/runtime/[^/]+$' -and
                      $runtimeLibraries -contains $components[-1])
                 if (-not $allowed -or $relative -match '[:\x00]' -or
                     @($components | Where-Object { $_ -in @('', '.', '..') -or $_ -match '[. ]$' }).Count -gt 0 -or
@@ -88,19 +93,30 @@ function Expand-VerifiedArchive {
 function Confirm-Payload {
     param([string]$Root)
     $files = @('python\python.exe', 'TinyStrata\run.py', 'TinyStrata\serve\server.py',
-               'TinyStrata\VERSION.json', 'TinyStrata\cuda-build.json') +
-        @($engineFiles | ForEach-Object { "TinyStrata-work\build\$_" }) +
-        @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+               'TinyStrata\VERSION.json')
+    if ($Backend -eq 'cuda') {
+        $files += @('TinyStrata\cuda-build.json') +
+            @($engineFiles | ForEach-Object { "TinyStrata-work\build\$_" }) +
+            @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+    } else {
+        $files += @('TinyStrata\portable_api.py', 'TinyStrata\package-runtime.json')
+    }
     foreach ($file in $files) {
         if (-not [IO.File]::Exists((Join-Path $Root $file))) {
             throw "The TinyStrata ZIP is missing $file."
         }
     }
     $version = [IO.File]::ReadAllText((Join-Path $Root 'TinyStrata\VERSION.json')) | ConvertFrom-Json
+    if ($version.revision -notmatch '^[a-fA-F0-9]{40}$' -or
+        ($ExpectedRevision -and $version.revision -ne $ExpectedRevision)) {
+        throw 'The TinyStrata ZIP does not contain the expected source revision.'
+    }
+    if ($Backend -ne 'cuda') { return }
+    if (Test-Path -LiteralPath (Join-Path $Root 'TinyStrata\package-runtime.json')) {
+        throw 'Choose the CUDA TinyStrata package.'
+    }
     $receipt = [IO.File]::ReadAllText((Join-Path $Root 'TinyStrata\cuda-build.json')) | ConvertFrom-Json
-    if ($version.revision -notmatch '^[a-fA-F0-9]{40}$' -or $receipt.revision -ne $version.revision -or
-        ($ExpectedRevision -and $version.revision -ne $ExpectedRevision) -or
-        ($receipt.architectures -join ',') -ne '86,89,120') {
+    if ($receipt.revision -ne $version.revision -or ($receipt.architectures -join ',') -ne '86,89,120') {
         throw 'The TinyStrata ZIP does not contain the expected CUDA release.'
     }
     foreach ($engine in $engineFiles) {
@@ -125,6 +141,25 @@ function Start-ProbePython {
     Start-Process @parameters
 }
 
+function Invoke-PortableCheck {
+    param([string]$Root, [string]$Log, [string[]]$Arguments, [string]$Success, [int]$TimeoutSeconds = 90)
+    $app = Join-Path $Root 'TinyStrata'
+    $python = Join-Path $Root 'python\python.exe'
+    $command = @('-B', (Join-Path $app 'portable_api.py')) + $Arguments
+    $check = Start-ProbePython $python $app $command $Log
+    try {
+        if (-not $check.WaitForExit($TimeoutSeconds * 1000)) { throw 'The TinyStrata runtime preparation timed out.' }
+        $response = Get-Content -LiteralPath "$Log.out" -Encoding UTF8
+        if ($response -notcontains $Success) {
+            $details = (Get-Content -LiteralPath "$Log.err" -Encoding UTF8 -Tail 8) -join [Environment]::NewLine
+            throw ("The TinyStrata runtime check failed. $details".Trim())
+        }
+    } finally {
+        if (-not $check.HasExited) { $check.Kill(); $check.WaitForExit() }
+        $check.Dispose()
+    }
+}
+
 function Get-ProbeResponse {
     param([string]$Url, [string]$Key)
     $request = @{ Uri = $Url; Headers = @{ Authorization = "Bearer $Key" }; TimeoutSec = 2
@@ -147,12 +182,17 @@ function Confirm-ModelFreeStartup {
                    '--vision-exe', (Join-Path $Root 'TinyStrata-work\build\tinystrata-vision.exe'),
                    '--lib-dir', (Join-Path $Root 'TinyStrata-work\runtime'), '--vision', 'no',
                    '--host', '127.0.0.1', '--port', "$port", '--api-key', $key, '--configure-only')
+    if ($Backend -ne 'cuda') {
+        $arguments = @('-B', (Join-Path $app 'portable_api.py'), '--model-family', 'gemma4',
+                       '--config', $config, '--vision', 'no', '--host', '127.0.0.1',
+                       '--port', "$port", '--api-key', $key, '--configure-only')
+    }
     $log = Join-Path $Scratch 'probe'
     $probeProcess = Start-ProbePython $python $app $arguments "$log-configure"
     try {
         # The detached process object in Windows PowerShell can lack ExitCode.
         # In that case, require its own fresh model-free configuration below.
-        if (-not $probeProcess.WaitForExit(30000) -or ($null -ne $probeProcess.ExitCode -and $probeProcess.ExitCode -ne 0) -or
+        if (-not $probeProcess.WaitForExit(90000) -or ($null -ne $probeProcess.ExitCode -and $probeProcess.ExitCode -ne 0) -or
             -not [IO.File]::Exists($config)) {
             $details = (Get-Content -LiteralPath "$log-configure.err" -Encoding UTF8 -Tail 5) -join [Environment]::NewLine
             throw ("The prebuilt TinyStrata runtime could not prepare its startup check (exit $($probeProcess.ExitCode)). $details".Trim())
@@ -274,11 +314,21 @@ function Install-VerifiedPayload {
     $keepMarker = $guard.Interrupted
     try {
         Assert-InstallIdle $Root
+        $oldSource = Join-Path $Root 'TinyStrata'
+        $backendManifest = Join-Path $oldSource 'package-runtime.json'
+        if ([IO.File]::Exists($backendManifest)) {
+            Assert-PlainPath $backendManifest
+            $oldBackend = ([IO.File]::ReadAllText($backendManifest) | ConvertFrom-Json).backend
+            if ($oldBackend -ne $Backend) { throw 'Choose a separate installation folder for this GPU backend.' }
+        } elseif ($Backend -ne 'cuda' -and (Test-Path -LiteralPath $oldSource) -and -not $guard.Interrupted) {
+            throw 'Choose a separate installation folder for this GPU backend.'
+        }
         $hadFiles = @($payload | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_) }).Count -gt 0
         if ($hadFiles -and -not $guard.Interrupted -and
             -not ([IO.File]::Exists((Join-Path $Root 'TinyStrata\run.py')) -and
                   [IO.File]::Exists((Join-Path $Root 'python\python.exe')) -and
-                  [IO.File]::Exists((Join-Path $Root 'TinyStrata-work\build\tinystrata-gemma4.exe')))) {
+                  [IO.Directory]::Exists((Join-Path $work $backendDirectory)) -and
+                  ($Backend -ne 'cuda' -or [IO.File]::Exists((Join-Path $work 'build\tinystrata-gemma4.exe'))))) {
             throw 'Choose an empty folder or an existing TinyStrata bundle folder. The setup will not replace an unrelated Python or application folder.'
         }
         foreach ($part in $payload) {
@@ -347,9 +397,24 @@ try {
     [IO.Directory]::CreateDirectory($incoming) | Out-Null
     Expand-VerifiedArchive $Archive $incoming
     Confirm-Payload $incoming
-    Confirm-ModelFreeStartup $incoming $scratch
-    Install-VerifiedPayload $root $incoming $scratch
-    Write-Output 'TinyStrata Beta installed.'
+    if ($Backend -ne 'cuda') {
+        Invoke-PortableCheck $incoming (Join-Path $scratch 'package-check') @('--verify-package', '--expected-backend', $Backend) 'TinyStrata package verified.'
+    }
+    if ($ValidateOnly) {
+        Write-Output 'TinyStrata package verified.'
+    } else {
+        if ($Backend -eq 'hip') {
+            $prepare = @('--prepare-runtime', (Join-Path $scratch 'amd-downloads'),
+                         '--previous-hip-sdk', (Join-Path $root 'TinyStrata-work\build-hip\hip-sdk'))
+            Invoke-PortableCheck $incoming (Join-Path $scratch 'runtime-preparation') $prepare 'TinyStrata runtime prepared.' 1200
+        }
+        if ($Backend -ne 'cuda') {
+            Invoke-PortableCheck $incoming (Join-Path $scratch 'device-check') @('--check-device') 'TinyStrata GPU verified.'
+        }
+        Confirm-ModelFreeStartup $incoming $scratch
+        Install-VerifiedPayload $root $incoming $scratch
+        Write-Output 'TinyStrata Beta installed.'
+    }
 } catch {
     $exitCode = 1
     $failureMessage = $_.Exception.Message
