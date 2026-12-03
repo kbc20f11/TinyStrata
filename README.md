@@ -135,6 +135,8 @@ On an Intel Arc B390-only Windows PC with 32 GB shared RAM, the installer select
 
 **API only** ([installer](install.ps1)): the same API without the UI.
 
+For a prebuilt API, run [TinyStrataSetup.exe (Windows beta)](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe). Setup detects supported NVIDIA, Radeon RDNA 4, or Intel Arc B390 hardware and downloads the required runtime.
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/install.ps1' | iex"
 ```
@@ -443,9 +445,9 @@ The API can start before the model files are installed. With Qwen selected, `POS
 
 Windows setup prepares engines and GPU runtime libraries without downloading model weights. Download models from the Models tab or through the API. For API-only setup, `-DownloadModel` enables a setup-time download. Existing configurations keep their selected local model until you change it.
 
-### Prebuilt Windows API runtime for AVITO
+### Prebuilt Windows API runtime
 
-The [Windows CUDA API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) offers `TinyStrataSetup.exe`. Select **Install** to download and verify the required files. If you already downloaded the installer package from the release page, you can select it from the confirmation screen. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's bundled API, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
+The [Windows API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) provides a single `TinyStrataSetup.exe`. Select **Install** to download and verify the package for your GPU. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's CUDA bundle, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
 
 The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) runs a dry run on every push and pull request. A manual run can build CUDA, build both AMD RDNA 4 architectures (gfx1200 and gfx1201), or package the pinned Intel Arc B390 engines. The combined AMD and Intel run also builds a Setup candidate. The CUDA run checks native machine code and starts the API without model weights from a Japanese path. AMD and Intel candidates verify their archive contents in CI and require a supported GPU for the install-time startup check.
 

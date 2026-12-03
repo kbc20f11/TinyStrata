@@ -129,7 +129,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 
 モデルは自動ダウンロードしません。API で選ぶか、ローカルのインストーラーで `.\install.ps1 -ModelFamily gemma4 -DownloadModel` のように明示的に指定してください。
 
-[Windows CUDA API ベータ](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) では、コンパイル済みの API を `TinyStrataSetup.exe` から導入できます。[配布候補の CI](.github/workflows/windows-api-runtime.yml) では、Radeon RDNA 4（gfx1200／gfx1201）と Intel Arc B390 用も作成できます。共通のセットアップで GPU を判別し、AMD では初回に HIP ランタイム約1.3 GBをAMD公式配布元から取得します。IntelではB390用の既存の配布エンジンを使います。AMDとIntelの候補は実機での起動確認を経てから公開します。
+[TinyStrataSetup.exe（Windows API ベータ）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe) は、対応するNVIDIA GPU、Radeon RDNA 4、Intel Arc B390を自動判別し、必要なランタイムを取得します。コンパイル済みのAPIを導入します。
 
 API のみの構成も、新規インストールと更新は同じコマンドです。ローカルの Git チェックアウトでは、通常は次の手順で更新します。
 

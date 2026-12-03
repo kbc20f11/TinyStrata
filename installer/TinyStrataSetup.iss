@@ -1,5 +1,5 @@
 #define KitName "TinyStrata API (Beta)"
-#define SetupVersion "2026.12.3-beta.3"
+#define SetupVersion "2026.12.3-beta.4"
 #define RuntimeZip "TinyStrata-api-windows-x64-cuda-beta-ac8199f.zip"
 #define RuntimeUrl "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/" + RuntimeZip
 #define RuntimeSha256 "138e4d3b62462d12002ed20747b5f5dfd55b221c8e15604a6bdc187e869d8fa0"
@@ -46,7 +46,7 @@ AppVersion={#SetupVersion}
 AppVerName={#KitName}
 AppPublisher=TinyStrata
 AppPublisherURL=https://github.com/kbc20f11/TinyStrata
-VersionInfoVersion=2026.12.3.3
+VersionInfoVersion=2026.12.3.4
 DefaultDirName={code:GetDefaultRuntimeFolder}
 DefaultGroupName={code:GetDefaultGroupName}
 DisableWelcomePage=no
@@ -96,8 +96,8 @@ english.HipSdkDownload=Setup may also download the HIP runtime directly from AMD
 japanese.HipSdkDownload=必要に応じてAMDからHIPランタイム（約1.3 GB）もダウンロードします。
 english.LocalSummary=Installer package: %1
 japanese.LocalSummary=使用するインストール用ファイル：%1
-english.LocalRequired=Select the installer package %1 to continue.
-japanese.LocalRequired=続けるにはインストール用ファイル %1 を選んでください。
+english.LocalRequired=This test setup requires %1. Extract the runtime ZIP from the Actions download and select that ZIP here.
+japanese.LocalRequired=このテスト版では %1 が必要です。Actionsから取得したファイルを展開し、中にあるZIPを選んでください。
 english.LocalRequiredSilent=Pass the installer package %1 with /ZIP to continue.
 japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファイル %1 を指定してください。
 english.UnsupportedGpu=Setup could not find a supported GPU. Check that the graphics driver is installed. This beta supports NVIDIA CUDA, AMD Radeon RDNA 4, and Intel Arc B390.
@@ -112,14 +112,10 @@ english.DiskSpaceSummary=The installed runtime needs about %1 MB of disk space.
 japanese.DiskSpaceSummary=ランタイムのインストールに約 %1 MB の空き容量が必要です。
 english.HipDiskSpaceSummary=Setup needs about %1 MB free for the runtime and temporary files.
 japanese.HipDiskSpaceSummary=ランタイムと一時ファイルに約 %1 MB の空き容量が必要です。
-english.UseDownloadedPackage=Use an installer package I already downloaded…
-japanese.UseDownloadedPackage=すでにダウンロードしたインストール用ファイルを使う…
 english.ChooseLocalPackage=Select installer package…
 japanese.ChooseLocalPackage=インストール用ファイルを選択…
 english.ChangeLocalPackage=Choose a different file…
 japanese.ChangeLocalPackage=ファイルを変更…
-english.UseDownload=Switch back to downloading
-japanese.UseDownload=ダウンロードに戻す
 english.LocalTitle=Select the installer package for this beta
 japanese.LocalTitle=このベータ版のインストール用ファイルを選択
 english.LocalFilter=TinyStrata installer package
@@ -347,32 +343,31 @@ var
 begin
   if SelectedZip <> '' then
     Caption := CustomMessage('ChangeLocalPackage')
-  else if PackageUrl = '' then
-    Caption := CustomMessage('ChooseLocalPackage')
   else
-    Caption := CustomMessage('UseDownloadedPackage');
+    Caption := CustomMessage('ChooseLocalPackage');
   LocalPackageLinks.Caption := '<a id="choose">' + Caption + '</a>';
-  if (SelectedZip <> '') and (PackageUrl <> '') then
-    LocalPackageLinks.Caption := LocalPackageLinks.Caption +
-      '    <a id="online">' + CustomMessage('UseDownload') + '</a>';
   LocalPackageLinks.AdjustHeight;
+end;
+
+procedure UpdateReadyAction;
+begin
+  if not WizardSilent then
+    WizardForm.NextButton.Enabled := (BackendError = '') and
+      ((SelectedZip <> '') or (PackageUrl <> ''));
 end;
 
 procedure LocalPackageLinkClick(Sender: TObject; const Link: String; LinkType: TSysLinkType);
 var
   FileName: String;
 begin
-  if Link = 'online' then
-    SelectedZip := ''
-  else begin
-    FileName := SelectedZip;
-    if not GetOpenFileName(CustomMessage('LocalTitle'), FileName, '',
-      CustomMessage('LocalFilter') + ' (*.zip)|*.zip', 'zip') then
-      Exit;
-    SelectedZip := FileName;
-  end;
+  FileName := SelectedZip;
+  if not GetOpenFileName(CustomMessage('LocalTitle'), FileName, '',
+    CustomMessage('LocalFilter') + ' (*.zip)|*.zip', 'zip') then
+    Exit;
+  SelectedZip := FileName;
   WizardForm.ReadyMemo.Lines.Text := ReadySummary;
   UpdateLocalPackageLinks;
+  UpdateReadyAction;
 end;
 
 procedure InitializeWizard;
@@ -392,7 +387,7 @@ begin
   end;
   if NeededBytes > 0 then
     WizardForm.DiskSpaceLabel.Caption := FmtMessage(CustomMessage(SpaceMessage), [IntToStr((NeededBytes + 999999) div 1000000)]);
-  if (BackendError = '') and not WizardSilent then begin
+  if (BackendError = '') and (PackageUrl = '') and not WizardSilent then begin
     LocalPackageLinks := TNewLinkLabel.Create(WizardForm);
     LocalPackageLinks.Parent := WizardForm.ReadyMemo.Parent;
     LocalPackageLinks.AutoSize := False;
@@ -419,6 +414,47 @@ begin
   ReadySpace := Space;
   ReadyNewLine := NewLine;
   Result := ReadySummary;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpReady then
+    UpdateReadyAction;
+end;
+
+function CheckLocalPackage(const Archive: String): String;
+begin
+  Result := CustomMessage('MissingZip');
+  if not FileExists(Archive) then
+    Exit;
+  try
+    if CompareText(GetSHA256OfFile(Archive), PackageSha256) <> 0 then
+      Result := FmtMessage(CustomMessage('BadZip'), [PackageZip])
+    else
+      Result := '';
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Error: String;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or WizardSilent then
+    Exit;
+  Error := BackendError;
+  if Error = '' then begin
+    if SelectedZip <> '' then
+      Error := CheckLocalPackage(ExpandFileName(SelectedZip))
+    else if PackageUrl = '' then
+      Error := FmtMessage(CustomMessage('LocalRequired'), [PackageZip]);
+  end;
+  if Error <> '' then begin
+    MsgBox(Error, mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -493,9 +529,10 @@ begin
   InstallProgress.Show;
   try
     InstallProgress.Animate;
-    if (SelectedZip <> '') and (CompareText(GetSHA256OfFile(Archive), PackageSha256) <> 0) then begin
-      Result := FmtMessage(CustomMessage('BadZip'), [PackageZip]);
-      Exit;
+    if (SelectedZip <> '') and WizardSilent then begin
+      Result := CheckLocalPackage(Archive);
+      if Result <> '' then
+        Exit;
     end;
     ExtractTemporaryFile('install-runtime.ps1');
     Helper := ExpandConstant('{tmp}\install-runtime.ps1');
