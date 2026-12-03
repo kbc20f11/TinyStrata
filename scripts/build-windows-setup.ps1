@@ -79,6 +79,7 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 $defines = @(Get-PackageDefines '' $CudaPackage $CudaUrl 'cuda') +
            @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip') +
            @(Get-PackageDefines 'Intel' $IntelPackage $IntelUrl 'sycl')
+if ($IntelUrl) { $defines += '/DIntelOnlineCatalog=1' }
 if ($SetupVersion) {
     $defines += "/DSetupVersion=$SetupVersion"
     $defines += "/DSetupFileVersion=$($SetupVersion.Replace('-beta.', '.'))"

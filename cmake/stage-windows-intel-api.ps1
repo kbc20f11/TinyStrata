@@ -26,10 +26,11 @@ $receipt = [ordered]@{
     catalog_sha256 = $catalogHash
     profiles = [ordered]@{}
 }
-$archives = [ordered]@{}
+$payloads = [ordered]@{}
 foreach ($profile in @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover')) {
     $artifact = Get-TinyStrataIntelRuntimeArtifact -CatalogPath $catalogPath -Profile $profile
     $archive = [string]$artifact.sha256
+    $payload = $archive + ':' + [string]$artifact.bundle_stage
     if ($null -ne $artifact.vision -and $artifact.vision -isnot [bool]) { throw "Invalid Intel vision declaration for $profile." }
     $hasVision = $artifact.vision -eq $true
     $nativeCommit = [string]$artifact.native_compile_commit
@@ -40,8 +41,8 @@ foreach ($profile in @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25
     }
     if ($hasVision -ne ($profile -ne 'b390-lfm25')) { throw "Unexpected Intel image support for $profile." }
 
-    if (-not $archives.Contains($archive)) { $archives[$archive] = $artifact }
-    $canonical = $archives[$archive]
+    if (-not $payloads.Contains($payload)) { $payloads[$payload] = $artifact }
+    $canonical = $payloads[$payload]
     foreach ($field in @('bytes','manifest_sha256','executable_sha256','vision','aot_target','native_compile_commit',
             'encoder_source_commit','encoder_compile_commit','encoder_executable_sha256')) {
         if ($canonical.$field -ne $artifact.$field) { throw "Intel catalog profile $profile disagrees with its shared payload." }
@@ -60,6 +61,7 @@ foreach ($profile in @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25
         executable_sha256 = $artifact.executable_sha256
         vision = $hasVision
     }
+    if ($artifact.bundle_stage) { $entry.bundle_stage = $artifact.bundle_stage }
     if ($hasVision) {
         $entry.encoder_source_commit = $artifact.encoder_source_commit
         $entry.encoder_compile_commit = $artifact.encoder_compile_commit
@@ -83,7 +85,7 @@ $privateStages = Join-Path $privateRoot 'intel-stages'
 [void][IO.Directory]::CreateDirectory($privateRoot)
 $moved = $false
 try {
-    foreach ($artifact in $archives.Values) {
+    foreach ($artifact in $payloads.Values) {
         Write-Host "Verifying Intel native runtime $($artifact.id)..."
         $runtime = Receive-TinyStrataIntelRuntime -CatalogPath $catalogPath -CacheRoot $CacheDirectory `
             -Profile $artifact.profile -StageDirectory (Join-Path $privateStages $artifact.profile)
@@ -104,7 +106,7 @@ try {
     [IO.Directory]::Move($privateStages, $stages)
     $moved = $true
     [IO.File]::Move($pending, $finalReceipt)
-    Write-Host "Staged $($receipt.profiles.Count) Intel model profiles from $($archives.Count) pinned native releases in $root"
+    Write-Host "Staged $($receipt.profiles.Count) Intel model profiles from $($payloads.Count) verified runtime stages in $root"
 } catch {
     if ($moved) { [IO.Directory]::Move($stages, $privateStages) }
     throw

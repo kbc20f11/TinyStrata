@@ -37,6 +37,7 @@
 /installer/**
 !/installer/TinyStrataSetup.iss
 !/installer/install-runtime.ps1
+!/installer/resolve-intel-runtime.ps1
 !/installer/start-api.cmd
 !/installer/portable_api.py
 !/installer/portable_hip.py
@@ -70,6 +71,7 @@
 !/tests/intel-lfm-q4-dp4a-reference.py
 !/tests/intel-lfm-q4-reference.py
 !/tests/test_intel_runtime_stage.py
+!/tests/test_intel_runtime_bundle.py
 !/tests/test_intel_telemetry.py
 !/tests/test_intel_context_telemetry.py
 !/tests/test_intel_backend.py

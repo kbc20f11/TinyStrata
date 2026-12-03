@@ -121,6 +121,8 @@ english.InvalidBackend=The /BACKEND option accepts cuda, hip, or sycl.
 japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
 english.PackageUnavailable=This installer has no %1 package. Get a setup and package for your GPU from TinyStrata Releases.
 japanese.PackageUnavailable=このセットアップには%1のパッケージがありません。TinyStrataのリリースページから、お使いのGPUに合うセットアップとパッケージを入手してください。
+english.IntelCatalogError=Setup could not verify the current Intel package. Check your internet connection or use the matching offline ZIP with /ZIP.
+japanese.IntelCatalogError=現在のIntelパッケージを検証できませんでした。インターネット接続を確認するか、このセットアップに対応するZIPを /ZIP で指定してください。
 english.DiskSpaceRequired=Free up at least %1 MB on the installation drive before continuing.
 japanese.DiskSpaceRequired=インストール先のドライブに少なくとも %1 MB の空き容量を確保してください。
 english.DiskSpaceSummary=The installed runtime needs about %1 MB of disk space.
@@ -164,6 +166,9 @@ japanese.DesktopTask=デスクトップにショートカットを作る
 
 [Files]
 Source: "install-runtime.ps1"; Flags: dontcopy
+#ifdef IntelOnlineCatalog
+Source: "resolve-intel-runtime.ps1"; Flags: dontcopy
+#endif
 Source: "start-api.cmd"; DestDir: "{app}"; Flags: ignoreversion; Check: IsStandaloneInstall
 Source: "..\ui\web\terminal-logo.ico"; DestDir: "{app}"; DestName: "tinystrata-api.ico"; Flags: ignoreversion; Check: IsStandaloneInstall
 
@@ -385,6 +390,55 @@ begin
   UpdateReadyAction;
 end;
 
+#ifdef IntelOnlineCatalog
+function ResolveOnlineIntelPackage: Boolean;
+var
+  Helper, StatusPath, Params: String;
+  StatusLines: TArrayOfString;
+  ExitCode: Integer;
+  Bytes, UnpackedBytes: Int64;
+begin
+  Result := False;
+  try
+    ExtractTemporaryFile('resolve-intel-runtime.ps1');
+    Helper := ExpandConstant('{tmp}\resolve-intel-runtime.ps1');
+    StatusPath := ExpandConstant('{tmp}\intel-catalog-status.txt');
+    DeleteFile(StatusPath);
+    Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(Helper) +
+      ' -StatusFile ' + AddQuotes(StatusPath);
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
+      Log('Could not start the Intel catalog resolver: ' + SysErrorMessage(ExitCode));
+      Exit;
+    end;
+    if ExitCode <> 0 then begin
+      Log('The Intel catalog resolver exited with code ' + IntToStr(ExitCode));
+      Exit;
+    end;
+    if not LoadStringsFromFile(StatusPath, StatusLines) or (GetArrayLength(StatusLines) <> 5) then begin
+      Log('The Intel catalog resolver did not return a package descriptor.');
+      Exit;
+    end;
+    Bytes := StrToInt64Def(StatusLines[3], 0);
+    UnpackedBytes := StrToInt64Def(StatusLines[4], 0);
+    if (StatusLines[0] = '') or (StatusLines[1] = '') or (Length(StatusLines[2]) <> 64) or
+      (Bytes <= 0) or (UnpackedBytes <= 0) then begin
+      Log('The Intel catalog resolver returned an incomplete package descriptor.');
+      Exit;
+    end;
+    PackageZip := StatusLines[0];
+    PackageUrl := StatusLines[1];
+    PackageSha256 := StatusLines[2];
+    PackageBytes := Bytes;
+    PackageUnpackedBytes := UnpackedBytes;
+    Log('Selected approved Intel package: ' + PackageZip);
+    Result := True;
+  except
+    Log('Could not read the approved Intel package: ' + GetExceptionMessage);
+  end;
+end;
+#endif
+
 procedure InitializeWizard;
 var
   NeededBytes: Int64;
@@ -392,6 +446,12 @@ var
 begin
   ConfigureBackend;
   SelectedZip := ExpandConstant('{param:ZIP|}');
+#ifdef IntelOnlineCatalog
+  if (Backend = 'sycl') and (BackendError = '') and (SelectedZip = '') then begin
+    if not ResolveOnlineIntelPackage then
+      BackendError := CustomMessage('IntelCatalogError');
+  end;
+#endif
   if Backend = 'cuda' then
     WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('AvitoDestinationHint');
   NeededBytes := PackageUnpackedBytes;

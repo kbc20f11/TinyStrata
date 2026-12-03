@@ -16,6 +16,13 @@ function Get-TinyStrataIntelRuntimeCatalog {
     return $catalog
 }
 
+function Assert-TinyStrataIntelBundleStage {
+    param($Path)
+    if ($Path -isnot [string] -or $Path -cnotmatch '\ATinyStrata-work/intel-stages/b390-(?:qwen36|tiel-coder|gemma4|lfm25|clover)\z') {
+        throw 'Invalid Intel runtime bundle stage.'
+    }
+}
+
 function Get-TinyStrataIntelRuntimeArtifact {
     param([string]$CatalogPath, [string]$Profile = 'b390-qwen36', [string]$Model,
           [AllowEmptyString()][string]$AotTarget = 'intel_gpu_ptl_h')
@@ -27,14 +34,40 @@ function Get-TinyStrataIntelRuntimeArtifact {
     $matchingArtifacts = @($catalog.artifacts | Where-Object { $_.profile -eq $Profile -and $_.model -eq $expectedModel -and [string]$_.aot_target -eq $AotTarget })
     if ($matchingArtifacts.Count -ne 1) { throw 'No unique published Intel runtime exists for the requested profile.' }
     $artifact = $matchingArtifacts[0]
-    $uri = $null
+    $hasBundleStage = $null -ne $artifact.PSObject.Properties['bundle_stage']
+    if ($hasBundleStage) {
+        Assert-TinyStrataIntelBundleStage $artifact.bundle_stage
+        if ($Profile -eq 'generic' -or $catalog.bundle -isnot [pscustomobject] -or $artifact.PSObject.Properties['cache_only']) {
+            throw 'Invalid bundled Intel runtime descriptor.'
+        }
+        foreach ($field in @('url','bytes','sha256')) {
+            if ($artifact.PSObject.Properties[$field] -or -not $catalog.bundle.PSObject.Properties[$field]) {
+                throw 'Bundled Intel runtimes must use the shared download descriptor.'
+            }
+            Add-Member -InputObject $artifact -NotePropertyName $field -NotePropertyValue $catalog.bundle.$field
+        }
+    }
     if ($artifact.id -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' -or $artifact.model -ne $expectedModel -or
         [string]$artifact.aot_target -ne $AotTarget -or $artifact.experimental -ne $true -or
         [string]$artifact.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [string]$artifact.manifest_sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
-        [string]$artifact.executable_sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$artifact.bytes -lt 1 -or [long]$artifact.bytes -gt 4294967296 -or
-        -not [Uri]::TryCreate([string]$artifact.url,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -ne 'https' -or
-        $uri.Host -ne 'github.com' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
-        $uri.AbsolutePath -notmatch '^/kbc20f11/TinyStrata/releases/download/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+\.zip$') { throw 'Invalid pinned Intel runtime download descriptor.' }
+        [string]$artifact.executable_sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [long]$artifact.bytes -lt 1 -or [long]$artifact.bytes -gt 4294967296) {
+        throw 'Invalid pinned Intel runtime descriptor.'
+    }
+    if ($artifact.PSObject.Properties['cache_only'] -and $artifact.cache_only -isnot [bool]) {
+        throw 'Invalid Intel runtime cache policy.'
+    }
+    if ($artifact.cache_only) {
+        if ($Profile -ne 'generic' -or $hasBundleStage -or $artifact.PSObject.Properties['url']) {
+            throw 'Invalid cached-only Intel runtime descriptor.'
+        }
+    } else {
+        $uri = $null
+        if (-not [Uri]::TryCreate([string]$artifact.url,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -ne 'https' -or
+            $uri.Host -ne 'github.com' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
+            $uri.AbsolutePath -notmatch '^/kbc20f11/TinyStrata/releases/download/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+\.zip$') {
+            throw 'Invalid pinned Intel runtime download URL.'
+        }
+    }
     return $artifact
 }
 
@@ -56,11 +89,15 @@ function Assert-TinyStrataIntelDevice {
 }
 
 function Expand-TinyStrataIntelRuntimeArchive {
-    param([string]$Archive, [string]$Destination)
+    param([string]$Archive, [string]$Destination, [string]$BundleStage)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $root = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
     Assert-TinyStrataIntelUnlinkedPath $root
     if ($root -eq [IO.Path]::GetPathRoot($root).TrimEnd('\') -or (Test-Path -LiteralPath $root)) { throw 'Intel archive destination must be a new private directory.' }
+    if ($BundleStage) {
+        Assert-TinyStrataIntelBundleStage $BundleStage
+        $prefix = $BundleStage + '/'
+    } else { $prefix = '' }
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     $created = New-Object 'System.Collections.Generic.List[string]'
     $parents = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -70,6 +107,19 @@ function Expand-TinyStrataIntelRuntimeArchive {
         $entries = @(); $total = [long]0
         foreach ($entry in $zip.Entries) {
             $relative = $entry.FullName.Replace('\','/')
+            if ($prefix) {
+                # The portable ZIP also contains the API and the other models'
+                # files. Only the pinned native stage is eligible for import.
+                if ($relative -ieq $BundleStage) { throw 'Intel bundle stage root is not a directory.' }
+                if (-not $relative.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { continue }
+                if ($relative -ieq $prefix) {
+                    if (($entry.ExternalAttributes -band 0x400) -or (($entry.ExternalAttributes -shr 16) -band 0xf000) -eq 0xa000) {
+                        throw 'Intel bundle stage root is linked.'
+                    }
+                    continue
+                }
+                $relative = $relative.Substring($prefix.Length)
+            }
             $directory = $relative.EndsWith('/')
             $relative = $relative.TrimEnd('/')
             if (-not $relative -or [IO.Path]::IsPathRooted($relative) -or $relative -match '[<>:"|?*\x00-\x1f]' -or
@@ -90,6 +140,7 @@ function Expand-TinyStrataIntelRuntimeArchive {
             if (-not $target.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Intel archive path escaped its destination.' }
             $entries += [pscustomobject]@{ Entry=$entry; Target=$target }
         }
+        if ($prefix -and -not $entries.Count) { throw 'The pinned Intel runtime stage is missing from the bundle.' }
         [IO.Directory]::CreateDirectory($root) | Out-Null
         foreach ($item in $entries) {
             Assert-TinyStrataIntelUnlinkedPath $item.Target
@@ -127,10 +178,19 @@ function Receive-TinyStrataIntelRuntime {
     $archive = Join-Path $cache ($artifact.sha256.ToLowerInvariant() + '.zip')
     Assert-TinyStrataIntelUnlinkedPath $archive
     Assert-TinyStrataIntelUnlinkedPath ($archive + '.part')
-    $null = Get-VerifiedDownload -Uri $artifact.url -Destination $archive -Sha256 $artifact.sha256
+    if ($artifact.cache_only) {
+        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw 'The shared Windows release does not publish a generic Intel runtime. Use an existing verified cache or a verified -IntelRuntimeDirectory offline stage.'
+        }
+    } else {
+        $null = Get-VerifiedDownload -Uri $artifact.url -Destination $archive -Sha256 $artifact.sha256
+    }
     if ((Get-Item -LiteralPath $archive).Length -ne [long]$artifact.bytes) { throw 'Intel runtime archive size does not match its pinned descriptor.' }
+    if ($artifact.cache_only -and (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $artifact.sha256) {
+        throw 'Cached Intel runtime archive checksum mismatch.'
+    }
     if (-not $StageDirectory) { $StageDirectory = Join-Path $cache ('stage-' + [Guid]::NewGuid().ToString('N')) }
-    $destination = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $StageDirectory
+    $destination = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $StageDirectory -BundleStage $artifact.bundle_stage
     $plan = Get-TinyStrataIntelStagePlan $destination
     $exe = @($plan.Files | Where-Object {$_.RelativePath -eq 'tinystrata-intel.exe'})
     if ($plan.ManifestSha256 -ne $artifact.manifest_sha256 -or $exe.Count -ne 1 -or $exe[0].Sha256 -ne $artifact.executable_sha256) { throw 'Intel runtime archive manifest/executable does not match the pinned descriptor.' }
