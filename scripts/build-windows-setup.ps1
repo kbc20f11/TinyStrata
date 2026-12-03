@@ -70,7 +70,7 @@ function Get-PackageDefines {
     "/D${Prefix}RuntimeSha256=$hash"
     "/D${Prefix}RuntimeBytes=$($fileInfo.Length)"
     "/D${Prefix}RuntimeUnpackedBytes=$unpacked"
-    if ($Url) { "/D${Prefix}RuntimeUrl=$Url" }
+    if ($Url -or $Backend -eq 'cuda') { "/D${Prefix}RuntimeUrl=$Url" }
 }
 
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
