@@ -1,0 +1,371 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][string]$InstallRoot,
+    [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
+    [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$ExpectedRevision,
+    [string]$StatusFile
+)
+$ErrorActionPreference = 'Stop'
+$encoding = New-Object Text.UTF8Encoding($false)
+$runtimeLibraries = @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')
+$engineFiles = @('tinystrata.exe', 'tinystrata-gemma4.exe', 'tinystrata-lfm2.exe',
+                 'tinystrata-inkling2.exe', 'tinystrata-vision.exe', 'strata_kq.dll')
+# The AVITO configuration and model store under runtime\.tinystrata are outside
+# this list. Do not replace runtime as a whole.
+$payload = @('python', 'TinyStrata', 'TinyStrata-work\build') +
+    @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+$markerKind = 'tinystrata-windows-api-beta'
+
+function Assert-PlainPath {
+    param([string]$Path)
+    $candidate = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($candidate -and ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The setup cannot replace a linked path: $Path"
+    }
+}
+
+function Assert-PlainTree {
+    param([string]$Path)
+    foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "The setup cannot replace a linked path: $($item.FullName)"
+        }
+        if ($item.PSIsContainer) { Assert-PlainTree $item.FullName }
+    }
+}
+
+function Get-StreamSha256 {
+    param([IO.Stream]$Stream)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($Stream)).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+function Expand-VerifiedArchive {
+    param([string]$Source, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $stream = [IO.File]::Open($Source, 'Open', 'Read', 'Read')
+    try {
+        $actualHash = Get-StreamSha256 $stream
+        if ($actualHash -ne $ExpectedSha256) {
+            throw 'This ZIP does not match the published TinyStrata Beta SHA-256. Select or download the release ZIP again.'
+        }
+        $stream.Position = 0
+        $archiveFile = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            $seen = @{}
+            foreach ($entry in $archiveFile.Entries) {
+                $relative = $entry.FullName.Replace('\', '/').TrimEnd('/')
+                $components = $relative.Split('/')
+                $allowed = $relative -match '^(python|TinyStrata|TinyStrata-work/build)(/|$)' -or
+                    ($relative -match '^TinyStrata-work/runtime/[^/]+$' -and
+                     $runtimeLibraries -contains $components[-1])
+                if (-not $allowed -or $relative -match '[:\x00]' -or
+                    @($components | Where-Object { $_ -in @('', '.', '..') -or $_ -match '[. ]$' }).Count -gt 0 -or
+                    $relative -match '\.(gguf|safetensors)$' -or
+                    (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000 -or $seen.ContainsKey($relative)) {
+                    throw "An unexpected path was found in the TinyStrata ZIP: $relative"
+                }
+                $seen[$relative] = $true
+                $destinationFile = [IO.Path]::GetFullPath((Join-Path $Destination $relative.Replace('/', '\')))
+                if (-not $destinationFile.StartsWith("$Destination\", [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "An unexpected path was found in the TinyStrata ZIP: $relative"
+                }
+                if ($entry.Name.Length -eq 0) {
+                    [IO.Directory]::CreateDirectory($destinationFile) | Out-Null
+                } else {
+                    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destinationFile)) | Out-Null
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destinationFile)
+                }
+            }
+        } finally { $archiveFile.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Confirm-Payload {
+    param([string]$Root)
+    $files = @('python\python.exe', 'TinyStrata\run.py', 'TinyStrata\serve\server.py',
+               'TinyStrata\VERSION.json', 'TinyStrata\cuda-build.json') +
+        @($engineFiles | ForEach-Object { "TinyStrata-work\build\$_" }) +
+        @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
+    foreach ($file in $files) {
+        if (-not [IO.File]::Exists((Join-Path $Root $file))) {
+            throw "The TinyStrata ZIP is missing $file."
+        }
+    }
+    $version = [IO.File]::ReadAllText((Join-Path $Root 'TinyStrata\VERSION.json')) | ConvertFrom-Json
+    $receipt = [IO.File]::ReadAllText((Join-Path $Root 'TinyStrata\cuda-build.json')) | ConvertFrom-Json
+    if ($version.revision -notmatch '^[a-fA-F0-9]{40}$' -or $receipt.revision -ne $version.revision -or
+        ($ExpectedRevision -and $version.revision -ne $ExpectedRevision) -or
+        ($receipt.architectures -join ',') -ne '86,89,120') {
+        throw 'The TinyStrata ZIP does not contain the expected CUDA release.'
+    }
+    foreach ($engine in $engineFiles) {
+        $expected = $receipt.binaries.$engine.sha256
+        $stream = [IO.File]::Open((Join-Path $Root "TinyStrata-work\build\$engine"), 'Open', 'Read', 'Read')
+        try { $actual = Get-StreamSha256 $stream }
+        finally { $stream.Dispose() }
+        if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or $actual -ne $expected) {
+            throw "The extracted TinyStrata engine failed verification: $engine"
+        }
+    }
+}
+
+function Start-ProbePython {
+    param([string]$Executable, [string]$WorkingDirectory, [string[]]$Arguments, [string]$LogPath)
+    # All argument paths are local Windows paths without a trailing slash or a quote.
+    $parameters = @{
+        FilePath = $Executable; WorkingDirectory = $WorkingDirectory; WindowStyle = 'Hidden'
+        ArgumentList = @($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+        RedirectStandardOutput = "$LogPath.out"; RedirectStandardError = "$LogPath.err"; PassThru = $true
+    }
+    Start-Process @parameters
+}
+
+function Get-ProbeResponse {
+    param([string]$Url, [string]$Key)
+    $request = @{ Uri = $Url; Headers = @{ Authorization = "Bearer $Key" }; TimeoutSec = 2
+                  UseBasicParsing = $true; MaximumRedirection = 0; DisableKeepAlive = $true }
+    Invoke-RestMethod @request
+}
+
+function Confirm-ModelFreeStartup {
+    param([string]$Root, [string]$Scratch)
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try { $port = $listener.LocalEndpoint.Port }
+    finally { $listener.Stop() }
+    $key = [Guid]::NewGuid().ToString('N')
+    $python = Join-Path $Root 'python\python.exe'
+    $app = Join-Path $Root 'TinyStrata'
+    $config = Join-Path $Scratch 'probe-config.json'
+    $arguments = @('-B', (Join-Path $app 'run.py'), '--backend', 'cuda', '--model-family', 'gemma4',
+                   '--config', $config, '--exe', (Join-Path $Root 'TinyStrata-work\build\tinystrata-gemma4.exe'),
+                   '--vision-exe', (Join-Path $Root 'TinyStrata-work\build\tinystrata-vision.exe'),
+                   '--lib-dir', (Join-Path $Root 'TinyStrata-work\runtime'), '--vision', 'no',
+                   '--host', '127.0.0.1', '--port', "$port", '--api-key', $key, '--configure-only')
+    $log = Join-Path $Scratch 'probe'
+    $probeProcess = Start-ProbePython $python $app $arguments "$log-configure"
+    try {
+        # The detached process object in Windows PowerShell can lack ExitCode.
+        # In that case, require its own fresh model-free configuration below.
+        if (-not $probeProcess.WaitForExit(30000) -or ($null -ne $probeProcess.ExitCode -and $probeProcess.ExitCode -ne 0) -or
+            -not [IO.File]::Exists($config)) {
+            $details = (Get-Content -LiteralPath "$log-configure.err" -Encoding UTF8 -Tail 5) -join [Environment]::NewLine
+            throw ("The prebuilt TinyStrata runtime could not prepare its startup check (exit $($probeProcess.ExitCode)). $details".Trim())
+        }
+        $configuration = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+        if ($configuration.model_bootstrap -ne $true) { throw 'The startup check did not select model-free mode.' }
+    } finally {
+        if (-not $probeProcess.HasExited) { $probeProcess.Kill(); $probeProcess.WaitForExit() }
+        $probeProcess.Dispose()
+    }
+    $probeProcess = Start-ProbePython $python $app @('-B', '-m', 'serve.server', '--engine', 'tinystrata',
+                                                    '--config', $config, '--port', "$port") $log
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($clock.Elapsed.TotalSeconds -lt 30 -and -not $probeProcess.HasExited) {
+            try {
+                $health = Get-ProbeResponse "http://127.0.0.1:$port/health" $key
+                if ($health.service -eq 'strata' -and $health.status -eq 'ok' -and
+                    $health.loaded -eq $false -and $health.model -eq 'gemma-4-26b-a4b-it') {
+                    $catalog = Get-ProbeResponse "http://127.0.0.1:$port/v1/models" $key
+                    if ($catalog.object -eq 'list') { return }
+                }
+            } catch [Net.WebException] { }
+            Start-Sleep -Milliseconds 200
+        }
+        $details = (Get-Content -LiteralPath "$log.err" -Encoding UTF8 -Tail 5) -join [Environment]::NewLine
+        throw ("The prebuilt TinyStrata API did not pass its model-free startup check. $details".Trim())
+    } finally {
+        if (-not $probeProcess.HasExited) { $probeProcess.Kill(); $probeProcess.WaitForExit() }
+        $probeProcess.Dispose()
+    }
+}
+
+function Assert-InstallIdle {
+    param([string]$Root)
+    $bundledApp = $null
+    if ($Root.EndsWith('\runtime\tinystrata', [StringComparison]::OrdinalIgnoreCase)) {
+        $bundledApp = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Root))) 'AVITO.exe'
+    }
+    foreach ($process in Get-CimInstance Win32_Process -Property ProcessId, ExecutablePath) {
+        if ($process.ExecutablePath -and
+            ($process.ExecutablePath.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase) -or
+             $process.ExecutablePath -eq $bundledApp)) {
+            throw 'TinyStrata or AVITO is using this folder. Close it and try again.'
+        }
+    }
+}
+
+function Enter-SetupGuard {
+    param([string]$Path)
+    Assert-PlainPath $Path
+    try { $stream = [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'Read') }
+    catch { throw 'Another setup may be updating this TinyStrata installation, or this folder is not writable.' }
+    try {
+        $interrupted = $stream.Length -gt 0
+        if ($interrupted) {
+            if ($stream.Length -gt 65536) { throw 'Unrecognized existing TinyStrata update marker.' }
+            $raw = New-Object byte[] ([int]$stream.Length)
+            if ($stream.Read($raw, 0, $raw.Length) -ne $raw.Length) { throw 'Cannot read the existing TinyStrata update marker.' }
+            try { $old = $encoding.GetString($raw) | ConvertFrom-Json }
+            catch { throw 'Unrecognized existing TinyStrata update marker. Run the original installer to repair it.' }
+            if ($old.schema -ne 1 -or $old.kind -ne $markerKind) {
+                throw 'An earlier TinyStrata update must be repaired with the original installer.'
+            }
+        }
+        $owner = [Diagnostics.Process]::GetCurrentProcess()
+        $epoch = [DateTime]::SpecifyKind([DateTime]'1970-01-01', [DateTimeKind]::Utc)
+        $token = [Guid]::NewGuid().ToString('N')
+        $marker = @{
+            schema = 1; kind = $markerKind; pid = $owner.Id; token = $token
+            started_unix = ($owner.StartTime.ToUniversalTime() - $epoch).TotalSeconds
+        } | ConvertTo-Json -Compress
+        $raw = $encoding.GetBytes($marker)
+        $stream.Position = 0
+        $stream.SetLength(0)
+        $stream.Write($raw, 0, $raw.Length)
+        $stream.Flush($true)
+        return [pscustomobject]@{ Path = $Path; Stream = $stream; Token = $token; Interrupted = $interrupted }
+    } catch {
+        $stream.Dispose()
+        throw
+    }
+}
+
+function Exit-SetupGuard {
+    param($Guard, [bool]$KeepMarker)
+    $Guard.Stream.Dispose()
+    if ($KeepMarker) { return }
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+            if ([IO.File]::Exists($Guard.Path)) {
+                $marker = [IO.File]::ReadAllText($Guard.Path) | ConvertFrom-Json
+                if ($marker.token -eq $Guard.Token) { [IO.File]::Delete($Guard.Path) }
+            }
+            return
+        } catch {
+            if ($attempt -eq 4) { throw 'Setup could not clear its update marker. Run the setup again to repair the installation.' }
+            Start-Sleep -Milliseconds 30
+        }
+    }
+}
+
+function Move-ExactPath {
+    param([string]$From, [string]$To)
+    if ([IO.Directory]::Exists($From)) { [IO.Directory]::Move($From, $To) }
+    else { [IO.File]::Move($From, $To) }
+}
+
+function Install-VerifiedPayload {
+    param([string]$Root, [string]$Incoming, [string]$Scratch)
+    foreach ($path in @($Root, (Join-Path $Root 'TinyStrata-work'), (Join-Path $Root 'TinyStrata-work\runtime')) +
+                        @($payload | ForEach-Object { Join-Path $Root $_ })) {
+        Assert-PlainPath $path
+    }
+    Assert-InstallIdle $Root
+    $work = Join-Path $Root 'TinyStrata-work'
+    [IO.Directory]::CreateDirectory($work) | Out-Null
+    $guard = Enter-SetupGuard (Join-Path $work '.tinystrata-installing.json')
+    $keepMarker = $guard.Interrupted
+    try {
+        Assert-InstallIdle $Root
+        $hadFiles = @($payload | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_) }).Count -gt 0
+        if ($hadFiles -and -not $guard.Interrupted -and
+            -not ([IO.File]::Exists((Join-Path $Root 'TinyStrata\run.py')) -and
+                  [IO.File]::Exists((Join-Path $Root 'python\python.exe')) -and
+                  [IO.File]::Exists((Join-Path $Root 'TinyStrata-work\build\tinystrata-gemma4.exe')))) {
+            throw 'Choose an empty folder or an existing TinyStrata bundle folder. The setup will not replace an unrelated Python or application folder.'
+        }
+        foreach ($part in $payload) {
+            $existing = Join-Path $Root $part
+            if ([IO.Directory]::Exists($existing)) { Assert-PlainTree $existing }
+        }
+        $previous = Join-Path $Scratch 'previous'
+        $fromLive = New-Object 'System.Collections.Generic.List[string]'
+        $toLive = New-Object 'System.Collections.Generic.List[string]'
+        try {
+            foreach ($part in $payload) {
+                $live = Join-Path $Root $part
+                $prior = Join-Path $previous $part
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($live)) | Out-Null
+                if (Test-Path -LiteralPath $live) {
+                    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($prior)) | Out-Null
+                    Move-ExactPath $live $prior
+                    $fromLive.Add($part)
+                }
+                Move-ExactPath (Join-Path $Incoming $part) $live
+                $toLive.Add($part)
+            }
+            # Retain at most one previous payload. Preserve any existing backup.
+            $previousRoot = Join-Path $work '.tinystrata-previous'
+            if ($fromLive.Count -gt 0 -and -not (Test-Path -LiteralPath $previousRoot)) {
+                Move-ExactPath $previous $previousRoot
+            }
+            $keepMarker = $false
+        } catch {
+            $failure = $_
+            try {
+                for ($index = $toLive.Count - 1; $index -ge 0; $index--) {
+                    $part = $toLive[$index]
+                    Move-ExactPath (Join-Path $Root $part) (Join-Path $Incoming $part)
+                }
+                for ($index = $fromLive.Count - 1; $index -ge 0; $index--) {
+                    $part = $fromLive[$index]
+                    Move-ExactPath (Join-Path $previous $part) (Join-Path $Root $part)
+                }
+            } catch {
+                $keepMarker = $true
+                throw "The update could not restore all old files. Run setup again to repair it. The staged files and backup are at $Scratch. $_"
+            }
+            throw $failure
+        }
+    } finally {
+        # Incomplete updates retain the marker to guard startup during repair.
+        Exit-SetupGuard $guard $keepMarker
+    }
+}
+
+$scratch = $null
+$exitCode = 0
+try {
+    $root = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $parent = [IO.Path]::GetDirectoryName($root)
+    if ($root -notmatch '^[a-zA-Z]:\\.+$' -or -not $parent) {
+        throw 'Choose a folder on a local Windows drive.'
+    }
+    for ($directory = $root; $directory; $directory = [IO.Path]::GetDirectoryName($directory)) {
+        Assert-PlainPath $directory
+    }
+    Assert-InstallIdle $root
+    $scratch = Join-Path $parent ('.tinystrata-setup-' + [Guid]::NewGuid().ToString('N'))
+    $incoming = Join-Path $scratch 'package'
+    [IO.Directory]::CreateDirectory($incoming) | Out-Null
+    Expand-VerifiedArchive $Archive $incoming
+    Confirm-Payload $incoming
+    Confirm-ModelFreeStartup $incoming $scratch
+    Install-VerifiedPayload $root $incoming $scratch
+    Write-Output 'TinyStrata Beta installed.'
+} catch {
+    $exitCode = 1
+    $failureMessage = $_.Exception.Message
+    Write-Verbose $_.ScriptStackTrace
+    if ($StatusFile) { [IO.File]::WriteAllText($StatusFile, $failureMessage, $encoding) }
+    Write-Output $failureMessage
+} finally {
+    if ($scratch -and [IO.Directory]::Exists($scratch) -and
+        ($exitCode -eq 0 -or -not $failureMessage.Contains('The staged files and backup are at'))) {
+        # This unique directory contains only this invocation's payload and probe files.
+        $resolvedScratch = (Resolve-Path -LiteralPath $scratch).ProviderPath
+        if ($resolvedScratch -eq $scratch -and [IO.Path]::GetDirectoryName($resolvedScratch) -eq $parent -and
+            [IO.Path]::GetFileName($resolvedScratch) -match '^\.tinystrata-setup-[a-fA-F0-9]{32}$') {
+            Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
+        }
+    }
+}
+if ($exitCode -eq 0 -and $StatusFile) { [IO.File]::WriteAllText($StatusFile, '', $encoding) }
+exit $exitCode

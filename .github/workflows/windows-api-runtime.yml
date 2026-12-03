@@ -36,6 +36,15 @@ jobs:
       - name: Exercise the archive layout with local fixtures
         run: python -m unittest discover -s tests -p test_package_windows_api.py
 
+      - name: Parse the setup helper with Windows PowerShell
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $helper = (Resolve-Path -LiteralPath '.\installer\install-runtime.ps1').Path
+          [void][System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
+          if ($errors) { throw ($errors | Out-String) }
+
   candidate:
     name: Build and verify a release candidate
     if: github.event_name == 'workflow_dispatch'

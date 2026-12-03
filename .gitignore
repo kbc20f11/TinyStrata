@@ -33,6 +33,11 @@
 !/run-api.bat
 !/run-ui.bat
 !/run.py
+!/installer/
+/installer/**
+!/installer/TinyStrataSetup.iss
+!/installer/install-runtime.ps1
+!/installer/start-api.cmd
 !/scripts/
 /scripts/**
 !/scripts/package-windows-api.py

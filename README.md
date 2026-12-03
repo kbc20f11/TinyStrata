@@ -445,11 +445,15 @@ Windows setup prepares engines and GPU runtime libraries without downloading mod
 
 ### Prebuilt Windows API runtime for AVITO
 
+The [Windows CUDA API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) offers `TinyStrataSetup.exe`. Setup downloads and verifies the release ZIP or accepts the same ZIP from disk. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's bundled API, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
+
 The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) checks the build plan and ZIP layout on every push and pull request. A maintainer can run it manually to produce a CUDA release candidate. That run checks the machine code in the native binaries, starts the extracted API without a model from a Japanese path, and saves the ZIP, SHA-256 checksum, and build report as Actions artifacts.
 
 The ZIP matches AVITO's `runtime/bundled/tinystrata` layout for development and `runtime/tinystrata` for the installed app. It includes embedded Python, the API, the native engines, and their runtime libraries. For an update, stop the bundled API, preserve AVITO's TinyStrata state directory (including `model-files`), and replace the packaged runtime files. The default state directory is `TinyStrata-work/runtime/.tinystrata` within the bundle. AVITO can also use a separate state directory, for example when the bundle path contains Japanese characters.
 
 Release publication is a separate maintainer action. Verify the candidate with a model on the intended GPU, and use the SHA-256 checksum to confirm the ZIP being released is the one that was tested.
+
+Build the beta Setup EXE with Inno Setup 6 using `ISCC.exe installer\TinyStrataSetup.iss`. Its source pins the ZIP for this release, including the download URL and SHA-256.
 
 ## Acknowledgments
 
