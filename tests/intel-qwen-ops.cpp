@@ -514,6 +514,52 @@ template<class T> T read(std::ifstream& file) {
 void read_bytes(std::ifstream& file, void* destination, size_t bytes) {
     if (!file.read(static_cast<char*>(destination), std::streamsize(bytes))) throw std::runtime_error("Truncated quantization fixture data");
 }
+void paired_recurrent_test(sycl::queue& q) {
+    constexpr int hk = 16, hv = 32, width = 128, capacity = 257;
+    constexpr size_t channels = (2 * hk + hv) * width, stride = hv * width, state_size = stride * width;
+    Buffer<float> reference_state(q, state_size), state(q, state_size), input(q, capacity * channels);
+    Buffer<float> gate(q, capacity * hv), beta(q, capacity * hv);
+    Buffer<float> reference_output(q, capacity * stride + 32), output(q, capacity * stride + 32);
+    std::vector<float> initial(state_size);
+    for (size_t i = 0; i < state_size; ++i) initial[i] = float(std::sin(i * .17) * .01);
+    for (size_t i = 0; i < input.size; ++i) input[i] = float(std::sin(i * .13) / std::sqrt(128.));
+    for (size_t i = 0; i < gate.size; ++i) {
+        gate[i] = -.01f * float(1 + i % 13);
+        beta[i] = .1f + .01f * float(i % 17);
+    }
+    for (int tokens : {1, 128, 129, 257}) {
+        const size_t active = size_t(tokens) * stride;
+        q.memcpy(reference_state.data, initial.data(), state_size * sizeof(float)).wait_and_throw();
+        prepare_output(reference_output, active);
+        strata::intel::gdn_recurrence_tiled(q, reference_state.data, input.data, gate.data, beta.data,
+            reference_output.data, hk, hv, tokens).wait_and_throw();
+        auto check = [&](bool split) {
+            q.memcpy(state.data, initial.data(), state_size * sizeof(float)).wait_and_throw();
+            prepare_output(output, active);
+            if (split) {
+                // Reuse a state advanced by the ordinary kernel, then dispatch
+                // paired prefill over the tail of this same prompt.
+                constexpr int prefix = 3;
+                strata::intel::gdn_recurrence_tiled(q, state.data, input.data, gate.data, beta.data,
+                    output.data, hk, hv, prefix);
+                strata::intel::gdn_recurrence_paired(q, state.data, input.data + prefix * channels,
+                    gate.data + prefix * hv, beta.data + prefix * hv, output.data + prefix * stride,
+                    tokens - prefix).wait_and_throw();
+            } else {
+                strata::intel::gdn_recurrence_paired(q, state.data, input.data, gate.data, beta.data,
+                    output.data, tokens).wait_and_throw();
+            }
+            if (std::memcmp(output.data, reference_output.data, active * sizeof(float)) != 0 ||
+                std::memcmp(state.data, reference_state.data, state_size * sizeof(float)) != 0)
+                throw std::runtime_error("Paired GDN changed FP32 recurrence output or state");
+            check_output_tail(output, active);
+            std::printf("gdn_paired tokens=%d split=%d output_values=%zu state_values=%zu result=bit_exact\n",
+                tokens, int(split), active, state_size);
+        };
+        check(false);
+        if (tokens >= 128) check(true);
+    }
+}
 // Actual IQ3_XXS rows are supplied by gguf's independent NumPy decoder. Rotate
 // those unchanged compressed rows across eleven experts so every request still
 // selects all eight distinct experts, with varied/clustered/common route plans.
@@ -929,12 +975,16 @@ int main(int argc, char** argv) {
     try {
         strata::paths::Utf8Arguments arguments(argc, argv);
         argc = arguments.argc(); argv = arguments.argv();
-        if (argc > 2) throw std::runtime_error("Usage: intel_qwen_ops_test [quantization-reference.bin]");
+        if (argc > 2) throw std::runtime_error("Usage: intel_qwen_ops_test [quantization-reference.bin | --gdn-paired-only]");
         const auto device = strata::intel::select_device(0);
         sycl::queue queue(device, [](sycl::exception_list exceptions) {
             for (const auto& error : exceptions) std::rethrow_exception(error);
         }, sycl::property::queue::in_order{});
         std::printf("device=%s\n", device.get_info<sycl::info::device::name>().c_str());
+        if (argc == 2 && std::strcmp(argv[1], "--gdn-paired-only") == 0) {
+            paired_recurrent_test(queue);
+            return 0;
+        }
         norm_test(queue);
         activation_test(queue);
         q8_kv_test(queue);

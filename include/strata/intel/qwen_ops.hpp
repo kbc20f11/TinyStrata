@@ -89,4 +89,7 @@ sycl::event gdn_recurrence(sycl::queue& queue, float* state, const float* qkv,
 sycl::event gdn_recurrence_tiled(sycl::queue& queue, float* state, const float* qkv,
                                 const float* gate, const float* beta, float* output,
                                 int key_heads, int value_heads, int tokens);
+// PTL prefill experiment for the 16-key, 32-value-head layout.
+sycl::event gdn_recurrence_paired(sycl::queue& queue, float* state, const float* qkv,
+                                 const float* gate, const float* beta, float* output, int tokens);
 } // namespace strata::intel

@@ -409,3 +409,9 @@ commit 222805226329a6949e184a51ce42385c1f3995bc (MIT; Copyright (c) 2026
 Jesús Gulfo). TinyStrata applies it only to its single-token logits graph,
 executes that operation once if graph instantiation runs out of memory,
 and retains other graph errors and the existing model arithmetic.
+
+The paired Intel GDN recurrence in src/intel/qwen_ops.cpp adapts
+paired Q/K register loads from Niko1221/Strata commit
+4de1074d80516e92e4a540a962f0caff6d3239dc (MIT; Copyright (c) 2026 Niko1221
+and the Strata contributors). TinyStrata uses its 16-key, 32-value-head
+geometry and retains its original FP32 recurrence and reduction order.

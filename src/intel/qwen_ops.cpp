@@ -613,4 +613,78 @@ sycl::event gdn_recurrence_tiled(sycl::queue& q, float* state, const float* qkv,
         });
     });
 }
+sycl::event gdn_recurrence_paired(sycl::queue& q, float* state, const float* qkv, const float* gate,
+                                 const float* beta, float* output, int tokens) {
+    require_in_order(q);
+    if (tokens <= 0) throw std::invalid_argument("Invalid paired GDN token count");
+    constexpr size_t hk = 16, hv = 32, width = 128;
+    constexpr size_t columns = 32, partitions = 4, rows = width / partitions, subgroup_size = 16;
+    constexpr size_t channels = (2 * hk + hv) * width, group_size = columns * partitions;
+    return q.submit([&](sycl::handler& handler) {
+        // Distinct prediction and output tiles let two barriers per token also
+        // order the reads of the preceding token's other tile.
+        sycl::local_accessor<float, 1> partial(2 * group_size, handler);
+        handler.parallel_for(sycl::nd_range<1>(hv * width * partitions, group_size),
+            [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(16)]] {
+            const auto subgroup = it.get_sub_group();
+            const size_t group = it.get_group_linear_id(), head = group / (width / columns);
+            const size_t lane = it.get_local_linear_id(), col_lane = lane % columns, partition = lane / columns;
+            const size_t col = (group % (width / columns)) * columns + col_lane, first_row = partition * rows;
+            const size_t qk_index = (head % hk) * width + first_row + subgroup.get_local_linear_id();
+            float column[rows];
+#pragma unroll
+            for (size_t r = 0; r < rows; ++r) column[r] = state[((first_row + r) * hv + head) * width + col];
+
+            struct Input {
+                float query[2], key[2], value, decay, beta;
+            };
+            auto load = [&](int token) {
+                const float* query = qkv + size_t(token) * channels + qk_index;
+                const float* key = query + hk * width;
+                return Input{{query[0], query[subgroup_size]}, {key[0], key[subgroup_size]},
+                    qkv[size_t(token) * channels + 2 * hk * width + head * width + col],
+                    sycl::exp(gate[size_t(token) * hv + head]), beta[size_t(token) * hv + head]};
+            };
+            auto update = [&](int token, const Input& input) {
+                float prediction = 0;
+#pragma unroll
+                for (size_t r = 0; r < rows; ++r) {
+                    const float key = sycl::group_broadcast(subgroup, input.key[r / subgroup_size], r % subgroup_size);
+                    prediction = sycl::fma(column[r], key, prediction);
+                }
+                partial[lane] = prediction;
+                it.barrier(sycl::access::fence_space::local_space);
+                prediction = partial[col_lane];
+#pragma unroll
+                for (size_t p = 1; p < partitions; ++p) prediction += partial[p * columns + col_lane];
+                const float delta = (input.value - input.decay * prediction) * input.beta;
+                float result = 0;
+#pragma unroll
+                for (size_t r = 0; r < rows; ++r) {
+                    const float key = sycl::group_broadcast(subgroup, input.key[r / subgroup_size], r % subgroup_size);
+                    const float query = sycl::group_broadcast(subgroup, input.query[r / subgroup_size], r % subgroup_size);
+                    column[r] = sycl::fma(input.decay, column[r], key * delta);
+                    result = sycl::fma(column[r], query, result);
+                }
+                partial[group_size + lane] = result;
+                it.barrier(sycl::access::fence_space::local_space);
+                if (partition == 0) {
+                    result = partial[group_size + col_lane];
+#pragma unroll
+                    for (size_t p = 1; p < partitions; ++p) result += partial[group_size + p * columns + col_lane];
+                    output[(size_t(token) * hv + head) * width + col] = result * sycl::rsqrt(float(width));
+                }
+            };
+            int token = 0;
+            for (; token + 1 < tokens; token += 2) {
+                const Input first = load(token), second = load(token + 1);
+                update(token, first);
+                update(token + 1, second);
+            }
+            if (token < tokens) update(token, load(token));
+#pragma unroll
+            for (size_t r = 0; r < rows; ++r) state[((first_row + r) * hv + head) * width + col] = column[r];
+        });
+    });
+}
 } // namespace strata::intel

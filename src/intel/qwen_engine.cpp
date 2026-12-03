@@ -105,6 +105,8 @@ class Engine {
     int graph_extent_ = 128;
     bool graph_enabled_ = true;
     bool recording_ = false, profiling_ = false, prefill_xmx_ = false, verify_xmx_ = false, prefill_int8_xmx_ = false;
+    int gdn_paired_prefill_min_rows_ = 0;
+    bool gdn_paired_prefill_dispatched_ = false;
     bool verify_mkl_attention_ = false, dense_split_k_ = false;
     moe_route_policy::Policy moe_route_policy_;
     uint64_t moe_route_observed_ = 0, moe_route_eligible_ = 0, moe_route_q8_projections_ = 0;
@@ -325,8 +327,17 @@ class Engine {
             }
         });
         if (verifying_) q_.memcpy(verify_inputs_[layer].conv, conv_, size_t(tokens) * channels * sizeof(float));
-        remember("gdn_recurrence_tiled",
-            recurrent_state(state.recurrent, conv_, alpha_, beta_, recurrent_output_, tokens));
+        if (gdn_paired_prefill_min_rows_ && tokens >= gdn_paired_prefill_min_rows_) {
+            remember("gdn_recurrence_paired",
+                gdn_recurrence_paired(q_, state.recurrent, conv_, alpha_, beta_, recurrent_output_, tokens));
+            if (!gdn_paired_prefill_dispatched_) {
+                std::fprintf(stderr, "Intel gdn_paired_prefill_dispatched rows=%d\n", tokens);
+                gdn_paired_prefill_dispatched_ = true;
+            }
+        } else {
+            remember("gdn_recurrence_tiled",
+                recurrent_state(state.recurrent, conv_, alpha_, beta_, recurrent_output_, tokens));
+        }
         remember("rms_norm", rms_norm(q_, recurrent_output_, f32(prefix + "ssm_norm.weight"), normalized_, tokens * hv, 128, epsilon_));
         float* normalized = normalized_;
         const float* z = z_;
@@ -804,14 +815,14 @@ public:
             {selected_device.vendor_id,selected_device.device_id,selected_device.integrated,moe_ptl_h_aot});
         mtp_depth_ = mtp_depth;
         vision_enabled_ = vision;
-        bool measured_clover_runtime = false;
+        bool measured_b390_runtime = false;
 #ifdef TINYSTRATA_INTEL_AOT_TARGET
-        measured_clover_runtime = std::string(TINYSTRATA_INTEL_AOT_TARGET) == "intel_gpu_ptl_h";
+        measured_b390_runtime = std::string(TINYSTRATA_INTEL_AOT_TARGET) == "intel_gpu_ptl_h";
 #endif
-        const bool measured_clover_device = measured_clover_runtime &&
+        const bool measured_b390_device = measured_b390_runtime &&
             selected_device.vendor_id == 0x8086 && selected_device.device_id == 0xB082 &&
             selected_device.integrated && selected_device.ptl_h_aot;
-        clover_fused_t1_hint_ = experimental_clover && measured_clover_device;
+        clover_fused_t1_hint_ = experimental_clover && measured_b390_device;
         if(const char* setting=experimental_clover?std::getenv("STRATA_INTEL_CLOVER_FUSED_T1"):nullptr){
             const std::string value(setting);
             if(value!="0"&&value!="1")throw std::runtime_error("STRATA_INTEL_CLOVER_FUSED_T1 requires0 or1");
@@ -928,7 +939,24 @@ public:
                     [&](uint64_t tokens,int rows){auto shape=context_shape;shape.chunk=rows;return context_policy::qwen(tokens,shape);});
                 context_shape.chunk=chunk_;
             }
-            if (adaptive_chunk && measured_clover_device && clover_ && vision_enabled_ &&
+            const bool paired_gdn_supported = measured_b390_device && selected_device.capabilities.subgroup16 &&
+                hk_ == 16 && hv_ == 32;
+            const int measured_gdn_chunk = clover_ ? 512 : qwen_prefill_max_chunk;
+            // Enable only full measured prefill chunks. Partial chunks and MTP
+            // verification keep the original recurrence.
+            if (paired_gdn_supported && chunk_ == measured_gdn_chunk)
+                gdn_paired_prefill_min_rows_ = chunk_;
+            const char* paired_gdn_setting = std::getenv("STRATA_REVIEW_INTEL_GDN_PAIRED");
+            if (paired_gdn_setting) {
+                const std::string mode(paired_gdn_setting);
+                if (mode != "0" && mode != "1")
+                    throw std::invalid_argument("STRATA_REVIEW_INTEL_GDN_PAIRED requires 0 or 1");
+                gdn_paired_prefill_min_rows_ = mode == "1" && paired_gdn_supported ? 128 : 0;
+            }
+            if (gdn_paired_prefill_min_rows_ || paired_gdn_setting)
+                std::fprintf(stderr, "Intel gdn_paired_prefill=%d min_rows=%d\n",
+                    int(gdn_paired_prefill_min_rows_ != 0), gdn_paired_prefill_min_rows_);
+            if (adaptive_chunk && measured_b390_device && clover_ && vision_enabled_ &&
                     kv_int8_ && !verify_mkl_attention && !direct_kv_setting) {
                 // Keep the faster expansion when it can admit a complete
                 // 16K input plus output. Under pressure a tiled cache can
