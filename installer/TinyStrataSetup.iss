@@ -1,4 +1,8 @@
+#ifdef DesktopUi
+#define KitName "TinyStrata UI (Beta)"
+#else
 #define KitName "TinyStrata API (Beta)"
+#endif
 #ifndef SetupVersion
 #define SetupVersion "2026.12.3-beta.6"
 #endif
@@ -55,7 +59,11 @@
 #endif
 
 [Setup]
+#ifdef DesktopUi
+AppId={{D7B87E35-9B04-4904-9FB7-314E480E6470}
+#else
 AppId={{E3180469-CB5E-4207-8D15-275FAC780B94}
+#endif
 AppName={#KitName}
 AppVersion={#SetupVersion}
 AppVerName={#KitName}
@@ -73,11 +81,19 @@ ArchitecturesAllowed=x64compatible and not arm64
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 Uninstallable=no
+#ifdef DesktopUi
+UsePreviousAppDir=yes
+#else
 UsePreviousAppDir=no
+#endif
 CloseApplications=no
 RestartApplications=no
 OutputDir=output
+#ifdef DesktopUi
+OutputBaseFilename=TinyStrataUISetup
+#else
 OutputBaseFilename=TinyStrataSetup
+#endif
 SetupIconFile=..\ui\web\terminal-logo.ico
 SetupLogging=yes
 WizardStyle=modern
@@ -87,10 +103,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
+#ifdef DesktopUi
+english.WelcomeLabel1=TinyStrata UI (Beta)
+japanese.WelcomeLabel1=TinyStrata UI（ベータ）
+english.WelcomeLabel2=Setup installs TinyStrata chat and the runtime for your GPU.%n%nAdd models from Model Management after installation.
+japanese.WelcomeLabel2=TinyStrataのチャット画面と、お使いのGPUに合ったランタイムをインストールします。%n%n導入後にモデル管理からモデルを追加できます。
+#else
 english.WelcomeLabel1=TinyStrata API (Beta)
 japanese.WelcomeLabel1=TinyStrata API（ベータ）
 english.WelcomeLabel2=Setup installs the runtime for your GPU.%n%nYou can add models later through your client.
 japanese.WelcomeLabel2=お使いのGPUに合ったランタイムをインストールします。%n%nモデルは導入後にクライアントから追加できます。
+#endif
 
 [CustomMessages]
 english.AvitoDestinationHint=Choose the installation folder. To update AVITO's bundled API, select AVITO's runtime\tinystrata folder.
@@ -137,10 +160,17 @@ english.LocalTitle=Select the installer package for this beta
 japanese.LocalTitle=このベータ版のインストール用ファイルを選択
 english.LocalFilter=TinyStrata installer package
 japanese.LocalFilter=TinyStrataのインストール用ファイル
+#ifdef DesktopUi
+english.DownloadTitle=Downloading TinyStrata
+japanese.DownloadTitle=TinyStrataをダウンロード中
+english.DownloadDescription=Downloading the chat and GPU packages from GitHub.
+japanese.DownloadDescription=チャット画面とGPU用のファイルをGitHubから取得しています。
+#else
 english.DownloadTitle=Downloading the runtime
 japanese.DownloadTitle=ランタイムをダウンロード中
 english.DownloadDescription=Downloading the package for your GPU from GitHub.
 japanese.DownloadDescription=お使いのGPU用のパッケージをGitHubから取得しています。
+#endif
 english.DownloadCancelled=The runtime download was cancelled.
 japanese.DownloadCancelled=ランタイムのダウンロードをキャンセルしました。
 english.DownloadError=The download failed. Check your internet connection and try again.
@@ -155,29 +185,55 @@ english.BadZip=The file does not match this installer. Choose %1.
 japanese.BadZip=選んだファイルはこのセットアップと一致しません。%1 を選んでください。
 english.InstallError=The runtime could not be installed.
 japanese.InstallError=ランタイムをインストールできませんでした。
+#ifdef DesktopUi
+english.RuntimeBusy=Choose Stop TinyStrata UI from the Start menu, then try the update again.
+japanese.RuntimeBusy=スタートメニューで「TinyStrata UIを終了」を選んでから、更新をやり直してください。
+#else
 english.RuntimeBusy=Close TinyStrata and AVITO before updating this folder.
 japanese.RuntimeBusy=このフォルダを使用中のTinyStrataまたはAVITOを終了してから、更新してください。
+#endif
 english.StartName=Start TinyStrata API (Beta)
 japanese.StartName=TinyStrata API（ベータ）を起動
 english.StartBackendName=Start TinyStrata %1 API (Beta)
 japanese.StartBackendName=TinyStrata %1 API（ベータ）を起動
 english.DesktopTask=Create a desktop shortcut
 japanese.DesktopTask=デスクトップにショートカットを作る
+#ifdef DesktopUi
+english.UiDestinationRequired=Choose a folder for the TinyStrata desktop app.
+japanese.UiDestinationRequired=TinyStrataデスクトップ版のインストール先を選んでください。
+english.StopUi=Stop TinyStrata UI
+japanese.StopUi=TinyStrata UIを終了
+#endif
 
 [Files]
 Source: "install-runtime.ps1"; Flags: dontcopy
 #ifdef IntelOnlineCatalog
 Source: "resolve-intel-runtime.ps1"; Flags: dontcopy
 #endif
+#ifdef DesktopUi
+Source: "launch-ui.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\ui\web\terminal-logo.ico"; DestDir: "{app}"; DestName: "tinystrata-ui.ico"; Flags: ignoreversion
+#else
 Source: "start-api.cmd"; DestDir: "{app}"; Flags: ignoreversion; Check: IsStandaloneInstall
 Source: "..\ui\web\terminal-logo.ico"; DestDir: "{app}"; DestName: "tinystrata-api.ico"; Flags: ignoreversion; Check: IsStandaloneInstall
+#endif
 
 [Tasks]
+#ifdef DesktopUi
+Name: "desktopicon"; Description: "{cm:DesktopTask}"
+#else
 Name: "desktopicon"; Description: "{cm:DesktopTask}"; Flags: unchecked; Check: IsStandaloneInstall
+#endif
 
 [Icons]
+#ifdef DesktopUi
+Name: "{group}\{#KitName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized
+Name: "{userdesktop}\{#KitName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Tasks: desktopicon
+Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"" -Stop"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized
+#else
 Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: IsStandaloneInstall
 Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Tasks: desktopicon; Check: IsStandaloneInstall
+#endif
 
 [Code]
 var
@@ -281,6 +337,9 @@ end;
 
 function GetDefaultRuntimeFolder(Param: String): String;
 begin
+#ifdef DesktopUi
+  Result := ExpandConstant('{localappdata}\TinyStrata UI Beta');
+#else
   ConfigureBackend;
   if Backend = 'hip' then
     Result := ExpandConstant('{localappdata}\TinyStrata Radeon API Beta')
@@ -290,10 +349,14 @@ begin
     Result := ExpandConstant('{localappdata}\TinyStrata CUDA API Beta')
   else
     Result := ExpandConstant('{localappdata}\TinyStrata API Beta');
+#endif
 end;
 
 function GetDefaultGroupName(Param: String): String;
 begin
+#ifdef DesktopUi
+  Result := '{#KitName}';
+#else
   ConfigureBackend;
   if Backend = 'hip' then
     Result := 'TinyStrata Radeon API (Beta)'
@@ -303,8 +366,10 @@ begin
     Result := 'TinyStrata CUDA API (Beta)'
   else
     Result := '{#KitName}';
+#endif
 end;
 
+#ifndef DesktopUi
 function GetStartName(Param: String): String;
 begin
   if Backend = 'hip' then
@@ -314,6 +379,7 @@ begin
   else
     Result := CustomMessage('StartName');
 end;
+#endif
 
 function EndsWithPath(const Path, Suffix: String): Boolean;
 begin
@@ -334,7 +400,12 @@ end;
 function ReadySummary: String;
 var
   PackageSummary: String;
+  DownloadBytes: Int64;
 begin
+  DownloadBytes := PackageBytes;
+#ifdef DesktopUi
+  DownloadBytes := DownloadBytes + {#UiPackageBytes};
+#endif
   Result := ReadyDir + ReadyNewLine + ReadyNewLine;
   if BackendError <> '' then
     PackageSummary := BackendError
@@ -342,8 +413,8 @@ begin
     PackageSummary := FmtMessage(CustomMessage('LocalSummary'), [ExtractFileName(SelectedZip)])
   else if PackageUrl = '' then
     PackageSummary := FmtMessage(CustomMessage('LocalRequired'), [PackageZip])
-  else if PackageBytes > 0 then
-    PackageSummary := FmtMessage(CustomMessage('DownloadSummarySize'), [IntToStr((PackageBytes + 500000) div 1000000)])
+  else if DownloadBytes > 0 then
+    PackageSummary := FmtMessage(CustomMessage('DownloadSummarySize'), [IntToStr((DownloadBytes + 500000) div 1000000)])
   else
     PackageSummary := CustomMessage('DownloadSummary');
   Result := Result + ReadySpace + PackageSummary;
@@ -452,9 +523,14 @@ begin
       BackendError := CustomMessage('IntelCatalogError');
   end;
 #endif
+#ifndef DesktopUi
   if Backend = 'cuda' then
     WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('AvitoDestinationHint');
+#endif
   NeededBytes := PackageUnpackedBytes;
+#ifdef DesktopUi
+  NeededBytes := NeededBytes + {#UiPackageUnpackedBytes};
+#endif
   SpaceMessage := 'DiskSpaceSummary';
   if (Backend = 'hip') and (BackendError = '') then begin
     NeededBytes := NeededBytes + {#HipSdkTemporaryBytes};
@@ -535,6 +611,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Archive, Helper, StatusPath, Params, Target, InstallDrive: String;
+#ifdef DesktopUi
+  UiArchive: String;
+#endif
+  DownloadRequired: Boolean;
   NeededBytes, FreeBytes, TotalBytes: Int64;
   StatusLines: TArrayOfString;
   ExitCode: Integer;
@@ -544,6 +624,12 @@ begin
   if Result <> '' then
     Exit;
   Target := RemoveBackslashUnlessRoot(WizardDirValue);
+#ifdef DesktopUi
+  if not IsStandaloneInstall or FileExists(AddBackslash(Target) + 'AVITO.exe') then begin
+    Result := CustomMessage('UiDestinationRequired');
+    Exit;
+  end;
+#else
   if (Backend <> 'cuda') and not IsStandaloneInstall then begin
     Result := FmtMessage(CustomMessage('AvitoCudaOnly'), [BackendName]);
     Exit;
@@ -554,6 +640,7 @@ begin
     Result := CustomMessage('AvitoFolderRequired');
     Exit;
   end;
+#endif
   if (SelectedZip = '') and (PackageUrl = '') then begin
     if WizardSilent then
       Result := FmtMessage(CustomMessage('LocalRequiredSilent'), [PackageZip])
@@ -563,6 +650,11 @@ begin
   end;
   InstallDrive := ExtractFileDrive(Target);
   NeededBytes := PackageUnpackedBytes;
+#ifdef DesktopUi
+  NeededBytes := NeededBytes + {#UiPackageUnpackedBytes};
+  if CompareText(InstallDrive, ExtractFileDrive(ExpandConstant('{tmp}'))) = 0 then
+    NeededBytes := NeededBytes + {#UiPackageBytes};
+#endif
   if Backend = 'hip' then
     NeededBytes := NeededBytes + {#HipSdkTemporaryBytes};
   if (SelectedZip = '') and
@@ -573,6 +665,8 @@ begin
     Result := FmtMessage(CustomMessage('DiskSpaceRequired'), [IntToStr((NeededBytes + 999999) div 1000000)]);
     Exit;
   end;
+  DownloadRequired := SelectedZip = '';
+  DownloadPage.Clear;
   if SelectedZip <> '' then begin
     Archive := ExpandFileName(SelectedZip);
     if not FileExists(Archive) then begin
@@ -581,8 +675,14 @@ begin
     end;
   end else begin
     Archive := ExpandConstant('{tmp}\') + PackageZip;
-    DownloadPage.Clear;
     DownloadPage.Add(PackageUrl, PackageZip, PackageSha256);
+  end;
+#ifdef DesktopUi
+  UiArchive := ExpandConstant('{tmp}\') + '{#UiPackageZip}';
+  DownloadPage.Add('{#UiPackageUrl}', '{#UiPackageZip}', '{#UiPackageSha256}');
+  DownloadRequired := True;
+#endif
+  if DownloadRequired then begin
     DownloadPage.Show;
     try
       try
@@ -616,6 +716,9 @@ begin
     Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(Helper) +
       ' -Archive ' + AddQuotes(Archive) + ' -InstallRoot ' + AddQuotes(Target) +
       ' -Backend ' + Backend + ' -ExpectedSha256 ' + PackageSha256 + ' -StatusFile ' + AddQuotes(StatusPath);
+#ifdef DesktopUi
+    Params := Params + ' -UiArchive ' + AddQuotes(UiArchive) + ' -UiSha256 {#UiPackageSha256}';
+#endif
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
       Result := CustomMessage('InstallError') + #13#10 + SysErrorMessage(ExitCode);

@@ -303,6 +303,8 @@ def stop_owned_ui(pid, command, started, port, launcher_pid=None):
 
 
 class Launcher:
+    creates_api_config = False
+
     def __init__(self, args, source, work):
         self.source, self.work = source, work
         root = str(Path(__file__).resolve().parents[1])
@@ -494,7 +496,7 @@ class Launcher:
             if no_start:
                 raise RuntimeError(f"No TinyStrata API is running on port {self.api_port}; --no-api-start leaves it unchanged")
             config = profile_path(self.runtime, self.family, self.backend)
-            if not config.is_file():
+            if not self.creates_api_config and not config.is_file():
                 raise RuntimeError(f"Installed model configuration was not found: {config}. Run the installer first")
             self.prepare_api(config)
             process = self.spawn(None, ["-m", "serve.server", "--engine", "tinystrata", "--config", str(config),

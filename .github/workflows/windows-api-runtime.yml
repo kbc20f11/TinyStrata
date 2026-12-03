@@ -48,6 +48,8 @@ jobs:
           python -m unittest discover -s tests -p test_package_windows_api.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_hip_runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .\scripts\package-windows-ui.py --dry-run
 
       - name: Check the HIP and Intel distribution plans without downloads
         shell: powershell
@@ -62,7 +64,7 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          foreach ($script in @('.\installer\install-runtime.ps1', '.\scripts\build-windows-setup.ps1')) {
+          foreach ($script in @('.\installer\install-runtime.ps1', '.\installer\launch-ui.ps1', '.\scripts\build-windows-setup.ps1')) {
             $helper = (Resolve-Path -LiteralPath $script).Path
             [void][System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
             if ($errors) { throw ($errors | Out-String) }

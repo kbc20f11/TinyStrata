@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
     [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$ExpectedRevision,
     [ValidateSet('cuda', 'hip', 'sycl')][string]$Backend = 'cuda',
+    [string]$UiArchive,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$UiSha256,
     [string]$StatusFile,
     [switch]$ValidateOnly
 )
@@ -49,13 +51,13 @@ function Get-StreamSha256 {
 }
 
 function Expand-VerifiedArchive {
-    param([string]$Source, [string]$Destination)
+    param([string]$Source, [string]$Destination, [string]$Sha256, [switch]$UiOverlay)
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stream = [IO.File]::Open($Source, 'Open', 'Read', 'Read')
     try {
         $actualHash = Get-StreamSha256 $stream
-        if ($actualHash -ne $ExpectedSha256) {
+        if ($actualHash -ne $Sha256) {
             throw 'This ZIP does not match the published TinyStrata Beta SHA-256. Select or download the release ZIP again.'
         }
         $stream.Position = 0
@@ -65,9 +67,14 @@ function Expand-VerifiedArchive {
             foreach ($entry in $archiveFile.Entries) {
                 $relative = $entry.FullName.Replace('\', '/').TrimEnd('/')
                 $components = $relative.Split('/')
-                $allowed = $relative -match "^(python|TinyStrata|TinyStrata-work/$backendDirectory)(/|$)" -or
-                    ($Backend -eq 'cuda' -and $relative -match '^TinyStrata-work/runtime/[^/]+$' -and
-                     $runtimeLibraries -contains $components[-1])
+                if ($UiOverlay) {
+                    $allowed = $relative -match '^TinyStrata/(ui|ui-packages)(/|$)' -or
+                        $relative -ieq 'TinyStrata/portable_ui.py'
+                } else {
+                    $allowed = $relative -match "^(python|TinyStrata|TinyStrata-work/$backendDirectory)(/|$)" -or
+                        ($Backend -eq 'cuda' -and $relative -match '^TinyStrata-work/runtime/[^/]+$' -and
+                         $runtimeLibraries -contains $components[-1])
+                }
                 if (-not $allowed -or $relative -match '[:\x00]' -or
                     @($components | Where-Object { $_ -in @('', '.', '..') -or $_ -match '[. ]$' }).Count -gt 0 -or
                     $relative -match '\.(gguf|safetensors)$' -or
@@ -146,6 +153,34 @@ function Start-ProbePython {
         Start-Process @parameters
     } finally {
         [Environment]::SetEnvironmentVariable('STRATA_API_KEY', $inheritedKey, 'Process')
+    }
+}
+
+function Confirm-UiPayload {
+    param([string]$Root, [string]$Log)
+    foreach ($relative in @('TinyStrata\portable_ui.py', 'TinyStrata\ui\server.py',
+            'TinyStrata\ui\web\index.html', 'TinyStrata\ui-packages\ddgs\__init__.py')) {
+        if (-not [IO.File]::Exists((Join-Path $Root $relative))) {
+            throw "The TinyStrata UI ZIP is missing $relative."
+        }
+    }
+    $pythonPath = Join-Path $Root 'python\python312._pth'
+    if (-not [IO.File]::Exists($pythonPath)) { throw 'The TinyStrata UI requires the packaged Python 3.12 runtime.' }
+    $newLine = [Environment]::NewLine
+    [IO.File]::AppendAllText($pythonPath, $newLine + '..\TinyStrata\ui-packages' + $newLine, $encoding)
+    $python = Join-Path $Root 'python\python.exe'
+    $probe = "import ddgs, sqlite3, ui.server; print('TinyStrata UI dependencies verified.')"
+    $check = Start-ProbePython $python $Root @('-I', '-B', '-c', $probe) $Log
+    try {
+        if (-not $check.WaitForExit(30000)) { throw 'The TinyStrata UI dependency check timed out.' }
+        $response = Get-Content -LiteralPath "$Log.out" -Encoding UTF8
+        if ($response -notcontains 'TinyStrata UI dependencies verified.') {
+            $details = (Get-Content -LiteralPath "$Log.err" -Encoding UTF8 -Tail 8) -join $newLine
+            throw "The TinyStrata UI dependencies could not be loaded. $details"
+        }
+    } finally {
+        if (-not $check.HasExited) { $check.Kill(); $check.WaitForExit() }
+        $check.Dispose()
     }
 }
 
@@ -270,6 +305,18 @@ function Assert-InstallIdle {
     }
 }
 
+function Assert-InstallEdition {
+    param([string]$Root)
+    if (-not [IO.File]::Exists((Join-Path $Root 'TinyStrata\run.py'))) { return }
+    $isInstalledUi = [IO.File]::Exists((Join-Path $Root 'TinyStrata\portable_ui.py'))
+    if ($isInstalledUi -and -not $UiArchive) {
+        throw 'Update this desktop installation with TinyStrataUISetup.exe.'
+    }
+    if (-not $isInstalledUi -and $UiArchive) {
+        throw 'Choose a separate folder for the TinyStrata desktop installation.'
+    }
+}
+
 function Enter-SetupGuard {
     param([string]$Path)
     Assert-PlainPath $Path
@@ -343,6 +390,7 @@ function Install-VerifiedPayload {
     $keepMarker = $guard.Interrupted
     try {
         Assert-InstallIdle $Root
+        Assert-InstallEdition $Root
         $oldSource = Join-Path $Root 'TinyStrata'
         $backendManifest = Join-Path $oldSource 'package-runtime.json'
         if ([IO.File]::Exists($backendManifest)) {
@@ -412,6 +460,9 @@ function Install-VerifiedPayload {
 $scratch = $null
 $exitCode = 0
 try {
+    if ([bool]$UiArchive -xor [bool]$UiSha256) {
+        throw 'The TinyStrata UI archive and its SHA-256 must be provided together.'
+    }
     $root = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
     $parent = [IO.Path]::GetDirectoryName($root)
     if ($root -notmatch '^[a-zA-Z]:\\.+$' -or -not $parent) {
@@ -421,11 +472,16 @@ try {
         Assert-PlainPath $directory
     }
     Assert-InstallIdle $root
+    Assert-InstallEdition $root
     $scratch = Join-Path $parent ('.tinystrata-setup-' + [Guid]::NewGuid().ToString('N'))
     $incoming = Join-Path $scratch 'package'
     [IO.Directory]::CreateDirectory($incoming) | Out-Null
-    Expand-VerifiedArchive $Archive $incoming
+    Expand-VerifiedArchive $Archive $incoming $ExpectedSha256
     Confirm-Payload $incoming
+    if ($UiArchive) {
+        Expand-VerifiedArchive $UiArchive $incoming $UiSha256 -UiOverlay
+        Confirm-UiPayload $incoming (Join-Path $scratch 'ui-check')
+    }
     if ($Backend -ne 'cuda') {
         Invoke-PortableCheck $incoming (Join-Path $scratch 'package-check') @('--verify-package', '--expected-backend', $Backend) 'TinyStrata package verified.'
     }
