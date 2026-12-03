@@ -186,6 +186,7 @@
 !/assets/automatic-settings.png
 /cmake/**
 !/cmake/build-windows-cuda.ps1
+!/cmake/windows-api-cuda.json
 !/cmake/install-intel-ui-runtimes.ps1
 !/cmake/**/
 !/cmake/**/*.cmake

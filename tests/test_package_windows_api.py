@@ -44,8 +44,9 @@ class ApiPackageTest(unittest.TestCase):
         self.receipt_path = self.bin.parent / "cuda-build.json"
         self.receipt = {
             "revision": self.version["revision"],
-            "architectures": list(packager.CUDA_ARCHITECTURES),
-            "binaries": {name: {"sass": list(packager.CUDA_ARCHITECTURES),
+            "nvcc": "13.2.86",
+            "architectures": ["86", "89", "120"],
+            "binaries": {name: {"sass": packager.CUDA_BUILD_PLAN["binaries"][name].copy(),
                                 "sha256": hashlib.sha256((self.bin / name).read_bytes()).hexdigest()}
                          for name in packager.NATIVE_FILES},
         }
@@ -112,6 +113,13 @@ class ApiPackageTest(unittest.TestCase):
     def test_rejects_cuda_binary_that_changed_after_verification(self):
         (self.bin / "tinystrata-vision.exe").write_bytes(b"different executable")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for tinystrata-vision.exe"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_vision_requires_blackwell_architecture_specific_code(self):
+        self.receipt["binaries"]["tinystrata-vision.exe"]["sass"] = ["86", "89", "120"]
+        self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing native machine code for tinystrata-vision.exe"):
             self.build()
         self.assertFalse(self.output.exists())
 

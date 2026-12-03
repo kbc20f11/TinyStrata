@@ -14,23 +14,18 @@ $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repository 'install.ps1') -BuildHelpersOnly
 
-# Use the portable Ampere/Ada/Blackwell target list on every CI runner.
-$architectures = @('86', '89', '120')
+# The Windows API packager checks this same manifest against the copied binaries.
+# GGML Vision replaces sm_120 with sm_120a. Qwen and Inkling use both.
+$plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-api-cuda.json') -Raw | ConvertFrom-Json
+$architectures = @($plan.architectures)
 $archList = $architectures -join ';'
 if (-not (Test-TinyStrataCudaBuildArchitectures -Architectures $archList)) {
     throw "The installer no longer accepts the distribution target list: $archList"
 }
 
-# The pinned GGML Vision backend replaces sm_120 with sm_120a. The Qwen and
-# Inkling engines also use an sm_120a TU and retain their ordinary sm_120 TUs.
-$specialized = $architectures + '120a'
-$required = [ordered]@{
-    'tinystrata.exe' = $specialized
-    'tinystrata-gemma4.exe' = $architectures
-    'tinystrata-lfm2.exe' = $architectures
-    'tinystrata-inkling2.exe' = $specialized
-    'tinystrata-vision.exe' = @('86', '89', '120a')
-    'strata_kq.dll' = $architectures
+$required = [ordered]@{}
+foreach ($binary in $plan.binaries.PSObject.Properties) {
+    $required[$binary.Name] = $binary.Value
 }
 
 $build = [IO.Path]::GetFullPath($BuildDirectory)
@@ -38,7 +33,7 @@ $native = [IO.Path]::GetFullPath($NativeDirectory)
 if ($build -eq $native) { throw 'The build and staging directories must be different.' }
 $work = Split-Path -Parent $build
 $toolkit = if ($CudaDirectory) { [IO.Path]::GetFullPath($CudaDirectory) } else { Join-Path $work 'cuda-13.2.2' }
-$compilerVersion = [version]'13.2.86'
+$compilerVersion = [version]$plan.nvcc
 if ($DryRun) {
     [ordered]@{
         architectures = $architectures

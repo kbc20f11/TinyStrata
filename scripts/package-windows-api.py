@@ -23,9 +23,8 @@ PYTHON_VERSION = "3.12.10"
 PYTHON_EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 API_FILES = ("run.py", "requirements.txt", "LICENSE", "NOTICE")
-NATIVE_FILES = ("tinystrata.exe", "tinystrata-gemma4.exe", "tinystrata-lfm2.exe",
-                "tinystrata-inkling2.exe", "tinystrata-vision.exe", "strata_kq.dll")
-CUDA_ARCHITECTURES = ("86", "89", "120")
+CUDA_BUILD_PLAN = json.loads((ROOT / "cmake" / "windows-api-cuda.json").read_text(encoding="utf-8"))
+NATIVE_FILES = tuple(CUDA_BUILD_PLAN["binaries"])
 CUDA_DLLS = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
 CRT_REQUIRED = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll")
 CRT_PATTERNS = ("msvcp140*.dll", "vcruntime140*.dll", "vcomp140.dll", "concrt140.dll", "vccorlib140.dll")
@@ -91,15 +90,17 @@ def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -
     receipt = json.loads(receipt_bytes.decode("utf-8-sig"))
     if not isinstance(receipt, dict) or receipt.get("revision") != revision:
         raise ValueError("CUDA build receipt does not match the API source revision")
-    if receipt.get("architectures") != list(CUDA_ARCHITECTURES):
+    if receipt.get("nvcc") != CUDA_BUILD_PLAN["nvcc"]:
+        raise ValueError("CUDA build receipt does not match the distribution compiler")
+    if receipt.get("architectures") != CUDA_BUILD_PLAN["architectures"]:
         raise ValueError("CUDA build receipt does not cover the distribution architectures")
     entries = receipt.get("binaries")
     if not isinstance(entries, dict) or set(entries) != set(NATIVE_FILES):
         raise ValueError("CUDA build receipt does not cover the packaged binaries")
-    for name in NATIVE_FILES:
+    for name, required in CUDA_BUILD_PLAN["binaries"].items():
         entry = entries[name]
         sass = entry.get("sass") if isinstance(entry, dict) else None
-        if not isinstance(sass, list) or any(architecture not in sass for architecture in CUDA_ARCHITECTURES):
+        if not isinstance(sass, list) or any(architecture not in sass for architecture in required):
             raise ValueError(f"CUDA build receipt is missing native machine code for {name}")
         digest = hashlib.sha256()
         with (binaries / name).open("rb") as file:
