@@ -46,10 +46,24 @@
 .resource-dialog__range > div.resource-dialog__memory-capacity { justify-content: center; gap: var(--st-s-2); }
 .resource-dialog__range .resource-dialog__memory-value { font-size: var(--st-fs-stat); }
 .resource-dialog__memory-capacity span { color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
-.resource-dialog__memory-budget { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--st-s-2); margin-top: var(--st-s-4); padding-top: var(--st-s-3); border-top: 1px solid var(--st-line-soft); color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
-.resource-dialog__memory-budget strong { color: var(--st-ink); font-variant-numeric: tabular-nums; }
 .resource-dialog__range input[type="range"] { display: block; width: 100%; height: 26px; margin: 0; accent-color: var(--st-accent-text); cursor: pointer; }
 .resource-dialog__range input[type="range"]:disabled { cursor: default; }
+.resource-dialog__allocation-scale { position: relative; height: 32px; --allocation-thumb-radius: 10px; }
+.resource-dialog__allocation-track { position: absolute; inset: 11px 0; overflow: hidden; border-radius: var(--st-r-pill); background: var(--st-line); }
+.resource-dialog__allocation-track span { position: absolute; inset-block: 0; }
+.resource-dialog__allocation-track span:nth-child(1) { left: 0; width: var(--allocation-low); background: var(--st-accent-text); opacity: .46; }
+.resource-dialog__allocation-track span:nth-child(2) { left: var(--allocation-low); width: calc(var(--allocation-high) - var(--allocation-low)); background: var(--st-accent-tint); box-shadow: inset 0 0 0 1px var(--st-accent-text); }
+.resource-dialog__allocation-track span:nth-child(3) { left: var(--allocation-low); width: calc(var(--allocation-selected) - var(--allocation-low)); background: var(--st-accent-text); }
+.resource-dialog__allocation-scale input[type="range"] { position: absolute; top: 0; left: calc(var(--allocation-low) - var(--allocation-thumb-radius)); width: calc(var(--allocation-high) - var(--allocation-low) + 2 * var(--allocation-thumb-radius)); height: 100%; appearance: none; background: transparent; }
+.resource-dialog__allocation-scale input::-webkit-slider-runnable-track { height: 10px; background: transparent; }
+.resource-dialog__allocation-scale input::-moz-range-track { height: 10px; background: transparent; }
+.resource-dialog__allocation-scale input::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -5px; border: 2px solid var(--st-surface); border-radius: 50%; background: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-text); }
+.resource-dialog__allocation-scale input::-moz-range-thumb { width: 16px; height: 16px; border: 2px solid var(--st-surface); border-radius: 50%; background: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-text); }
+.resource-dialog__allocation-scale[data-adjustable="false"] input { visibility: hidden; }
+.resource-dialog__allocation-scale:has(input:focus-visible) { outline: 2px solid var(--st-accent-text); outline-offset: 3px; border-radius: var(--st-r-pill); }
+.resource-dialog__allocation-scale input:focus-visible { outline: none; }
+.resource-dialog__range-ticks[data-allocation-limits] { margin-top: 0; }
+.resource-dialog__range-ticks[data-allocation-limits][hidden] { display: none; }
 .resource-dialog__range .resource-dialog__number { width: 8.5rem; min-width: 0; height: 38px; padding: var(--st-s-2) var(--st-s-3); font-variant-numeric: tabular-nums; }
 .resource-dialog__step { margin: var(--st-s-2) 0 0; color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
 .resource-dialog__range-ticks { display: flex; justify-content: space-between; margin-top: var(--st-s-1); color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; }

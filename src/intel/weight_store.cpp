@@ -102,19 +102,19 @@ WeightStore::~WeightStore() {
         catch (const std::exception& error) { std::fprintf(stderr, "Intel weight release failed: %s\n", error.what()); }
     }
 }
-std::unique_ptr<WeightStore> WeightStore::load(sycl::queue queue, const std::string& gguf, WeightMemory kind, bool interleave_output, bool interleave_experts, bool interleave_dense, bool interleave_split_output, bool allow_experimental_tiel, bool allow_experimental_clover, bool vision) {
+std::unique_ptr<WeightStore> WeightStore::load(sycl::queue queue, const std::string& gguf, WeightMemory kind, bool interleave_output, bool interleave_experts, bool interleave_dense, bool interleave_split_output, bool allow_experimental_tiel, bool allow_experimental_clover, bool vision, bool report_budget) {
     return load_impl(std::move(queue), gguf, kind, interleave_output, interleave_experts,
-        interleave_dense, interleave_split_output, allow_experimental_tiel, allow_experimental_clover, vision, {});
+        interleave_dense, interleave_split_output, allow_experimental_tiel, allow_experimental_clover, vision, {}, report_budget);
 }
 std::unique_ptr<WeightStore> WeightStore::load_validated(sycl::queue queue, const std::string& gguf,
-    WeightMemory kind, const std::function<void(const strata::GgufModel&)>& admission) {
+    WeightMemory kind, const std::function<void(const strata::GgufModel&)>& admission, bool report_budget) {
     if (!admission) throw std::invalid_argument("A family-specific weight admission is required");
-    return load_impl(std::move(queue), gguf, kind, false, false, false, false, false, false, false, admission);
+    return load_impl(std::move(queue), gguf, kind, false, false, false, false, false, false, false, admission, report_budget);
 }
 std::unique_ptr<WeightStore> WeightStore::load_impl(sycl::queue queue, const std::string& gguf, WeightMemory kind,
     bool interleave_output, bool interleave_experts, bool interleave_dense, bool interleave_split_output,
     bool allow_experimental_tiel, bool allow_experimental_clover, bool vision,
-    const std::function<void(const strata::GgufModel&)>& admission) {
+    const std::function<void(const strata::GgufModel&)>& admission, bool report_budget) {
     if (!queue.has_property<sycl::property::queue::in_order>()) throw std::invalid_argument("Weight loading requires an in-order queue");
     const auto device = inspect_device(queue.get_device());
     if (const char* limitation = baseline_limitation(device.capabilities)) throw std::runtime_error(limitation);
@@ -256,6 +256,7 @@ std::unique_ptr<WeightStore> WeightStore::load_impl(sycl::queue queue, const std
     } // No persistent file mapping alongside the weight arena.
     constexpr uint64_t transfer_bytes = 8 * 1024 * 1024;
     const auto memory = memory_budget(device);
+    if (report_budget) print_allocation_budget(memory);
     const auto pool = kind == WeightMemory::Host ? MemoryPool::Host : kind == WeightMemory::Shared ? MemoryPool::Shared : MemoryPool::Device;
     const uint64_t arena_budget = allocation_budget(memory, pool);
     const uint64_t host_budget = allocation_budget(memory, MemoryPool::Host);

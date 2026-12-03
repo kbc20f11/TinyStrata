@@ -26,8 +26,9 @@ struct DeviceInfo {
 sycl::device select_device(unsigned index);
 DeviceInfo inspect_device(const sycl::device& device);
 // Explicit installer probe. Returns false without device enumeration unless
-// --device-info is present; that mode accepts only an optional --device N.
+// --device-info is present. --allocation-budget adds the optional budget snapshot.
 bool print_device_report_if_requested(int argc, char** argv);
 MemoryBudget memory_budget(const DeviceInfo& device);
+void print_allocation_budget(const MemoryBudget& memory);
 void print_memory(const char* stage, const DeviceInfo& device);
 } // namespace strata::intel

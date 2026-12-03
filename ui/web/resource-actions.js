@@ -19,14 +19,9 @@ function resourceSnapshot() {
   const engine = placementSampleValid && !unloaded && !modelSwitching && !modelOp ? lastMetrics?.engine : null;
   const kv = contextUsage(engine), fixed = fixedExpertPlacement(lastMetrics), placement = expertPlacement(engine);
   const configured = resourcePlacementSettings.get(health.model);
-  const memory = resourceIntelMemory?.model === health.model ? resourceIntelMemory : null;
   return {model: health.model, busy: modelOperationBusy(),
     kv: {used: kv?.used, total: kv?.total, canCompact: StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
-    intelMemory: {...memory, totalBytes: lastMetrics?.hardware?.ram_total, gpuBudget: engine?.device_integrated === 1 ? {
-      available: engine.context_budget_device,
-      reserved: engine.os_headroom_bytes,
-      limit: engine.context_wddm_known === 0 ? null : engine.context_wddm_usable,
-    } : null},
+    intelMemory: resourceIntelMemory?.model === health.model ? resourceIntelMemory : null,
     placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {gpuPct: placement?.gpuPct, cpuPct: placement?.cpuPct, gpu: placement?.gpu, cpu: placement?.cpu, total: placement?.total ?? configured?.expert_total,
       requestedGpuPercent: configured?.gpu_percent ?? null, adjustable: configured?.supported === true,
       requestedGpuExperts: configured?.gpu_experts ?? null, countStep: configured?.count_step,

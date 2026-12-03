@@ -3695,14 +3695,17 @@ class Service:
         self.intel_gemma_mtp = False
         self.intel_gemma_mtp_resolved = 0
         self.intel_memory_reserve_supported = False
+        self.intel_allocation_budget_supported = False
         if (generation_defaults or {}).get("backend") == "sycl":
             from serve.intel_backend import validate_config
             validate_config(generation_defaults, allow_uninstalled=True)
             if vision is not None and getattr(vision, "elastic", False):
                 raise ValueError("Intel image encoders must remain resident before KV allocation")
             from serve.model_setup import validate_intel_executable
-            from serve.intel_memory_reserve import supported
-            self.intel_memory_reserve_supported = supported(validate_intel_executable(generation_defaults, allow_legacy=True))
+            from serve.intel_memory_reserve import allocation_budget_supported, supported
+            proof = validate_intel_executable(generation_defaults, allow_legacy=True)
+            self.intel_memory_reserve_supported = supported(proof)
+            self.intel_allocation_budget_supported = allocation_budget_supported(proof)
             self.backend = "sycl"
             self.intel_profile = generation_defaults.get("intel_profile", "generic")
             from serve.intel_gemma_mtp import configured
@@ -7970,11 +7973,14 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         name, defaults = default_model_name(updated), sampling_defaults_from_config(updated)
         env = child_env(updated)
         memory_reserve_supported = False
+        memory_budget_supported = False
         if updated.get("backend") == "sycl":
-            from serve.intel_memory_reserve import environment, supported
+            from serve.intel_memory_reserve import allocation_budget_supported, environment, supported
             from serve.model_setup import validate_intel_executable
             env = environment(env, config_path)
-            memory_reserve_supported = supported(validate_intel_executable(updated, allow_legacy=True))
+            proof = validate_intel_executable(updated, allow_legacy=True)
+            memory_reserve_supported = supported(proof)
+            memory_budget_supported = allocation_budget_supported(proof)
         candidate = StrataEngine(str(exe), engine_args(updated) + (effort or []), cwd=updated.get("cwd"),
                                  log=updated.get("log"), env=env, lazy=True)
         candidate._tinystrata_arch = updated.get("arch")
@@ -8031,6 +8037,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                         svc.intel_gemma_mtp = configured(updated)
                         svc.intel_gemma_mtp_resolved = resolution(updated)["resolved_mtp"] if svc.intel_gemma_mtp else 0
                         svc.intel_memory_reserve_supported = memory_reserve_supported
+                        svc.intel_allocation_budget_supported = memory_budget_supported
                     svc.literals, svc.stop_ids = literals, stop_ids
                     svc.effort_end = bool(effort)
                     svc.last_request_at = time.time()

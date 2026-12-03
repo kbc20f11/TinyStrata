@@ -10,10 +10,12 @@ int main() {
     MemoryBudget m{20 * GiB, 30 * GiB, 12 * GiB, true};
     check(uma_wddm_headroom == 805306368);
     check(wddm_headroom(m) == uma_wddm_headroom);
+    check(uma_gpu_allocation_limit(m) == 12 * GiB - uma_wddm_headroom);
     check(allocation_budget(m) == 12 * GiB - uma_wddm_headroom);
     for (uint64_t raw : {uint64_t{0}, uma_wddm_headroom - 1, uma_wddm_headroom}) {
         auto edge = m; edge.wddm_available = raw;
         check(wddm_allocation_budget(edge) == 0);
+        check(uma_gpu_allocation_limit(edge) == 0);
         check(allocation_budget(edge) == 0);
         check(!allocation_fits(edge, 1, GiB));
     }
@@ -46,6 +48,7 @@ int main() {
     check(execution_allocation_fits(higher_reserve, 2 * GiB, 0, GiB));
     check(!execution_allocation_fits(higher_reserve, 2 * GiB, 0, GiB + 1));
     m.wddm_known = false;
+    check(uma_gpu_allocation_limit(m) == -1);
     check(wddm_allocation_budget(m) == 0); // unknown is not measured free GPU memory
     check(allocation_budget(m) == 16 * GiB);
     m.available_commit = 8 * GiB;
@@ -75,6 +78,7 @@ int main() {
     hp::enabled = false; hp::reset();
     check(hp::counters[hp::TargetTotal].calls == 0 && hp::now() == hp::Clock::time_point{});
     MemoryBudget discrete{24 * GiB, 30 * GiB, 8 * GiB, true, false, 16 * GiB, true};
+    check(uma_gpu_allocation_limit(discrete) == -1);
     check(allocation_budget(discrete, MemoryPool::Host) == 16 * GiB);
     check(allocation_budget(discrete, MemoryPool::Device) == 8 * GiB - GiB / 4);
     check(allocation_budget(discrete, MemoryPool::Shared) == 0);

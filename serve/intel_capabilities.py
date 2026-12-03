@@ -331,6 +331,23 @@ def _nonfinite(_):
     raise ValueError("Nonfinite JSON constant")
 
 
+def query_runtime_report(executable, arguments, cfg, env, *, timeout=45):
+    """Read an on-demand JSON report from the selected engine or encoder."""
+    result = subprocess.run([str(executable), *arguments], cwd=cfg.get("cwd") or None,
+                            env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, encoding="utf-8", errors="strict", timeout=timeout,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode or len(result.stdout) > 65536:
+        raise ValueError("The Intel runtime query failed")
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, TypeError) as error:
+        raise ValueError("The Intel runtime query returned invalid metadata") from error
+    if not isinstance(value, dict):
+        raise ValueError("The Intel runtime metadata must be an object")
+    return value
+
+
 @lru_cache(maxsize=32)
 def _probe_cached(executable, identity, sha256, environment, timeout):
     path = Path(executable)

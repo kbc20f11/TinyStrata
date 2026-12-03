@@ -7,13 +7,13 @@ let checks=0;
 const ok=(value,label)=>{assert.ok(value,label);checks++;};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 class Element {
- constructor(doc){this.doc=doc;this.nodes=new Map();this.listeners=new Map();this.attributes={};this.dataset={};this.style={};this.open=false;this.hidden=false;this.disabled=false;this.isConnected=true;this.textContent='';this.value='50';}
+ constructor(doc){this.doc=doc;this.nodes=new Map();this.listeners=new Map();this.attributes={};this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.open=false;this.hidden=false;this.disabled=false;this.isConnected=true;this.textContent='';this.value='50';}
  setAttribute(k,v){this.attributes[k]=String(v);}
  removeAttribute(k){delete this.attributes[k];}
  querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,new Element(this.doc));return this.nodes.get(key);}
  querySelectorAll(){if(!this.radios){this.radios=[new Element(this.doc),new Element(this.doc)];this.radios[0].value='auto';this.radios[1].value='manual';}return this.radios;}
  addEventListener(name,fn){if(!this.listeners.has(name))this.listeners.set(name,[]);this.listeners.get(name).push(fn);}
- emit(name){const event={defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};for(const fn of this.listeners.get(name)||[])fn(event);return event;}
+ emit(name,detail){const event={...detail,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};for(const fn of this.listeners.get(name)||[])fn(event);return event;}
  click(){if(!this.disabled)this.emit('click');}
  focus(){this.doc.activeElement=this;}
  showModal(){this.open=true;}
@@ -43,7 +43,7 @@ async function resourcePolicyChecks(){
  const intel={engine:{backend:'sycl',memory_model:'uma',expert_slots:0,kv_used_tokens:7112,max_context:262144},hardware_static:{gpu_memory_model:'uma'},live:{state:'idle'}};
  const paint=metrics=>{ctx.lastMetrics=metrics;ctx.renderPlacement(metrics);ctx.renderContext(metrics);};
  paint(intel);
- ok(!ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-haspopup']==='dialog','Intel UMA opens the Windows memory settings');
+ ok(!ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-haspopup']==='dialog','Intel UMA opens the TinyStrata memory settings');
  ok(ctx.$('placement-gpu').textContent==='100%'&&ctx.$('placement-cpu').textContent==='0%'&&!ctx.$('placement-track').hidden,'Intel UMA shows the fixed GPU execution policy without expert residency counters');
  ok(ctx.$('placement-gpu-bar').style.width==='100%'&&ctx.$('placement-cpu-bar').style.width==='0%','fixed UMA execution draws a complete GPU share');
  ok(ctx.$('chat-placement').title.includes('policy')&&!ctx.$('chat-placement').title.includes('undefined'),'tooltip identifies policy rather than inventing counts');
@@ -59,7 +59,7 @@ async function resourcePolicyChecks(){
  let opens=0,intelOpens=0;
  ctx.StrataResourceDialogs={create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}})};
  ctx.initResourceDialogs();ctx.$('chat-placement').onclick();
- ok(opens===0&&intelOpens===1,'the Intel button opens Windows memory without opening discrete placement controls');
+ ok(opens===0&&intelOpens===1,'the Intel button opens TinyStrata memory without opening discrete placement controls');
  ctx.$('chat-context').onclick();ok(opens===1,'KV usage and compaction stay independently accessible');
  for(const transition of [{state:'unloaded'}, {state:'idle',switching:true}, {state:'idle',operation:'load'}]){
   ctx.placementSampleValid=false;ctx.modelSwitching=!!transition.switching;ctx.modelOp=transition.operation||null;
@@ -89,12 +89,15 @@ async function main(){
  ok(R.usage({used:10,total:0})===null&&R.usage({used:NaN,total:100})===null,'unknown limits and invalid counts stay unknown');
  ok(R.targetPercent(null)===null&&R.targetPercent(0)===0&&R.targetPercent(100)===100,'automatic, CPU-only and all-GPU requests stay distinct');
  const GiB=2**30;
- const sharedBudget={available:14*GiB,reserved:4*GiB,limit:18*GiB};
- ok(R.intelMemoryBudget(sharedBudget,1).available===17*GiB&&R.intelMemoryBudget(sharedBudget,5).available===13*GiB,
-    'the GPU estimate reflects the chosen reserve against the same measured budget');
- const cappedBudget={...sharedBudget,available:18*GiB};
- ok(R.intelMemoryBudget(cappedBudget,1).available===18*GiB&&R.intelMemoryBudget(cappedBudget,5)===null,
-    'a driver ceiling is retained and an unknown host limit does not produce a guessed estimate');
+ const sharedBudget={host_available_bytes:18*GiB,gpu_limit_bytes:18*GiB};
+ const allocation=R.intelAllocation(sharedBudget);
+ ok(allocation.total===18*GiB&&allocation.steps[0].bytes===13*GiB&&allocation.steps.at(-1).bytes===17*GiB,
+    'all allocations and the fixed portion are measured on the same scale');
+ const capped=R.intelAllocation({...sharedBudget,gpu_limit_bytes:14*GiB});
+ ok(capped.total===14*GiB&&capped.steps.length===2&&capped.steps.at(-1).bytes===14*GiB,
+    'a driver ceiling removes duplicate slider positions');
+ ok(R.intelAllocation({...sharedBudget,gpu_limit_bytes:0})===null&&R.intelAllocation({})===null&&
+    R.intelAllocation({...sharedBudget,gpu_limit_bytes:-1}).total===18*GiB,'zero, missing and uncapped budgets remain distinct');
  const geometry=R.countGeometry({total:10240,countStep:40});
  ok(geometry.total===10240&&geometry.step===40&&R.countGeometry({total:100,countStep:3})===null,'count geometry exposes only legal whole-layer steps');
  ok(R.targetCount(5000,geometry)===5000&&R.targetCount(5015,geometry)===5000&&R.targetCount(5025,geometry)===5040,'expert counts preserve exact values and round to legal native slots');
@@ -170,25 +173,28 @@ async function main(){
   f.calls.push(input);
   return new Promise(resolve => {applyMemory = () => {f.state.intelMemory.gib=input.gib; resolve();};});
  }});
- f.state.intelMemory={supported:true,gib:4,loaded:false,totalBytes:32*GiB,gpuBudget:sharedBudget};
+ f.state.intelMemory={supported:true,gib:4,loaded:false,allocation:sharedBudget};
  f.api.openIntelMemory();
  const intelRange=f.find('[data-intel-memory-range]');
- ok(!f.find('[data-intel-memory]').hidden&&f.find('[data-placement]').hidden,'Intel opens only the Windows memory section');
- ok(f.find('.resource-dialog__model').hidden&&f.find('[data-dismiss]').hidden,'the Windows memory dialog hides the backend label and duplicate close action');
- ok(f.find('#'+f.api.element.attributes['aria-describedby']).textContent.includes('can reduce how much text the AI can handle at once'),'the Windows memory dialog explains what more reserved memory means for the context limit');
- ok(intelRange.value==='4'&&!intelRange.disabled&&f.find('[data-action]').disabled,'Intel shows 4 GB before editing');
- ok(f.find('[data-intel-memory-total]').textContent==='/ 32 GB total'&&
-    f.find('[data-intel-memory-budget]').querySelector('strong').textContent==='14 / 18 GB',
-    'the reserve has the system total and the conversation estimate has its GPU budget');
- intelRange.value='1';intelRange.emit('input');
- ok(f.find('[data-intel-memory-value]').textContent==='1 GB'&&!f.find('[data-action]').disabled,'Intel permits the 1 GB endpoint');
- ok(f.find('[data-intel-memory-budget]').querySelector('strong').textContent==='17 / 18 GB','moving the slider updates the estimate immediately');
- intelRange.value='4';intelRange.emit('input');
- ok(f.find('[data-action]').disabled,'returning to the saved reserve disables Apply');
- intelRange.value='5';intelRange.emit('input');f.find('[data-action]').click();
- ok(f.calls.at(-1).gib===5&&f.api.close()===false,'Intel sends 5 GB and protects the in-flight change');
+ ok(!f.find('[data-intel-memory]').hidden&&f.find('[data-placement]').hidden,'Intel opens only the TinyStrata memory section');
+ ok(f.find('.resource-dialog__model').hidden&&f.find('[data-dismiss]').hidden,'the allocation dialog hides the backend label and duplicate close action');
+ ok(f.find('#'+f.api.element.attributes['aria-describedby']).textContent.includes('longer conversations'),'the dialog explains how memory affects conversation length');
+ ok(intelRange.value===String(14*GiB)&&!intelRange.disabled&&f.find('[data-action]').disabled,'the saved choice starts at 14 GB');
+ ok(f.find('[data-intel-memory-total]').textContent==='/ 18 GB total'&&f.find('[data-allocation-min]').textContent==='13 GB fixed'&&
+    f.find('[data-allocation-max]').textContent==='17 GB max'&&parseFloat(f.find('[data-allocation-scale]').style['--allocation-low'])===100*13/18,
+    'the denominator, fixed section, and range reflect the same budget');
+ intelRange.emit('keydown',{key:'ArrowLeft'});
+ ok(f.find('[data-intel-memory-value]').textContent==='13 GB'&&!f.find('[data-action]').disabled,'left arrow moves to the fixed portion boundary');
+ intelRange.emit('keydown',{key:'ArrowRight'});
+ ok(f.find('[data-action]').disabled,'returning to the saved allocation disables Apply');
+ intelRange.value=String(16.9*GiB);intelRange.emit('input');
+ ok(intelRange.attributes['aria-valuetext']==='17 GB','pointer movement snaps to a supported allocation');
+ f.find('[data-action]').click();
+ ok(f.calls.at(-1).gib===1&&f.api.close()===false,'giving TinyStrata 17 GB sends the corresponding 1 GB reserve');
  applyMemory();await tick();
- ok(intelRange.value==='5'&&f.find('[data-action]').disabled,'Intel retains the confirmed reserve after Apply');
+ ok(intelRange.value===String(17*GiB)&&f.find('[data-action]').disabled,'Intel retains the confirmed allocation after Apply');
+ f.api.close();f.state.intelMemory.allocation={...sharedBudget,gpu_limit_bytes:12*GiB};f.api.openIntelMemory();
+ ok(intelRange.disabled&&f.find('[data-intel-memory-value]').textContent==='12 GB','an already saturated allocation cannot be adjusted');
  f.api.close();f.state.intelMemory.supported=false;f.api.openIntelMemory();
  ok(intelRange.disabled&&f.find('[data-action]').disabled,'an older Intel runtime keeps its memory control unavailable');
  f.api.close();f.api.openKV();

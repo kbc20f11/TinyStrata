@@ -33,6 +33,9 @@ inline uint64_t wddm_allocation_budget(const MemoryBudget& m) {
     const uint64_t reserve = wddm_headroom(m);
     return m.wddm_known && m.wddm_available > reserve ? m.wddm_available - reserve : 0;
 }
+inline int64_t uma_gpu_allocation_limit(const MemoryBudget& m) {
+    return m.integrated && m.wddm_known ? static_cast<int64_t>(wddm_allocation_budget(m)) : -1;
+}
 inline uint64_t system_memory_available(const MemoryBudget& m) {
     return std::min(m.available_physical, m.available_commit);
 }

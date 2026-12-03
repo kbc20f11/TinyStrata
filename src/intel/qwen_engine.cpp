@@ -868,7 +868,7 @@ public:
             if (draft_vocab_limit && (!mtp_depth || !vocab_xmx || draft_vocab_limit < 64 || draft_vocab_limit > 4096))
                 throw std::runtime_error("--draft-vocab requires MTP, --vocab-xmx and a limit in 64..4096");
             if (experimental_clover) clover_causal::validate_launch(kv_int8, mtp_depth, draft_vocab_limit, false, prefill_npu);
-            weights_ = WeightStore::load(q_, path, memory, vocab_xmx, expert_layout, dense_layout, dense_split_k, experimental_tiel, experimental_clover, vision);
+            weights_ = WeightStore::load(q_, path, memory, vocab_xmx, expert_layout, dense_layout, dense_split_k, experimental_tiel, experimental_clover, vision, true);
             clover_ = weights_->geometry().family == strata::ModelFamily::CloverMoe;
             clover_vision_workspace_aliases_=qwen_vision::clover_workspace_aliases(clover_,vision_enabled_,mtp_depth_);
             if (expert_layout) std::fprintf(stderr, "Intel expert_layout=interleaved16 Q8_activations=1 single_weight_store=1\n");
@@ -1676,40 +1676,7 @@ int main(int argc, char** argv) {
     try {
         strata::paths::Utf8Arguments arguments(argc, argv);
         argc = arguments.argc(); argv = arguments.argv();
-        // Parse this isolated probe before ordinary early-return options, so
-        // --device N selects the same device on either side of --device-info.
-        if (std::any_of(argv + 1, argv + argc, [](const char* arg) { return std::string(arg) == "--device-info"; })) {
-            unsigned selected = 0;
-            for (int i = 1; i < argc; ++i) {
-                const std::string option(argv[i]);
-                if (option == "--device-info") continue;
-                if (option != "--device" || i + 1 >= argc)
-                    throw std::runtime_error("--device-info accepts only an optional --device N");
-                selected = unsigned(strata::intel::number(argv[++i], 1024));
-            }
-            // Device enumeration/properties only: no queue, model, USM or
-            // memory-budget query is created by this command.
-            const auto info = strata::intel::inspect_device(strata::intel::select_device(selected));
-            const auto quoted = [](const std::string& value) {
-                constexpr char hex[] = "0123456789abcdef";
-                std::string out = "\"";
-                for (unsigned char c : value) {
-                    if (c == '"' || c == '\\') { out += '\\'; out += char(c); }
-                    else if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
-                    else out += char(c);
-                }
-                return out + '"';
-            };
-            std::printf("{\"schema\":1,\"backend\":\"sycl\",\"device_index\":%u,\"vendor_id\":%u,\"device_id\":%u,\"integrated\":%s,"
-                        "\"architecture\":%s,\"adapter_luid\":%s,\"adapter_node_mask\":%u,\"name\":%s,\"driver\":%s,"
-                        "\"capabilities\":{\"baseline\":%s,\"esimd\":%s,\"matrix\":%s,\"local_memory\":%llu,\"max_work_group\":%llu}}\n",
-                selected, info.vendor_id, info.device_id, info.integrated ? "true" : "false", quoted(info.architecture).c_str(),
-                quoted(info.adapter_luid).c_str(), info.adapter_node_mask, quoted(info.name).c_str(), quoted(info.driver).c_str(),
-                baseline_limitation(info.capabilities) ? "false" : "true", info.capabilities.esimd ? "true" : "false",
-                info.capabilities.matrix ? "true" : "false", (unsigned long long)info.capabilities.local_memory,
-                (unsigned long long)info.capabilities.max_work_group);
-            return 0;
-        }
+        if (strata::intel::print_device_report_if_requested(argc, argv)) return 0;
         std::string path, token_list, token_file, dump_path;
         int count = 32, context = 0, device = 0, chunk = 128, mtp_depth = 0, draft_vocab = 0;
         bool serve = false, use_graph = true, profiling = false, prefill_xmx = false, prefill_npu = false, prefill_mkl = false, decode_dp4a = false, verify_xmx = false, kv_int8 = false, prefill_int8_xmx = false, vocab_xmx = false, verify_mkl_attention = false, stochastic_mtp = false, expert_layout = false, device_state = false, verify_graph = false, dense_layout = false, dense_split_k = false, experimental_tiel = false, experimental_clover = false, explicit_kv = false, vision = false;
@@ -1770,7 +1737,7 @@ int main(int argc, char** argv) {
                 constexpr const char* aot_target = "";
 #endif
                 std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],\"kv_types\":[\"fp32\",\"int8\"],\"images\":true,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"vision_max_embedding_bytes\":268435456,\"mtp\":true,\"experimental_mtp_max_depth\":7,\"serve\":true,"
-                            "\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
+                            "\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
                             "\"experimental_model_contracts\":{\"clover-35b-a3b-preview\":{\"version\":2,\"architecture\":\"clover_moe\",\"kv_types\":[\"int8\"],\"mtp\":false,\"experimental_mtp_max_depth\":0,\"images\":true,\"thinking\":\"on_off\",\"mode\":\"causal_d0\",\"context_max\":131072}},"
                             "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                             "\"weight_types\":{\"scalar\":[0,1,8,10,11,14,18,21,22,23,30],\"dp4a\":[8,10,11,14,18,21,22,23],\"int8_xmx\":%s}}\n",

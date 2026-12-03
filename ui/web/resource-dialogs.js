@@ -19,12 +19,14 @@
     countStep: "{n} experts per step",
     placementNote: "Applying reloads the current model. Available VRAM and the model’s placement granularity can limit the actual number of GPU-resident experts.",
     placementDisabled: "Expert placement cannot be adjusted right now.", apply: "Apply and reload", applying: "Reloading model…", applied: "Expert placement updated.",
-    intelMemoryTitle: "Memory for Windows", intelMemoryDescription: "Leaving more memory available helps other apps run and can reduce how much text the AI can handle at once (its context limit).",
+    allocationTitle: "Memory for TinyStrata",
+    intelMemoryDescription: "Giving TinyStrata more memory can support longer conversations and leaves less memory for other apps.",
     intelMemoryValue: "{n} GB", intelMemoryUpdate: "Update TinyStrata to change this setting.",
     intelMemoryTotal: "/ {n} GB total",
-    intelMemoryBudgetLabel: "Estimated GPU memory for conversation",
-    intelMemoryBudgetValue: "{available} / {total} GB",
-    intelMemoryBudgetHint: "Available after your selection, out of the memory available before the Windows reserve.",
+    allocationFixed: "{n} GB fixed",
+    allocationMax: "{n} GB max",
+    allocationUnavailable: "The available memory couldn't be measured.",
+    allocationAtLimit: "TinyStrata is at its memory limit.",
     intelMemoryReadFailed: "Couldn't read the setting. Try reopening this window.",
     intelMemorySaveFailed: "Couldn't save the setting. Try again.",
     intelMemoryApplying: "Applying…", intelMemorySaved: "Saved.", applySetting: "Apply",
@@ -45,17 +47,14 @@
     if (!finite(value?.used) || !finite(value?.total) || value.used < 0 || value.total <= 0) return null;
     return {used: value.used, total: value.total, available: Math.max(0, value.total - value.used), pct: Math.max(0, Math.min(100, value.used / value.total * 100))};
   }
-  function intelMemoryBudget(sample, gib) {
-    const {available, reserved, limit} = sample || {};
-    if (!finite(gib) || !finite(available) || available <= 0 || !finite(reserved) || reserved <= 0 ||
-        (limit !== null && (!finite(limit) || limit < available))) return null;
-    const requested = gib * GiB;
-    if (available === limit) {
-      // The observed GPU ceiling hides how much additional host memory exists.
-      return requested <= reserved ? {available, total: available} : null;
-    }
-    const host = available + reserved, gpu = limit ?? Infinity;
-    return {available: Math.min(Math.max(0, host - requested), gpu), total: Math.min(host, gpu)};
+  function intelAllocation(sample) {
+    const {host_available_bytes: host, gpu_limit_bytes: limit} = sample || {};
+    if (!finite(host) || host <= 0 || !finite(limit) || limit < -1) return null;
+    const gpu = limit === -1 ? Infinity : limit, total = Math.min(host, gpu);
+    if (total <= 0) return null;
+    const points = [5, 4, 3, 2, 1].map(gib => ({gib, bytes: Math.min(Math.max(0, host - gib * GiB), gpu)}));
+    const steps = points.filter((point, i) => i === 0 || point.bytes > points[i - 1].bytes);
+    return {total, points, steps};
   }
   function create(options) {
     if (!options || typeof options.getSnapshot !== "function") throw new TypeError("Resource dialogs need getSnapshot");
@@ -72,17 +71,20 @@
         <section data-placement hidden><h3 data-actual-label></h3><div class="resource-dialog__devices"><div><span data-gpu-label></span><strong data-gpu-actual>–</strong><small class="resource-dialog__device-share" data-gpu-share hidden></small></div><div><span data-cpu-label></span><strong data-cpu-actual>–</strong><small class="resource-dialog__device-share" data-cpu-share hidden></small></div></div><div class="resource-dialog__placement-track" aria-hidden="true"><span></span></div><p class="resource-dialog__requested"></p><fieldset class="resource-dialog__mode"><legend class="resource-dialog__sr-only"></legend><label><input type="radio" name="${id}-mode" value="auto"><span data-auto-label></span></label><label><input type="radio" name="${id}-mode" value="manual"><span data-manual-label></span></label></fieldset><div class="resource-dialog__range"><div><label id="${id}-target-label" for="${id}-range" data-target-label></label><input class="st-input resource-dialog__number" type="number" min="0" inputmode="numeric" aria-labelledby="${id}-target-label" aria-describedby="${id}-step" hidden><output for="${id}-range">–</output></div><input id="${id}-range" type="range" min="0" max="100" step="10" value="50"><div class="resource-dialog__range-ticks" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div></div><p class="resource-dialog__step" id="${id}-step" data-count-step hidden></p><p class="resource-dialog__note" data-placement-note></p></section>
         <section data-intel-memory hidden><div class="resource-dialog__range">
           <div class="resource-dialog__memory-capacity"><output class="resource-dialog__memory-value" for="${id}-intel-memory" data-intel-memory-value>–</output><span data-intel-memory-total hidden></span></div>
-          <input id="${id}-intel-memory" data-intel-memory-range type="range" min="1" max="5" step="1" value="4" aria-labelledby="${id}-title">
-          <div class="resource-dialog__range-ticks" aria-hidden="true"><span>1 GB</span><span>5 GB</span></div>
-        </div><div class="resource-dialog__memory-budget" data-intel-memory-budget hidden><span></span><strong></strong></div></section>
+          <div class="resource-dialog__allocation-scale" data-allocation-scale hidden>
+            <div class="resource-dialog__allocation-track" aria-hidden="true"><span></span><span></span><span></span></div>
+            <input id="${id}-intel-memory" data-intel-memory-range type="range" step="any" aria-labelledby="${id}-title">
+          </div>
+          <div class="resource-dialog__range-ticks" data-allocation-limits aria-hidden="true" hidden><span data-allocation-min></span><span data-allocation-max></span></div>
+        </div></section>
         <p class="resource-dialog__status" role="status" aria-live="polite"></p><p class="resource-dialog__reason" hidden></p>
       </div><footer class="resource-dialog__actions"><button type="button" class="st-btn st-btn--secondary" data-close></button><button type="button" class="st-btn st-btn--primary" data-action></button></footer>`;
     doc.body.appendChild(dialog);
     const find = (selector) => dialog.querySelector(selector);
     const range = find('input[type="range"]'), numberInput = find('input[type="number"]'), modeInputs = [...dialog.querySelectorAll('input[type="radio"]')];
-    const intelRange = find("[data-intel-memory-range]");
+    const intelRange = find("[data-intel-memory-range]"), allocationScale = find("[data-allocation-scale]");
     let kind = "kv", opener = null, epoch = 0, snapshot = {}, cached = null, model = "", pending = false, reading = false, stopping = false;
-    let control = null, readControl = null, draft = null, dirty = false, status = null, failureText = "", lastSummary = "", progressText = "", countMode = null, numberEditing = false, dirtyBeforeNumber = false;
+    let control = null, readControl = null, draft = null, dirty = false, status = null, failureText = "", lastSummary = "", progressText = "", countMode = null, allocation = null, numberEditing = false, dirtyBeforeNumber = false;
     const text = (key, vars = {}) => {
       const fallback = COPY[key] || key;
       const value = options.tr ? options.tr(`resources.${key}`, fallback, vars) : fallback;
@@ -119,7 +121,7 @@
       dialog.dataset.kind = kind;
       find(".resource-dialog__model").hidden = intelMemory;
       find(".resource-dialog__model").textContent = intelMemory ? "" : model;
-      find(`#${id}-title`).textContent = text(kv ? "kvTitle" : intelMemory ? "intelMemoryTitle" : "placementTitle");
+      find(`#${id}-title`).textContent = text(kv ? "kvTitle" : intelMemory ? "allocationTitle" : "placementTitle");
       countMode = kind === "placement" && !fixed ? countGeometry(data) : null;
       find(`#${id}-description`).textContent = fixed ? data.reason || text("fixedPolicy") :
         text(kv ? "kvDescription" : intelMemory ? "intelMemoryDescription" : countMode ? "countDescription" : "placementDescription");
@@ -152,28 +154,36 @@
         const summary = find(".resource-dialog__summary"); summary.hidden = !lastSummary;
         summary.querySelector("summary").textContent = text("summary"); summary.querySelector("div").textContent = lastSummary;
       } else if (intelMemory) {
-        const saved = Number.isInteger(data.gib) && data.gib >= 1 && data.gib <= 5 ? data.gib : null;
-        if (!dirty && !pending) draft = saved;
-        intelRange.value = String(draft ?? 4);
-        intelRange.disabled = pending || reading || busy || data.supported !== true || saved == null;
-        const value = draft == null ? "" : text("intelMemoryValue", {n: number(draft)});
-        if (value) intelRange.setAttribute("aria-valuetext", value);
-        else intelRange.removeAttribute("aria-valuetext");
-        find("[data-intel-memory-value]").textContent = value || "–";
+        allocation = data.supported === true ? intelAllocation(data.allocation) : null;
+        const saved = allocation?.points.find(point => point.gib === data.gib);
+        if (!dirty && !pending) draft = saved?.gib ?? null;
+        const selected = allocation?.points.find(point => point.gib === draft);
+        const low = allocation?.steps[0].bytes, high = allocation?.steps.at(-1).bytes;
+        allocationScale.hidden = !selected;
+        allocationScale.dataset.adjustable = String(low !== high);
+        find("[data-allocation-limits]").hidden = !selected || low === high;
         const total = find("[data-intel-memory-total]");
-        total.hidden = !value || !finite(data.totalBytes) || data.totalBytes <= 0;
-        total.textContent = total.hidden ? "" : text("intelMemoryTotal", {n: memoryNumber(data.totalBytes)});
-        const estimate = data.supported === true ? intelMemoryBudget(data.gpuBudget, draft) : null;
-        const budget = find("[data-intel-memory-budget]");
-        budget.hidden = !estimate;
-        budget.title = text("intelMemoryBudgetHint");
-        budget.querySelector("span").textContent = text("intelMemoryBudgetLabel");
-        budget.querySelector("strong").textContent = estimate ? text("intelMemoryBudgetValue", {
-          available: memoryNumber(estimate.available), total: memoryNumber(estimate.total),
-        }) : "";
-        find("[data-action]").disabled = intelRange.disabled || !dirty || draft === saved || typeof options.onIntelMemory !== "function";
-        if (!reason && !reading && !failureText && intelRange.disabled && !pending && (data.supported !== true || saved == null))
-          reason = text(data.error || data.supported === true ? "intelMemoryReadFailed" : "intelMemoryUpdate");
+        total.hidden = !selected;
+        const value = selected ? text("intelMemoryValue", {n: memoryNumber(selected.bytes)}) : "";
+        find("[data-intel-memory-value]").textContent = value || "–";
+        total.textContent = selected ? text("intelMemoryTotal", {n: memoryNumber(allocation.total)}) : "";
+        intelRange.disabled = !selected || pending || reading || busy || low === high;
+        if (selected) {
+          intelRange.min = String(low); intelRange.max = String(high); intelRange.value = String(selected.bytes);
+          intelRange.setAttribute("aria-valuetext", value);
+          allocationScale.style.setProperty("--allocation-low", `${100 * low / allocation.total}%`);
+          allocationScale.style.setProperty("--allocation-high", `${100 * high / allocation.total}%`);
+          allocationScale.style.setProperty("--allocation-selected", `${100 * selected.bytes / allocation.total}%`);
+          find("[data-allocation-min]").textContent = text("allocationFixed", {n: memoryNumber(low)});
+          find("[data-allocation-max]").textContent = text("allocationMax", {n: memoryNumber(high)});
+        } else intelRange.removeAttribute("aria-valuetext");
+        find("[data-action]").disabled = intelRange.disabled || !dirty || selected?.bytes === saved?.bytes || typeof options.onIntelMemory !== "function";
+        if (!reason && !reading && !failureText && !pending) {
+          if (data.error) reason = text("intelMemoryReadFailed");
+          else if (data.supported !== true) reason = text("intelMemoryUpdate");
+          else if (!selected) reason = text("allocationUnavailable");
+          else if (low === high) reason = text("allocationAtLimit");
+        }
       } else {
         const gpu = percent(data.gpuPct), cpu = percent(data.cpuPct);
         find("[data-actual-label]").textContent = text(fixed ? "fixedPolicy" : "actual"); find("[data-gpu-label]").textContent = text("gpu"); find("[data-cpu-label]").textContent = text("cpu");
@@ -299,7 +309,28 @@
       draft = input.value === "auto" ? null : countMode ? targetCount(+range.value, countMode) : targetPercent(+(range.value || 50)); dirty = true; failureText = ""; status = null; render();
     }));
     range.addEventListener("input", () => {numberEditing = false; draft = countMode ? targetCount(+range.value, countMode) : targetPercent(+range.value); dirty = true; failureText = ""; status = null; render();});
-    intelRange.addEventListener("input", () => {draft = +intelRange.value; dirty = true; failureText = ""; status = null; render();});
+    function pickAllocation(point) {
+      draft = point.gib; dirty = true; failureText = ""; status = null; render();
+    }
+    intelRange.addEventListener("input", () => {
+      if (intelRange.disabled || !allocation) return;
+      const requested = +intelRange.value;
+      const nearest = allocation.steps.reduce((best, step) =>
+        Math.abs(requested - step.bytes) < Math.abs(requested - best.bytes) ? step : best);
+      pickAllocation(nearest);
+    });
+    intelRange.addEventListener("keydown", (event) => {
+      if (intelRange.disabled || !allocation) return;
+      const directions = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1};
+      const {steps} = allocation, current = steps.findIndex(step => step.bytes === +intelRange.value);
+      let target = current;
+      if (event.key === "Home") target = 0;
+      else if (event.key === "End") target = steps.length - 1;
+      else if (Object.hasOwn(directions, event.key)) target = Math.max(0, Math.min(steps.length - 1, current + directions[event.key]));
+      else return;
+      event.preventDefault();
+      if (target !== current) pickAllocation(steps[target]);
+    });
     function commitNumber() {
       if (!numberEditing || !countMode) return true;
       const raw = numberInput.value.trim(), value = Number(raw);
@@ -316,7 +347,7 @@
       destroy: () => {if (pending && kind !== "kv") return false; close(); ++epoch; readControl?.abort(); control?.abort(); dialog.remove(); return true;},
       get operation() { return pending ? kind : null; }, element: dialog};
   }
-  const api = {COPY, targetPercent, countGeometry, targetCount, usage, intelMemoryBudget, create};
+  const api = {COPY, targetPercent, countGeometry, targetCount, usage, intelAllocation, create};
   root.StrataResourceDialogs = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

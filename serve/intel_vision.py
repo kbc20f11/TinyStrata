@@ -6,27 +6,11 @@ nor KV; the encoder then warms and stays resident before native KV admission.
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 import re
-import subprocess
 
-
-def _report(executable, arguments, cfg, env):
-    result = subprocess.run([str(executable), *arguments], cwd=cfg.get("cwd") or None,
-                            env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                            text=True, encoding="utf-8", errors="strict", timeout=45,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if result.returncode or len(result.stdout) > 65536:
-        raise ValueError("The Intel image adapter/capability query failed")
-    try:
-        value = json.loads(result.stdout)
-    except (ValueError, TypeError) as error:
-        raise ValueError("The Intel image adapter query returned invalid metadata") from error
-    if not isinstance(value, dict):
-        raise ValueError("The Intel image adapter metadata must be an object")
-    return value
+from serve.intel_capabilities import query_runtime_report as _report
 
 
 def prepare_encoder(cfg, vision, env):

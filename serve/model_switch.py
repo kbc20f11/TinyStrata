@@ -85,7 +85,7 @@ MODEL_FIELDS = (
     'totals', 'last_timings', 'latencies', 'last_request_at', 'status',
     'vram_reserve', 'vram_reserve_asked', 'vision_held', 'last_image_at',
     'intel_gemma_mtp', 'intel_gemma_mtp_resolved',
-    'intel_memory_reserve_supported',
+    'intel_memory_reserve_supported', 'intel_allocation_budget_supported',
 )
 
 
@@ -553,7 +553,7 @@ class ModelSwitcher:
             raise ModelControlError(409, 'the model is busy')
         self.svc.fifo.release()
 
-    def memory_reserve(self):
+    def memory_reserve(self, *, probe_unloaded=True):
         with self._lock:
             self._open()
             supported = getattr(self.svc, 'intel_memory_reserve_supported', False)
@@ -565,13 +565,40 @@ class ModelSwitcher:
                         intel_memory_reserve.settings_path(self._config_path)))
             except OSError:
                 error = 'The Intel Windows memory reserve settings could not be read.'
-            return {'reserve': {'model': self.active_id,
-                                'supported': bool(supported and self._config_path is not None and error is None),
-                                'loaded': self.svc.loaded(),
-                                'gib': gib, 'default_gib': intel_memory_reserve.DEFAULT_GIB,
-                                'min_gib': intel_memory_reserve.MIN_GIB, 'max_gib': intel_memory_reserve.MAX_GIB,
-                                'pending_gib': self._reserve_pending, 'error': error},
-                    'operation': self.status()}
+            reserve = {'model': self.active_id,
+                       'supported': bool(supported and self._config_path is not None and error is None),
+                       'loaded': self.svc.loaded(),
+                       'gib': gib, 'default_gib': intel_memory_reserve.DEFAULT_GIB,
+                       'min_gib': intel_memory_reserve.MIN_GIB, 'max_gib': intel_memory_reserve.MAX_GIB,
+                       'pending_gib': self._reserve_pending, 'error': error}
+            result = {'reserve': reserve, 'operation': self.status()}
+            if not reserve['supported'] or self._busy:
+                return result
+            engine = self.svc.engine
+            if reserve['loaded']:
+                budget = intel_memory_reserve.allocation(getattr(engine, 'info', {}) or {})
+                if budget is not None:
+                    reserve['allocation'] = budget
+                return result
+            if (not probe_unloaded or not getattr(self.svc, 'intel_allocation_budget_supported', False) or
+                    self._requests or getattr(engine, 'starting', False) or self._download_active(self.active_id)):
+                return result
+            profile = self.profiles.get(self.active_id)
+
+        # A device query can initialize the driver. Keep it outside the model
+        # lock and discard its sample if the engine starts or changes.
+        try:
+            budget = intel_memory_reserve.probe_allocation(profile.config, self.api.child_env(profile.config))
+        except (OSError, ValueError):
+            budget = None
+        with self._lock:
+            if (self._busy or self.active_id != profile.id or self.svc.engine is not engine or
+                    self._requests or getattr(engine, 'starting', False) or self.svc.loaded() or
+                    self._download_active(self.active_id)):
+                return self.memory_reserve(probe_unloaded=False)
+            if budget is not None:
+                reserve['allocation'] = budget
+        return result
 
     def start_memory_reserve(self, model, gib):
         gib = intel_memory_reserve.require_gib(gib)
@@ -585,7 +612,7 @@ class ModelSwitcher:
             except OSError as error:
                 raise ModelControlError(409, 'The Intel Windows memory reserve settings could not be read') from error
             if intel_memory_reserve.value(previous_content) == gib:
-                return self.memory_reserve()
+                return self.memory_reserve(probe_unloaded=False)
             change = MemoryReserveChange(gib, path, previous_content)
             if not self.svc.model_available:
                 # A fresh installation has no engine to reload. The next
@@ -597,7 +624,7 @@ class ModelSwitcher:
                 self._state, self._phase = 'ready', 'ready'
                 self._target, self._error, self._rollback = self.active_id, None, None
                 self._started = self._finished = time.time()
-                return self.memory_reserve()
+                return self.memory_reserve(probe_unloaded=False)
             self._reserve_pending = gib
             self._busy, self._state, self._phase = True, 'switching', 'preparing'
             self._target, self._error, self._rollback = self.active_id, None, None
@@ -605,7 +632,7 @@ class ModelSwitcher:
             self._worker = threading.Thread(target=self._switch, args=(self.active_id,),
                                             kwargs={'reserve': change}, name='intel-memory-reserve', daemon=True)
             self._worker.start()
-            return self.memory_reserve()
+            return self.memory_reserve(probe_unloaded=False)
 
     def _start_expert_placement(self, model, choice, *, mode) -> dict:
         if getattr(self, '_intel', False):

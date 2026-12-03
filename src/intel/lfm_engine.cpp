@@ -149,7 +149,7 @@ public:
 #endif
         try{
             ExecutionRequest loading;
-            weights_=WeightStore::load_validated(q_,path,memory,[&](const strata::GgufModel& model){geometry_=LfmGeometry::validate(model);});
+            weights_=WeightStore::load_validated(q_,path,memory,[&](const strata::GgufModel& model){geometry_=LfmGeometry::validate(model);},true);
             const auto& g=geometry_;context_policy::LfmSpec context_shape;
             context_shape.chunk=chunk_;context_shape.mkl=mkl;context_shape.q4_dp4a=q4_auxiliary;context_shape.pv_split=pv_split;
             const auto remaining=memory_budget(device_);
@@ -382,7 +382,7 @@ int main(int argc,char** argv){try{
             std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],"
                 "\"experimental_models\":[\"lfm2.5-24b-a2b\"],\"experimental_profiles\":%s,"
                 "\"experimental_model_contracts\":{\"lfm2.5-24b-a2b\":{\"version\":1,\"architecture\":\"lfm2moe\",\"kv_types\":[\"int8\"],\"mtp\":false,\"experimental_mtp_max_depth\":0,\"images\":false,\"thinking\":\"mandatory\",\"mode\":\"target_only\",\"context_max\":131072}},"
-                "\"kv_types\":[\"int8\"],\"images\":false,\"mtp\":false,\"experimental_mtp_max_depth\":0,\"serve\":true,\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"max_context\":131072,\"mandatory_thinking\":true,"
+                "\"kv_types\":[\"int8\"],\"images\":false,\"mtp\":false,\"experimental_mtp_max_depth\":0,\"serve\":true,\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":131072,\"mandatory_thinking\":true,"
                 "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                 "\"weight_types\":{\"scalar\":[0,12,14],\"dp4a\":[12],\"int8_xmx\":[]}}\n",profiles,mkl,xmx,aot);
             return 0;

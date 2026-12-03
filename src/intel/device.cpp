@@ -19,19 +19,22 @@ bool print_device_report_if_requested(int argc, char** argv) {
     if (argc <= 1 || !std::any_of(argv + 1, argv + argc,
         [](const char* arg) { return std::string(arg) == "--device-info"; })) return false;
     unsigned selected = 0;
+    bool report_budget = false;
     for (int i = 1; i < argc; ++i) {
         const std::string option(argv[i]);
         if (option == "--device-info") continue;
+        if (option == "--allocation-budget") { report_budget = true; continue; }
         if (option != "--device" || i + 1 >= argc)
-            throw std::runtime_error("--device-info accepts only an optional --device N");
+            throw std::runtime_error("--device-info accepts --device N and --allocation-budget");
         const std::string text(argv[++i]);
-        size_t end = 0;
-        const auto index = std::stoul(text, &end, 10);
-        if (end != text.size() || index > 1024)
+        if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos)
             throw std::runtime_error("Invalid Intel device index");
+        const auto index = std::stoul(text);
+        if (index > 1024) throw std::runtime_error("Invalid Intel device index");
         selected = unsigned(index);
     }
     const auto info = inspect_device(select_device(selected));
+    const auto budget = report_budget ? memory_budget(info) : MemoryBudget{};
     const auto quoted = [](const std::string& value) {
         constexpr char hex[] = "0123456789abcdef";
         std::string out = "\"";
@@ -44,12 +47,18 @@ bool print_device_report_if_requested(int argc, char** argv) {
     };
     std::printf("{\"schema\":1,\"backend\":\"sycl\",\"device_index\":%u,\"vendor_id\":%u,\"device_id\":%u,\"integrated\":%s,"
                 "\"architecture\":%s,\"adapter_luid\":%s,\"adapter_node_mask\":%u,\"name\":%s,\"driver\":%s,"
-                "\"capabilities\":{\"baseline\":%s,\"esimd\":%s,\"matrix\":%s,\"local_memory\":%llu,\"max_work_group\":%llu}}\n",
+                "\"capabilities\":{\"baseline\":%s,\"esimd\":%s,\"matrix\":%s,\"local_memory\":%llu,\"max_work_group\":%llu}",
         selected, info.vendor_id, info.device_id, info.integrated ? "true" : "false", quoted(info.architecture).c_str(),
         quoted(info.adapter_luid).c_str(), info.adapter_node_mask, quoted(info.name).c_str(), quoted(info.driver).c_str(),
         baseline_limitation(info.capabilities) ? "false" : "true", info.capabilities.esimd ? "true" : "false",
         info.capabilities.matrix ? "true" : "false", (unsigned long long)info.capabilities.local_memory,
         (unsigned long long)info.capabilities.max_work_group);
+    if (report_budget) {
+        std::printf(",\"allocation_host_available_bytes\":%llu,\"allocation_gpu_limit_bytes\":%lld",
+            static_cast<unsigned long long>(system_memory_available(budget)),
+            static_cast<long long>(uma_gpu_allocation_limit(budget)));
+    }
+    std::puts("}");
     return true;
 }
 sycl::device select_device(unsigned index) {
@@ -193,6 +202,12 @@ MemoryBudget memory_budget(const DeviceInfo& device) {
         out.wddm_nonlocal_available = video.Budget > video.CurrentUsage ? video.Budget - video.CurrentUsage : 0;
     }
     return out;
+}
+void print_allocation_budget(const MemoryBudget& memory) {
+    std::printf("INFO allocation_host_available_bytes=%llu allocation_gpu_limit_bytes=%lld\n",
+        static_cast<unsigned long long>(system_memory_available(memory)),
+        static_cast<long long>(uma_gpu_allocation_limit(memory)));
+    std::fflush(stdout);
 }
 void print_memory(const char* stage, const DeviceInfo& d) {
     const auto m = memory_budget(d);

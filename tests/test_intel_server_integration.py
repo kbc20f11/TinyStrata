@@ -516,6 +516,41 @@ class IntelServerIntegration(unittest.TestCase):
         self.assertEqual(status["reserve"]["gib"], 1)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_windows_memory_allocation_prefers_loaded_startup_and_skips_legacy_probe(self):
+        svc = self.service()
+        svc.intel_memory_reserve_supported = True
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        with patch.object(intel_memory_reserve, "probe_allocation",
+                          return_value={"host_available_bytes": 17 * 2 ** 30, "gpu_limit_bytes": -1}) as probe:
+            self.assertNotIn("allocation", control.memory_reserve()["reserve"])
+            svc.engine.info.update(allocation_host_available_bytes=18 * 2 ** 30, allocation_gpu_limit_bytes=0)
+            self.assertEqual(control.memory_reserve()["reserve"]["allocation"],
+                             {"host_available_bytes": 18 * 2 ** 30, "gpu_limit_bytes": 0})
+            svc.engine.alive.return_value = False
+            self.assertNotIn("allocation", control.memory_reserve()["reserve"])
+            probe.assert_not_called()
+            svc.intel_allocation_budget_supported = True
+            self.assertEqual(control.memory_reserve()["reserve"]["allocation"],
+                             {"host_available_bytes": 17 * 2 ** 30, "gpu_limit_bytes": -1})
+            probe.assert_called_once()
+
+    def test_windows_memory_allocation_probes_the_configured_device_and_refreshes(self):
+        cfg = deepcopy(self.cfg)
+        cfg["gpu"] = 1
+        env = {"ONEAPI_DEVICE_SELECTOR": "level_zero:gpu"}
+        report = {"allocation_host_available_bytes": 20 * 2 ** 30, "allocation_gpu_limit_bytes": -1}
+        with patch.object(intel_capabilities, "query_runtime_report", return_value=report) as query, \
+             patch.object(intel_memory_reserve.time, "monotonic", return_value=101) as time_now:
+            budget = intel_memory_reserve.probe_allocation(cfg, env)
+            self.assertEqual(budget, {"host_available_bytes": 20 * 2 ** 30, "gpu_limit_bytes": -1})
+            self.assertEqual(intel_memory_reserve.probe_allocation(cfg, env), budget)
+            query.assert_called_once_with(self.exe, ["--device-info", "--allocation-budget", "--device", "1"],
+                                          {"cwd": str(self.root)}, env, timeout=5)
+            query.return_value = {}
+            time_now.return_value += 5
+            self.assertIsNone(intel_memory_reserve.probe_allocation(cfg, env))
+            self.assertEqual(query.call_count, 2)
+
     def test_windows_memory_reserve_restores_saved_value_when_publication_fails(self):
         svc = self.service()
         svc.intel_memory_reserve_supported = True

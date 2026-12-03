@@ -612,7 +612,7 @@ function renderPlacement(m) {
     : modelSwitching ? tr("model.switching", "Switching model…")
     : unloaded ? tr("placement.unloaded", "Load a model to see its expert placement.")
     : tr("placement.unavailable", "Placement data is unavailable.");
-  const action = intelMemory ? tr("resources.intelMemoryTitle", "Memory for Windows") : "";
+  const action = intelMemory ? tr("resources.allocationTitle", "Memory for TinyStrata") : "";
   el.title = [detail, note, action].filter(Boolean).join("\n");
   el.setAttribute("aria-label", action || (sample ? `${label}: GPU ${fmt(sample.gpuPct, 1)}%, CPU ${fmt(sample.cpuPct, 1)}%. ${note}` : `${label}: ${detail}`));
 }
