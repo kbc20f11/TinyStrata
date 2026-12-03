@@ -13,7 +13,7 @@ RTX PRO 4000 Blackwell SFF 24 GB, driver 597.30, native CUDA build from `0b8f14a
 | Virtual 16 GB | INT8 | 62.44 | 2,291.21 | 2,091.50 |
 | Virtual 16 GB | FP8 | 62.91 | 2,308.78 | 2,196.64 |
 
-Both formats extracted all seven facts from the 16,423-token dispatch ledger at both capacities. They also read the codes on two different images, rejected a malformed image with HTTP 400, and answered the corrected retry. The managed CUDA profile selects FP8 on Ada and newer at 256K with 15–25 GiB of installed VRAM and a supported native kernel. The CUDA performance measurements in this comparison are from Blackwell.
+Both formats extracted all seven facts from the 16,423-token dispatch ledger at both capacities. They also read the codes on two different images, rejected a malformed image with HTTP 400, and answered the corrected retry. The managed CUDA policy introduced after this comparison initially selected FP8 on Ada and newer at 256K with 15–25 GiB of installed VRAM and a supported native kernel. The CUDA performance measurements in this comparison are from Blackwell.
 
 ## English
 

@@ -71,7 +71,7 @@ Gemma HIP and CUDA batch up to 32 cached token/Expert pairs per launch. A [match
 
 Windows HIP also combines small Qwen-family routing transfers. A [matched-work development screen](results/hip-hybrid-publish-20261109.md) with a 6 GiB Expert budget measured short-generation gains of **26.17% for Qwen, 35.42% for causal Clover and 23.84% for Tiel**, with matching output tokens and Expert work. A smaller 4 GiB Qwen budget improved 18.07%. These are development measurements, separate from the standard v1 tables. `TINYSTRATA_HYBRID_PUBLISH=0` retains the old DMA path; CUDA and other OS defaults remain unchanged.
 
-Managed Clover defaults to causal decoding without drafts, D0, and `STRATA_IQ_MT_MIN=1`. Its CUDA profile uses native FP8 KV at 256K on Ada and newer cards with 15–25 GiB of installed VRAM when the kernel is available, and INT8 in the other CUDA conditions. The HIP profile uses INT8. Exact D3 is optional. The fixed v1 benchmark uses causal D0 and INT8 KV. [Blackwell KV comparison](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
+Managed Clover defaults to causal decoding without drafts, D0, and `STRATA_IQ_MT_MIN=1`. Its CUDA profile uses native FP8 KV on Ada and newer cards when the kernel is available, and INT8 in the other CUDA conditions. The HIP profile uses INT8. Exact D3 is optional. The fixed v1 benchmark uses causal D0 and INT8 KV. [Blackwell KV comparison](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
 
 Native LowConfidence block diffusion has its own benchmark.
 
@@ -288,7 +288,7 @@ Gemma の HIP・CUDA 経路は、キャッシュ済み token／Expert を最大3
 
 Windows HIP では Qwen 系の小さいルーティング転送もまとめます。6 GiB Expert 配置による[同一処理の開発時比較](results/hip-hybrid-publish-20261109.md)で、短文生成は **Qwen +26.17%、Clover 因果 +35.42%、Tiel +23.84%**となり、出力トークン・Expert 処理件数が一致しました。Qwen の4 GiB配置でも18.07%改善しました。標準 v1 表とは別枠の結果です。`TINYSTRATA_HYBRID_PUBLISH=0` で従来 DMA に戻せます。CUDA と他 OS の既定は維持します。
 
-Clover のアプリの既定はドラフトを使わない因果生成 D0 と `STRATA_IQ_MT_MIN=1` です。CUDAでは Ada以降・搭載VRAM 15〜25 GiB・256Kで対応カーネルが利用できる場合にネイティブFP8 KVを選び、それ以外のCUDA条件とHIPではINT8を選びます。exact D3 は任意選択です。固定 v1 では因果生成 D0・INT8 KV を使用します。 [BlackwellのKV比較](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
+Clover のアプリの既定はドラフトを使わない因果生成 D0 と `STRATA_IQ_MT_MIN=1` です。CUDAでは Ada以降で対応カーネルが利用できる場合にネイティブFP8 KVを選び、それ以外のCUDA条件とHIPではINT8を選びます。exact D3 は任意選択です。固定 v1 では因果生成 D0・INT8 KV を使用します。 [BlackwellのKV比較](results/rtx-pro-4000-blackwell-sff.md#clover-kv-follow-up-2026-12-02)
 
 LowConfidence 方式のネイティブなブロック拡散は専用の条件で測定します。
 

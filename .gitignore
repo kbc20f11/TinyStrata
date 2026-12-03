@@ -10,6 +10,7 @@
 /.github/workflows/**
 !/.github/workflows/tests.yml
 !/.github/workflows/install-script.yml
+!/.github/workflows/windows-api-runtime.yml
 !/docs/
 /docs/**
 !/docs/development-memory.md
@@ -32,6 +33,19 @@
 !/run-api.bat
 !/run-ui.bat
 !/run.py
+!/installer/
+/installer/**
+!/installer/TinyStrataSetup.iss
+!/installer/install-runtime.ps1
+!/installer/start-api.cmd
+!/installer/portable_api.py
+!/installer/portable_hip.py
+!/installer/portable_intel.py
+!/scripts/
+/scripts/**
+!/scripts/package-windows-api.py
+!/scripts/package-windows-gpu-api.py
+!/scripts/build-windows-setup.ps1
 !/assets/
 !/benchmark/
 !/cmake/
@@ -45,6 +59,7 @@
 # Keep only the public regression tests, not local test artifacts.
 /tests/**
 !/tests/test_model_download_ranges.py
+!/tests/test_package_windows_api.py
 !/tests/intel-memory-policy.cpp
 !/tests/intel-speculative-distribution.cpp
 !/tests/intel-draft-vocabulary.cpp
@@ -180,6 +195,11 @@
 !/assets/memory-sharing.png
 !/assets/automatic-settings.png
 /cmake/**
+!/cmake/build-windows-cuda.ps1
+!/cmake/build-windows-hip.ps1
+!/cmake/stage-windows-intel-api.ps1
+!/cmake/windows-api-hip.json
+!/cmake/windows-api-cuda.json
 !/cmake/install-intel-ui-runtimes.ps1
 !/cmake/**/
 !/cmake/**/*.cmake

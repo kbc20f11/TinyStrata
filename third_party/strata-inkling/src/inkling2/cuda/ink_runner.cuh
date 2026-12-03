@@ -12,6 +12,7 @@
 #include "ink_moe_cuda.cuh"
 
 #include "strata/artifact/strata_reader.hpp"
+#include "strata/core/ink_caps.hpp"
 #include "strata/core/ink_kv_grow.hpp"
 #include "strata/core/ink_kv_reserve.hpp"
 
@@ -2496,7 +2497,7 @@ struct InkCudaRunner {
     }
 
     void init_kv_loans() {
-        const bool fp8_loan = kv_dtype == InkKvDtype::FP8 && m.sm_cc == 120;
+        const bool fp8_loan = kv_dtype == InkKvDtype::FP8 && strata::core::ink_cap_native_fp8(m.sm_cc);
         if (max_slots != 1 || (kv_dtype != InkKvDtype::FP16 && !fp8_loan) ||
             kv_host_ctx != 0 || kv_dev_ctx != max_ctx ||
             m.ls_active || m.ep2_active || !m.hybrid.tier_on || !m.hybrid.sec4_is_pinned) return;

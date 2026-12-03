@@ -1,0 +1,12 @@
+{
+  "nvcc": "13.2.86",
+  "architectures": ["86", "89", "120"],
+  "binaries": {
+    "tinystrata.exe": ["86", "89", "120", "120a"],
+    "tinystrata-gemma4.exe": ["86", "89", "120"],
+    "tinystrata-lfm2.exe": ["86", "89", "120"],
+    "tinystrata-inkling2.exe": ["86", "89", "120", "120a"],
+    "tinystrata-vision.exe": ["86", "89", "120a"],
+    "strata_kq.dll": ["86", "89", "120"]
+  }
+}

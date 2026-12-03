@@ -48,7 +48,7 @@ class RuntimeFiles(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="tinystrata-hip-runtime-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.engine = self.root / "engine"
         self.sdk = self.root / "new SDK"
         self.old_sdk = self.root / "old SDK"
@@ -90,6 +90,25 @@ class RuntimeFiles(unittest.TestCase):
         self.assertTrue(runtime.managed)
         self.assertEqual(runtime.dll, str(self.engine / "amdhip64_7.dll"))
         self.assertEqual(runtime.directories, (str(self.sdk),))
+
+    def test_portable_bundle_uses_the_relocated_private_sdk(self):
+        manifest = self.bundle()
+        sdk = self.engine / "hip-sdk" / "bin"
+        shutil.copytree(self.sdk, sdk)
+        manifest.update(schema=2, sdk_root="hip-sdk", lib_dirs=["hip-sdk/bin"])
+        for dependency in manifest["dependencies"]:
+            dependency["path"] = Path(dependency["path"]).name
+        self.save_manifest(manifest)
+        moved = self.root / "移動 先"
+        self.engine.rename(moved)
+        runtime = resolve_hip_runtime(moved / self.exe.name)
+        self.assertTrue(runtime.managed)
+        self.assertEqual(runtime.directories, (str(moved / "hip-sdk/bin"),))
+
+        manifest["lib_dirs"] = ["../new SDK"]
+        (moved / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(HipRuntimeError, "Invalid portable HIP SDK layout"):
+            resolve_hip_runtime(moved / self.exe.name)
 
     def test_native_proof_is_exactly_bound_to_verified_core_set(self):
         manifest = self.bundle()

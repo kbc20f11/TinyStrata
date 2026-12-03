@@ -117,7 +117,7 @@ function Expand-TinyStrataIntelRuntimeArchive {
 
 function Receive-TinyStrataIntelRuntime {
     param([string]$CatalogPath, [string]$CacheRoot, [string]$Profile = 'b390-qwen36', [string]$Model,
-          [AllowEmptyString()][string]$AotTarget = 'intel_gpu_ptl_h')
+          [AllowEmptyString()][string]$AotTarget = 'intel_gpu_ptl_h', [string]$StageDirectory)
     $artifact = Get-TinyStrataIntelRuntimeArtifact -CatalogPath $CatalogPath -Profile $Profile -Model $Model -AotTarget $AotTarget
     # Keep extraction paths within Windows PowerShell5/.NET Framework limits.
     # Cache filenames still retain/verify the full SHA; folder prefixes are not
@@ -125,12 +125,14 @@ function Receive-TinyStrataIntelRuntime {
     $cache = Join-Path ([IO.Path]::GetFullPath($CacheRoot)) ('intel-' + $artifact.sha256.ToLowerInvariant().Substring(0,16))
     Assert-TinyStrataIntelUnlinkedPath $cache
     $archive = Join-Path $cache ($artifact.sha256.ToLowerInvariant() + '.zip')
+    Assert-TinyStrataIntelUnlinkedPath $archive
+    Assert-TinyStrataIntelUnlinkedPath ($archive + '.part')
     $null = Get-VerifiedDownload -Uri $artifact.url -Destination $archive -Sha256 $artifact.sha256
     if ((Get-Item -LiteralPath $archive).Length -ne [long]$artifact.bytes) { throw 'Intel runtime archive size does not match its pinned descriptor.' }
-    $destination = Join-Path $cache ('stage-' + [Guid]::NewGuid().ToString('N'))
-    $null = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $destination
+    if (-not $StageDirectory) { $StageDirectory = Join-Path $cache ('stage-' + [Guid]::NewGuid().ToString('N')) }
+    $destination = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $StageDirectory
     $plan = Get-TinyStrataIntelStagePlan $destination
     $exe = @($plan.Files | Where-Object {$_.RelativePath -eq 'tinystrata-intel.exe'})
     if ($plan.ManifestSha256 -ne $artifact.manifest_sha256 -or $exe.Count -ne 1 -or $exe[0].Sha256 -ne $artifact.executable_sha256) { throw 'Intel runtime archive manifest/executable does not match the pinned descriptor.' }
-    return [pscustomobject]@{ StageDirectory=$destination; Artifact=$artifact }
+    return [pscustomobject]@{ StageDirectory=$destination; Artifact=$artifact; Plan=$plan }
 }

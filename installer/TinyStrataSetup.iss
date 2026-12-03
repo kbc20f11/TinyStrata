@@ -1,0 +1,561 @@
+#define KitName "TinyStrata API (Beta)"
+#define SetupVersion "2026.12.3-beta.5"
+#define RuntimeZip "TinyStrata-api-windows-x64-cuda-beta-ac8199f.zip"
+#define RuntimeUrl "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/" + RuntimeZip
+#define RuntimeSha256 "138e4d3b62462d12002ed20747b5f5dfd55b221c8e15604a6bdc187e869d8fa0"
+#define RuntimeBytes 691622199
+#define RuntimeUnpackedBytes 1020928751
+#define HipSdkTemporaryBytes 3221225472
+
+#ifndef HipRuntimeZip
+#define HipRuntimeZip ""
+#endif
+#ifndef HipRuntimeUrl
+#define HipRuntimeUrl ""
+#endif
+#ifndef HipRuntimeSha256
+#define HipRuntimeSha256 ""
+#endif
+#ifndef HipRuntimeBytes
+#define HipRuntimeBytes 0
+#endif
+#ifndef HipRuntimeUnpackedBytes
+#define HipRuntimeUnpackedBytes 0
+#endif
+
+#ifndef IntelRuntimeZip
+#define IntelRuntimeZip ""
+#endif
+#ifndef IntelRuntimeUrl
+#define IntelRuntimeUrl ""
+#endif
+#ifndef IntelRuntimeSha256
+#define IntelRuntimeSha256 ""
+#endif
+#ifndef IntelRuntimeBytes
+#define IntelRuntimeBytes 0
+#endif
+#ifndef IntelRuntimeUnpackedBytes
+#define IntelRuntimeUnpackedBytes 0
+#endif
+
+[Setup]
+AppId={{E3180469-CB5E-4207-8D15-275FAC780B94}
+AppName={#KitName}
+AppVersion={#SetupVersion}
+AppVerName={#KitName}
+AppPublisher=TinyStrata
+AppPublisherURL=https://github.com/kbc20f11/TinyStrata
+VersionInfoVersion=2026.12.3.5
+DefaultDirName={code:GetDefaultRuntimeFolder}
+DefaultGroupName={code:GetDefaultGroupName}
+DisableWelcomePage=no
+DisableDirPage=no
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible and not arm64
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+Uninstallable=no
+UsePreviousAppDir=no
+CloseApplications=no
+RestartApplications=no
+OutputDir=output
+OutputBaseFilename=TinyStrataSetup
+SetupIconFile=..\ui\web\terminal-logo.ico
+SetupLogging=yes
+WizardStyle=modern
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[Messages]
+english.WelcomeLabel1=TinyStrata API (Beta)
+japanese.WelcomeLabel1=TinyStrata API（ベータ）
+english.WelcomeLabel2=Setup installs the runtime for your GPU.%n%nYou can add models later through your client.
+japanese.WelcomeLabel2=お使いのGPUに合ったランタイムをインストールします。%n%nモデルは導入後にクライアントから追加できます。
+
+[CustomMessages]
+english.AvitoDestinationHint=Choose the installation folder. To update AVITO's bundled API, select AVITO's runtime\tinystrata folder.
+japanese.AvitoDestinationHint=インストール先を選んでください。AVITO同梱版を更新する場合は、AVITOの runtime\tinystrata を指定します。
+english.DetectedGpu=Detected GPU: %1
+japanese.DetectedGpu=検出したGPU：%1
+english.RuntimeBackend=Runtime: %1
+japanese.RuntimeBackend=ランタイム：%1
+english.AvitoFolderRequired=Select the AVITO runtime folder, such as AVITO\runtime\tinystrata.
+japanese.AvitoFolderRequired=AVITO\runtime\tinystrata など、AVITOのランタイムフォルダーを選んでください。
+english.AvitoCudaOnly=AVITO bundles the NVIDIA CUDA runtime. Choose a separate folder to install %1.
+japanese.AvitoCudaOnly=AVITO同梱版はNVIDIA CUDA向けです。%1のインストールには別のフォルダーを指定してください。
+english.DownloadSummary=Setup will download the required files.
+japanese.DownloadSummary=インストール時に必要なファイルをダウンロードします。
+english.DownloadSummarySize=Setup will download the required files (about %1 MB).
+japanese.DownloadSummarySize=インストール時に必要なファイルをダウンロードします（約%1 MB）。
+english.HipSdkDownload=Setup may also download the HIP runtime directly from AMD (about 1.3 GB).
+japanese.HipSdkDownload=必要に応じてAMDからHIPランタイム（約1.3 GB）もダウンロードします。
+english.LocalSummary=Installer package: %1
+japanese.LocalSummary=使用するインストール用ファイル：%1
+english.LocalRequired=This test setup requires %1. Extract the runtime ZIP from the Actions download and select that ZIP here.
+japanese.LocalRequired=このテスト版では %1 が必要です。Actionsから取得したファイルを展開し、中にあるZIPを選んでください。
+english.LocalRequiredSilent=Pass the installer package %1 with /ZIP to continue.
+japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファイル %1 を指定してください。
+english.UnsupportedGpu=Setup could not find a supported GPU. Check that the graphics driver is installed. This beta supports NVIDIA CUDA, AMD Radeon RDNA 4, and Intel Arc B390.
+japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。このベータ版はNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390に対応します。
+english.InvalidBackend=The /BACKEND option accepts cuda, hip, or sycl.
+japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
+english.PackageUnavailable=This installer has no %1 package. Get a setup and package for your GPU from TinyStrata Releases.
+japanese.PackageUnavailable=このセットアップには%1のパッケージがありません。TinyStrataのリリースページから、お使いのGPUに合うセットアップとパッケージを入手してください。
+english.DiskSpaceRequired=Free up at least %1 MB on the installation drive before continuing.
+japanese.DiskSpaceRequired=インストール先のドライブに少なくとも %1 MB の空き容量を確保してください。
+english.DiskSpaceSummary=The installed runtime needs about %1 MB of disk space.
+japanese.DiskSpaceSummary=ランタイムのインストールに約 %1 MB の空き容量が必要です。
+english.HipDiskSpaceSummary=Setup needs about %1 MB free for the runtime and temporary files.
+japanese.HipDiskSpaceSummary=ランタイムと一時ファイルに約 %1 MB の空き容量が必要です。
+english.ChooseLocalPackage=Select installer package…
+japanese.ChooseLocalPackage=インストール用ファイルを選択…
+english.ChangeLocalPackage=Choose a different file…
+japanese.ChangeLocalPackage=ファイルを変更…
+english.LocalTitle=Select the installer package for this beta
+japanese.LocalTitle=このベータ版のインストール用ファイルを選択
+english.LocalFilter=TinyStrata installer package
+japanese.LocalFilter=TinyStrataのインストール用ファイル
+english.DownloadTitle=Downloading the runtime
+japanese.DownloadTitle=ランタイムをダウンロード中
+english.DownloadDescription=Downloading the package for your GPU from GitHub.
+japanese.DownloadDescription=お使いのGPU用のパッケージをGitHubから取得しています。
+english.DownloadCancelled=The runtime download was cancelled.
+japanese.DownloadCancelled=ランタイムのダウンロードをキャンセルしました。
+english.DownloadError=The download failed. Check your internet connection and try again.
+japanese.DownloadError=ダウンロードできませんでした。インターネット接続を確認して、もう一度お試しください。
+english.PreparingTitle=Installing the runtime
+japanese.PreparingTitle=ランタイムをインストール中
+english.PreparingDescription=Verifying and unpacking the package, then checking API startup.
+japanese.PreparingDescription=ZIPを検証・展開し、APIの起動を確認しています。
+english.MissingZip=The selected file could not be found. Choose it again.
+japanese.MissingZip=選んだファイルが見つかりません。ファイルを選び直してください。
+english.BadZip=The file does not match this installer. Choose %1.
+japanese.BadZip=選んだファイルはこのセットアップと一致しません。%1 を選んでください。
+english.InstallError=The runtime could not be installed.
+japanese.InstallError=ランタイムをインストールできませんでした。
+english.RuntimeBusy=Close TinyStrata and AVITO before updating this folder.
+japanese.RuntimeBusy=このフォルダを使用中のTinyStrataまたはAVITOを終了してから、更新してください。
+english.StartName=Start TinyStrata API (Beta)
+japanese.StartName=TinyStrata API（ベータ）を起動
+english.StartBackendName=Start TinyStrata %1 API (Beta)
+japanese.StartBackendName=TinyStrata %1 API（ベータ）を起動
+english.DesktopTask=Create a desktop shortcut
+japanese.DesktopTask=デスクトップにショートカットを作る
+
+[Files]
+Source: "install-runtime.ps1"; Flags: dontcopy
+Source: "start-api.cmd"; DestDir: "{app}"; Flags: ignoreversion; Check: IsStandaloneInstall
+Source: "..\ui\web\terminal-logo.ico"; DestDir: "{app}"; DestName: "tinystrata-api.ico"; Flags: ignoreversion; Check: IsStandaloneInstall
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:DesktopTask}"; Flags: unchecked; Check: IsStandaloneInstall
+
+[Icons]
+Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: IsStandaloneInstall
+Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Tasks: desktopicon; Check: IsStandaloneInstall
+
+[Code]
+var
+  LocalPackageLinks: TNewLinkLabel;
+  DownloadPage: TDownloadWizardPage;
+  InstallProgress: TOutputMarqueeProgressWizardPage;
+  SelectedZip, GpuName: String;
+  Backend, BackendName, BackendError, PackageZip, PackageUrl, PackageSha256: String;
+  PackageBytes, PackageUnpackedBytes: Int64;
+  BackendConfigured: Boolean;
+  ReadyDir, ReadyTasks, ReadySpace, ReadyNewLine: String;
+
+function AdapterPriority(const PciId: String): Integer;
+begin
+  Result := 0;
+  if Pos('PCI\VEN_10DE&', PciId) = 1 then
+    Result := 3
+  { Navi 48 (gfx1201) and Navi 44 (gfx1200) use the same HIP package. }
+  else if (Pos('PCI\VEN_1002&DEV_7550&', PciId) = 1) or
+          (Pos('PCI\VEN_1002&DEV_7551&', PciId) = 1) or
+          (Pos('PCI\VEN_1002&DEV_7590&', PciId) = 1) then
+    Result := 2
+  else if Pos('PCI\VEN_8086&DEV_B082&', PciId) = 1 then
+    Result := 1;
+end;
+
+function DetectBackend: String;
+var
+  Locator, Service, Adapters, Adapter: Variant;
+  Index, Priority, BestPriority: Integer;
+  PciId, Name: String;
+begin
+  Result := '';
+  BestPriority := 0;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Adapters := Service.ExecQuery('SELECT Name, PNPDeviceID FROM Win32_VideoController WHERE PNPDeviceID IS NOT NULL');
+    for Index := 0 to Adapters.Count - 1 do begin
+      Adapter := Adapters.ItemIndex(Index);
+      PciId := Adapter.PNPDeviceID;
+      Name := Adapter.Name;
+      Priority := AdapterPriority(UpperCase(PciId) + '&');
+      if (GpuName = '') or (Priority > BestPriority) then
+        GpuName := Name;
+      if Priority > BestPriority then
+        BestPriority := Priority;
+    end;
+  except
+    Log('Could not query the display adapter: ' + GetExceptionMessage);
+  end;
+  case BestPriority of
+    3: Result := 'cuda';
+    2: Result := 'hip';
+    1: Result := 'sycl';
+  end;
+end;
+
+procedure ConfigureBackend;
+var
+  RequestedBackend: String;
+begin
+  if BackendConfigured then
+    Exit;
+  BackendConfigured := True;
+  Backend := DetectBackend;
+  RequestedBackend := LowerCase(Trim(ExpandConstant('{param:BACKEND|}')));
+  if RequestedBackend <> '' then
+    Backend := RequestedBackend;
+
+  if Backend = 'cuda' then begin
+    BackendName := 'NVIDIA CUDA';
+    PackageZip := '{#RuntimeZip}';
+    PackageUrl := '{#RuntimeUrl}';
+    PackageSha256 := '{#RuntimeSha256}';
+    PackageBytes := {#RuntimeBytes};
+    PackageUnpackedBytes := {#RuntimeUnpackedBytes};
+  end else if Backend = 'hip' then begin
+    BackendName := 'AMD HIP';
+    PackageZip := '{#HipRuntimeZip}';
+    PackageUrl := '{#HipRuntimeUrl}';
+    PackageSha256 := '{#HipRuntimeSha256}';
+    PackageBytes := {#HipRuntimeBytes};
+    PackageUnpackedBytes := {#HipRuntimeUnpackedBytes};
+  end else if Backend = 'sycl' then begin
+    BackendName := 'Intel SYCL';
+    PackageZip := '{#IntelRuntimeZip}';
+    PackageUrl := '{#IntelRuntimeUrl}';
+    PackageSha256 := '{#IntelRuntimeSha256}';
+    PackageBytes := {#IntelRuntimeBytes};
+    PackageUnpackedBytes := {#IntelRuntimeUnpackedBytes};
+  end else if RequestedBackend <> '' then
+    BackendError := CustomMessage('InvalidBackend')
+  else
+    BackendError := CustomMessage('UnsupportedGpu');
+
+  if (BackendError = '') and ((PackageZip = '') or (Length(PackageSha256) <> 64)) then
+    BackendError := FmtMessage(CustomMessage('PackageUnavailable'), [BackendName]);
+  Log('Selected runtime: ' + Backend + ' (display adapter: ' + GpuName + ')');
+end;
+
+function GetDefaultRuntimeFolder(Param: String): String;
+begin
+  ConfigureBackend;
+  if Backend = 'hip' then
+    Result := ExpandConstant('{localappdata}\TinyStrata Radeon API Beta')
+  else if Backend = 'sycl' then
+    Result := ExpandConstant('{localappdata}\TinyStrata Intel API Beta')
+  else if Backend = 'cuda' then
+    Result := ExpandConstant('{localappdata}\TinyStrata CUDA API Beta')
+  else
+    Result := ExpandConstant('{localappdata}\TinyStrata API Beta');
+end;
+
+function GetDefaultGroupName(Param: String): String;
+begin
+  ConfigureBackend;
+  if Backend = 'hip' then
+    Result := 'TinyStrata Radeon API (Beta)'
+  else if Backend = 'sycl' then
+    Result := 'TinyStrata Intel API (Beta)'
+  else if Backend = 'cuda' then
+    Result := 'TinyStrata CUDA API (Beta)'
+  else
+    Result := '{#KitName}';
+end;
+
+function GetStartName(Param: String): String;
+begin
+  if Backend = 'hip' then
+    Result := FmtMessage(CustomMessage('StartBackendName'), ['Radeon'])
+  else if Backend = 'sycl' then
+    Result := FmtMessage(CustomMessage('StartBackendName'), ['Intel'])
+  else
+    Result := CustomMessage('StartName');
+end;
+
+function EndsWithPath(const Path, Suffix: String): Boolean;
+begin
+  Result := (Length(Path) >= Length(Suffix)) and
+    (CompareText(Copy(Path, Length(Path) - Length(Suffix) + 1, Length(Suffix)), Suffix) = 0);
+end;
+
+function IsStandaloneInstall: Boolean;
+var
+  Target: String;
+begin
+  Target := RemoveBackslashUnlessRoot(WizardDirValue);
+  Result := (ExpandConstant('{param:AVITO|0}') <> '1') and
+    not EndsWithPath(Target, '\runtime\tinystrata') and
+    not EndsWithPath(Target, '\runtime\bundled\tinystrata');
+end;
+
+function ReadySummary: String;
+var
+  PackageSummary: String;
+begin
+  Result := ReadyDir + ReadyNewLine + ReadyNewLine;
+  if BackendError <> '' then
+    PackageSummary := BackendError
+  else if SelectedZip <> '' then
+    PackageSummary := FmtMessage(CustomMessage('LocalSummary'), [ExtractFileName(SelectedZip)])
+  else if PackageUrl = '' then
+    PackageSummary := FmtMessage(CustomMessage('LocalRequired'), [PackageZip])
+  else if PackageBytes > 0 then
+    PackageSummary := FmtMessage(CustomMessage('DownloadSummarySize'), [IntToStr((PackageBytes + 500000) div 1000000)])
+  else
+    PackageSummary := CustomMessage('DownloadSummary');
+  Result := Result + ReadySpace + PackageSummary;
+  if (Backend = 'hip') and (BackendError = '') then
+    Result := Result + ReadyNewLine + ReadySpace + CustomMessage('HipSdkDownload');
+  if GpuName <> '' then
+    Result := Result + ReadyNewLine + ReadySpace + FmtMessage(CustomMessage('DetectedGpu'), [GpuName]);
+  if BackendName <> '' then
+    Result := Result + ReadyNewLine + ReadySpace + FmtMessage(CustomMessage('RuntimeBackend'), [BackendName]);
+  if ReadyTasks <> '' then
+    Result := Result + ReadyNewLine + ReadyNewLine + ReadyTasks;
+end;
+
+procedure UpdateLocalPackageLinks;
+var
+  Caption: String;
+begin
+  if SelectedZip <> '' then
+    Caption := CustomMessage('ChangeLocalPackage')
+  else
+    Caption := CustomMessage('ChooseLocalPackage');
+  LocalPackageLinks.Caption := '<a id="choose">' + Caption + '</a>';
+  LocalPackageLinks.AdjustHeight;
+end;
+
+procedure UpdateReadyAction;
+begin
+  if not WizardSilent then
+    WizardForm.NextButton.Enabled := (BackendError = '') and
+      ((SelectedZip <> '') or (PackageUrl <> ''));
+end;
+
+procedure LocalPackageLinkClick(Sender: TObject; const Link: String; LinkType: TSysLinkType);
+var
+  FileName: String;
+begin
+  FileName := SelectedZip;
+  if not GetOpenFileName(CustomMessage('LocalTitle'), FileName, '',
+    CustomMessage('LocalFilter') + ' (*.zip)|*.zip', 'zip') then
+    Exit;
+  SelectedZip := FileName;
+  WizardForm.ReadyMemo.Lines.Text := ReadySummary;
+  UpdateLocalPackageLinks;
+  UpdateReadyAction;
+end;
+
+procedure InitializeWizard;
+var
+  NeededBytes: Int64;
+  SpaceMessage: String;
+begin
+  ConfigureBackend;
+  SelectedZip := ExpandConstant('{param:ZIP|}');
+  if Backend = 'cuda' then
+    WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('AvitoDestinationHint');
+  NeededBytes := PackageUnpackedBytes;
+  SpaceMessage := 'DiskSpaceSummary';
+  if (Backend = 'hip') and (BackendError = '') then begin
+    NeededBytes := NeededBytes + {#HipSdkTemporaryBytes};
+    SpaceMessage := 'HipDiskSpaceSummary';
+  end;
+  if NeededBytes > 0 then
+    WizardForm.DiskSpaceLabel.Caption := FmtMessage(CustomMessage(SpaceMessage), [IntToStr((NeededBytes + 999999) div 1000000)]);
+  if (BackendError = '') and (PackageUrl = '') and not WizardSilent then begin
+    LocalPackageLinks := TNewLinkLabel.Create(WizardForm);
+    LocalPackageLinks.Parent := WizardForm.ReadyMemo.Parent;
+    LocalPackageLinks.AutoSize := False;
+    LocalPackageLinks.Left := WizardForm.ReadyMemo.Left;
+    LocalPackageLinks.Width := WizardForm.ReadyMemo.Width;
+    WizardForm.ReadyMemo.Height := WizardForm.ReadyMemo.Height - ScaleY(26);
+    LocalPackageLinks.Top := WizardForm.ReadyMemo.Top + WizardForm.ReadyMemo.Height + ScaleY(8);
+    LocalPackageLinks.Anchors := [akLeft, akRight, akBottom];
+    LocalPackageLinks.OnLinkClick := @LocalPackageLinkClick;
+    UpdateLocalPackageLinks;
+  end;
+  DownloadPage := CreateDownloadPage(CustomMessage('DownloadTitle'),
+    CustomMessage('DownloadDescription'), nil);
+  DownloadPage.ShowBaseNameInsteadOfUrl := True;
+  InstallProgress := CreateOutputMarqueeProgressPage(CustomMessage('PreparingTitle'),
+    CustomMessage('PreparingDescription'));
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  ReadyDir := MemoDirInfo;
+  ReadyTasks := MemoTasksInfo;
+  ReadySpace := Space;
+  ReadyNewLine := NewLine;
+  Result := ReadySummary;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpReady then
+    UpdateReadyAction;
+end;
+
+function CheckLocalPackage(const Archive: String): String;
+begin
+  Result := CustomMessage('MissingZip');
+  if not FileExists(Archive) then
+    Exit;
+  try
+    if CompareText(GetSHA256OfFile(Archive), PackageSha256) <> 0 then
+      Result := FmtMessage(CustomMessage('BadZip'), [PackageZip])
+    else
+      Result := '';
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Error: String;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or WizardSilent then
+    Exit;
+  Error := BackendError;
+  if Error = '' then begin
+    if SelectedZip <> '' then
+      Error := CheckLocalPackage(ExpandFileName(SelectedZip))
+    else if PackageUrl = '' then
+      Error := FmtMessage(CustomMessage('LocalRequired'), [PackageZip]);
+  end;
+  if Error <> '' then begin
+    MsgBox(Error, mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Archive, Helper, StatusPath, Params, Target, InstallDrive: String;
+  NeededBytes, FreeBytes, TotalBytes: Int64;
+  StatusLines: TArrayOfString;
+  ExitCode: Integer;
+begin
+  NeedsRestart := False;
+  Result := BackendError;
+  if Result <> '' then
+    Exit;
+  Target := RemoveBackslashUnlessRoot(WizardDirValue);
+  if (Backend <> 'cuda') and not IsStandaloneInstall then begin
+    Result := FmtMessage(CustomMessage('AvitoCudaOnly'), [BackendName]);
+    Exit;
+  end;
+  if ((ExpandConstant('{param:AVITO|0}') = '1') and
+      (CompareText(Target, GetDefaultRuntimeFolder('')) = 0)) or
+      FileExists(AddBackslash(Target) + 'AVITO.exe') then begin
+    Result := CustomMessage('AvitoFolderRequired');
+    Exit;
+  end;
+  if (SelectedZip = '') and (PackageUrl = '') then begin
+    if WizardSilent then
+      Result := FmtMessage(CustomMessage('LocalRequiredSilent'), [PackageZip])
+    else
+      Result := FmtMessage(CustomMessage('LocalRequired'), [PackageZip]);
+    Exit;
+  end;
+  InstallDrive := ExtractFileDrive(Target);
+  NeededBytes := PackageUnpackedBytes;
+  if Backend = 'hip' then
+    NeededBytes := NeededBytes + {#HipSdkTemporaryBytes};
+  if (SelectedZip = '') and
+      (CompareText(InstallDrive, ExtractFileDrive(ExpandConstant('{tmp}'))) = 0) then
+    NeededBytes := NeededBytes + PackageBytes;
+  if (NeededBytes > 0) and GetSpaceOnDisk64(AddBackslash(InstallDrive), FreeBytes, TotalBytes) and
+      (FreeBytes < NeededBytes) then begin
+    Result := FmtMessage(CustomMessage('DiskSpaceRequired'), [IntToStr((NeededBytes + 999999) div 1000000)]);
+    Exit;
+  end;
+  if SelectedZip <> '' then begin
+    Archive := ExpandFileName(SelectedZip);
+    if not FileExists(Archive) then begin
+      Result := CustomMessage('MissingZip');
+      Exit;
+    end;
+  end else begin
+    Archive := ExpandConstant('{tmp}\') + PackageZip;
+    DownloadPage.Clear;
+    DownloadPage.Add(PackageUrl, PackageZip, PackageSha256);
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download;
+      except
+        Log(GetExceptionMessage);
+        if DownloadPage.AbortedByUser then
+          Result := CustomMessage('DownloadCancelled')
+        else
+          Result := CustomMessage('DownloadError');
+        Exit;
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end;
+
+  InstallProgress.SetText(CustomMessage('PreparingDescription'), Target);
+  InstallProgress.Show;
+  try
+    InstallProgress.Animate;
+    if (SelectedZip <> '') and WizardSilent then begin
+      Result := CheckLocalPackage(Archive);
+      if Result <> '' then
+        Exit;
+    end;
+    ExtractTemporaryFile('install-runtime.ps1');
+    Helper := ExpandConstant('{tmp}\install-runtime.ps1');
+    StatusPath := ExpandConstant('{tmp}\runtime-install-status.txt');
+    DeleteFile(StatusPath);
+    Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(Helper) +
+      ' -Archive ' + AddQuotes(Archive) + ' -InstallRoot ' + AddQuotes(Target) +
+      ' -Backend ' + Backend + ' -ExpectedSha256 ' + PackageSha256 + ' -StatusFile ' + AddQuotes(StatusPath);
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
+      Result := CustomMessage('InstallError') + #13#10 + SysErrorMessage(ExitCode);
+    end else if ExitCode <> 0 then begin
+      Result := CustomMessage('InstallError');
+      if LoadStringsFromFile(StatusPath, StatusLines) and (GetArrayLength(StatusLines) > 0) then begin
+        if Pos('TinyStrata or AVITO is using this folder', StatusLines[0]) > 0 then
+          Result := CustomMessage('RuntimeBusy')
+        else
+          Result := Result + #13#10 + StatusLines[0];
+      end;
+    end;
+    if Result <> '' then
+      Log(Result);
+  finally
+    InstallProgress.Hide;
+  end;
+end;

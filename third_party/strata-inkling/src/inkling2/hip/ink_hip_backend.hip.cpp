@@ -789,18 +789,19 @@ public:
 
         mem_info_ = query_device_memory(gpu0_id_);
         const char* arch = mem_info_.arch_name;
-        const bool gfx1200 = strata::hip_uma::arch_is_exact(arch, "gfx1200");
+        const bool rdna4 = mem_info_.gen == AmdGen::Rdna4;
         bool tuned_discrete_profile = false;
 #if defined(_WIN32)
         constexpr uint64_t gib = 1ULL << 30;
-        tuned_discrete_profile = gfx1200 && dev_count == 1 && !mem_info_.is_uma &&
-                                 mem_info_.carveout_total_bytes >= 15 * gib && mem_info_.carveout_total_bytes < 17 * gib;
+        tuned_discrete_profile = rdna4 && dev_count == 1 && !mem_info_.is_uma &&
+                                 mem_info_.carveout_total_bytes >= 15 * gib &&
+                                 mem_info_.carveout_total_bytes < 17 * gib;
 #endif
         const char* vision_attention = std::getenv("STRATA_INK_VISION_HIP_WAVE32");
         const bool compare_vision_attention = vision_attention && std::strcmp(vision_attention, "compare") == 0;
         const bool wave32_requested = vision_attention
             ? compare_vision_attention || std::strcmp(vision_attention, "1") == 0 : tuned_discrete_profile;
-        vision_wave32_ = vision_gpu_enabled_ && wave32_requested && gfx1200;
+        vision_wave32_ = vision_gpu_enabled_ && wave32_requested && rdna4;
         vision_wave32_compare_ = vision_wave32_ && compare_vision_attention;
         if (vision_gpu_enabled_ && wave32_requested) {
             const char* active = vision_wave32_compare_ ? "comparison" : vision_wave32_ ? "enabled" : "unavailable";
@@ -914,11 +915,13 @@ public:
 #endif
         );
 
-        // Auto-select FP8_E4M3 KV when high concurrency (>= 16) on <= 32 GiB GPU OR on <= 13 GiB discrete GPUs (8/10/12 GB)
+        // The managed RDNA 4 profile selects FP8 before budgeting the device KV and Experts.
+        // Other profiles retain the existing capacity and concurrency selection.
         default_kv_dtype_ = opts.kv_dtype;
-        if (opts.kv_dtype_auto &&
-            ((opts.parallel >= 16 && mem_info_.effective_total_bytes <= 36ULL * 1073741824ULL) ||
-             (!mem_info_.is_uma && mem_info_.effective_total_bytes <= 13ULL * 1073741824ULL))) {
+        if (hip_gpu_first_auto_fp8(opts, gpu_first_kv, rdna4) ||
+            (opts.kv_dtype_auto &&
+             ((opts.parallel >= 16 && mem_info_.effective_total_bytes <= 36ULL * 1073741824ULL) ||
+              (!mem_info_.is_uma && mem_info_.effective_total_bytes <= 13ULL * 1073741824ULL)))) {
             default_kv_dtype_ = KvDtype::FP8_E4M3;
         }
         max_slots_ = std::max(1, std::min(kMaxParallelSlots, opts.parallel));
@@ -1319,7 +1322,7 @@ public:
         const size_t kv_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * kv_dim * sizeof(uint16_t);
         const size_t h_all_b = static_cast<size_t>(c_.n_visits) * max_slots_ * 3 * c_.hidden * sizeof(uint16_t);
         const char* adaptive = std::getenv("STRATA_INK_HIP_ADAPTIVE_KV");
-        const bool use_adaptive = adaptive ? adaptive_placement && std::strcmp(adaptive, "1") == 0 : tuned_placement;
+        const bool use_adaptive = adaptive_placement && (adaptive ? std::strcmp(adaptive, "1") == 0 : tuned_discrete_profile);
         adaptive_kv_ = use_adaptive && InkHipVmm::api().ok;
 #if defined(_WIN32)
         // Keep WDDM off the PCIe paging cliff when dedicated memory is nearly full.
