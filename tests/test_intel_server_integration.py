@@ -138,13 +138,82 @@ class IntelServerIntegration(unittest.TestCase):
             target = directory / artifact.filename
             target.write_bytes(b"CPU fixture; never open as GGUF")
             profile = SimpleNamespace(id=model, arch=arch, path=self.root / (model + ".json"),
-                config={"backend": "sycl", "vision_mode": "no", "args": ["--model", str(target)]})
+                config={"backend": "sycl", "arch": arch, "model_name": model, "vision_mode": "no",
+                        "args": ["--model", str(target)]})
             with self.subTest(model=model):
                 self.assertEqual(artifacts(profile), (artifact,))
                 plan = inventory(profile, (profile,))
-                self.assertTrue(plan.management["complete"])
+                self.assertFalse(plan.management["complete"])
+                self.assertTrue(plan.management["can_download"])
+                self.assertIsNone(model_setup.installed_model_path(profile.config, profile.path))
                 self.assertEqual(plan.management["download_bytes"], artifact.size)
                 self.assertEqual([entry.path for entry in plan.files], [target])
+                fixture = replace(artifact, size=target.stat().st_size)
+                with patch("serve.model_library.manifest_for_arch", return_value=fixture), \
+                     patch("serve.model_download.manifest_for_arch", return_value=fixture):
+                    self.assertTrue(inventory(profile, (profile,)).management["complete"])
+                    self.assertEqual(model_setup.installed_model_path(profile.config, profile.path), target)
+                local = {**profile.config, "model_source": "local"}
+                self.assertEqual(model_setup.installed_model_path(local, profile.path), target)
+
+    def test_intel_delete_removes_disabled_assets_and_preserves_implicit_shared_projector(self):
+        from serve.model_download import FIXED_GEMMA4_ASSISTANT, projector_for_arch
+        from serve.model_library import delete_files, inventory
+
+        directory = self.root / "model-files"
+        directory.mkdir()
+
+        def profile_for(model, mode):
+            arch = intel_backend.MODEL_ARCHES[model]
+            return SimpleNamespace(id=model, arch=arch, path=self.root / (model + ".json"),
+                                   config={"backend": "sycl", "vision_mode": mode})
+
+        qwen = profile_for(QWEN, "gpu")
+        clover = profile_for(intel_backend.CLOVER_MODEL, "gpu")
+        shared = projector_for_arch(qwen.arch, qwen.id)
+        self.assertEqual(shared, projector_for_arch(clover.arch, clover.id))
+
+        def write_with_part(artifact):
+            paths = [directory / artifact.filename, directory / (artifact.filename + ".part")]
+            for path in paths:
+                path.write_bytes(b"fixture")
+            return paths
+
+        qwen_weights = write_with_part(manifest_for_arch(qwen.arch, qwen.id))
+        write_with_part(manifest_for_arch(clover.arch, clover.id))
+        shared_paths = write_with_part(shared)
+        delete_files(inventory(qwen, (qwen, clover)))
+        self.assertFalse(any(path.exists() for path in qwen_weights))
+        self.assertTrue(all(path.exists() for path in shared_paths))
+
+        qwen.config["vision_mmproj"] = str(shared_paths[0])  # Deleted profile retains an old saved path.
+        clover.config["vision_mode"] = "no"
+        delete_files(inventory(clover, (qwen, clover)))
+        self.assertFalse(any(path.exists() for path in shared_paths))
+
+        for model in (TIEL, intel_backend.GEMMA_MODEL):
+            with self.subTest(model=model):
+                profile = profile_for(model, "no")
+                paths = write_with_part(projector_for_arch(profile.arch, profile.id))
+                if model == intel_backend.GEMMA_MODEL:
+                    paths += write_with_part(FIXED_GEMMA4_ASSISTANT)
+                delete_files(inventory(profile, (profile,)))
+                self.assertFalse(any(path.exists() for path in paths))
+
+    def test_intel_gemma_download_size_tracks_enabled_assistant(self):
+        from serve.intel_gemma_mtp import CONTRACT, explicit
+        from serve.model_download import FIXED_GEMMA4_ASSISTANT
+        from serve.model_library import inventory
+
+        model = intel_backend.GEMMA_MODEL
+        cfg = self.target_configuration(model)
+        cfg.pop("args")
+        cfg[CONTRACT] = {"version": 3, "model": model, "executable": str(self.exe.resolve()), "sha256": "a" * 64}
+        profile = SimpleNamespace(id=model, arch="gemma4", path=self.root / "config-gemma4-sycl.json", config=cfg)
+        target_size = manifest_for_arch(profile.arch, model).size
+        self.assertEqual(inventory(profile, (profile,)).management["download_bytes"], target_size + FIXED_GEMMA4_ASSISTANT.size)
+        profile.config = explicit(cfg, 0)
+        self.assertEqual(inventory(profile, (profile,)).management["download_bytes"], target_size)
 
     def test_new_family_health_props_and_catalog_expose_runtime_feature_limits(self):
         svc = self.service(self.target_configuration(intel_backend.CLOVER_MODEL))

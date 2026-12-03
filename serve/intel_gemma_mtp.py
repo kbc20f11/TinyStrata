@@ -71,6 +71,16 @@ def configured(cfg: dict) -> bool:
             os.path.normcase(str(exe.resolve())) == os.path.normcase(str(proof.get("executable", ""))))
 
 
+def _requested_depth(cfg: dict, selected: dict, capable: bool) -> int:
+    if selected["mode"] == "explicit":
+        return selected["depth"]
+    return 3 if capable and cfg.get("intel_profile") == MODEL_PROFILES[GEMMA_MODEL] else 0
+
+
+def wants_assistant(cfg: dict) -> bool:
+    return configured(cfg) and _requested_depth(cfg, policy(cfg), True) > 0
+
+
 def assistant_path(cfg: dict) -> Path:
     from serve.model_download import FIXED_GEMMA4_ASSISTANT
     args = cfg.get("args", [])
@@ -121,8 +131,7 @@ def verify_assistant(cfg: dict, *, verified: bool = False) -> tuple[dict | None,
 def resolution(cfg: dict) -> dict:
     selected = policy(cfg)
     capable = configured(cfg)
-    requested = selected["depth"] if selected["mode"] == "explicit" else (
-        3 if capable and cfg.get("intel_profile") == MODEL_PROFILES[GEMMA_MODEL] else 0)
+    requested = _requested_depth(cfg, selected, capable)
     asset = cfg.get(ASSISTANT)
     available = False
     try:

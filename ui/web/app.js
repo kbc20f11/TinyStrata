@@ -1747,6 +1747,12 @@ async function cancelModelDownload(flow) {
   } finally { flow.requestBusy = false; renderModelDownload(); }
 }
 async function openModelDownload(target, knownJob = null) {
+  const previous = modelDownloads.get(target);
+  const incomplete = modelCatalog.some((row) => row.id === target && row.management?.complete === false);
+  if (incomplete && previous && ["ready", "waiting", "done"].includes(previous.stage)) {
+    clearTimeout(previous.timer);
+    modelDownloads.delete(target);
+  }
   const flow = downloadFlow(target);
   showModelDownload(flow);
   if (flow.stage !== "confirm") { if (downloadIsActive(flow)) scheduleModelDownload(flow, 0); return; }

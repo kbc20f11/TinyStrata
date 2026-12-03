@@ -406,7 +406,7 @@ class ModelProfiles:
         for profile in self._profiles.values():
             model = model_setup.model_path(profile.config)
             exe = model_setup.resolve_executable(profile.config)
-            installed = model_setup.installed_model_path(profile.config) is not None
+            installed = model_setup.installed_model_path(profile.config, profile.path) is not None
             entries.append({"id": profile.id, "arch": profile.arch, "installed": installed,
                             "path": str(model) if model is not None else None,
                             "executable": str(exe) if exe is not None else None,
@@ -446,7 +446,10 @@ class ModelProfiles:
                 raise ValueError("This Intel model does not support the requested projector or assistant")
         saved = config.load(profile.path) if profile.path.is_file() else profile.config
         cfg = self._settings(saved, profile)
-        model = Path(model_path).expanduser().resolve() if model_path is not None else model_setup.model_path(cfg)
+        if model_path is not None:
+            model = Path(model_path).expanduser().resolve()
+        else:
+            model = model_setup.installed_model_path(cfg, profile.path) if self._intel else model_setup.model_path(cfg)
         if model is None or not model.is_file():
             raise ValueError(f"{profile.id} is not installed; download it before switching")
         if model_path is not None:

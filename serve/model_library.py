@@ -14,6 +14,7 @@ import stat
 import uuid
 
 from serve.model_download import FIXED_GEMMA4_ASSISTANT, manifest_for_arch, projector_for_arch
+from serve.intel_gemma_mtp import assistant_path, wants_assistant
 from serve.model_setup import TOKENIZER_FILES
 
 
@@ -41,15 +42,6 @@ def _argument(cfg, flag):
     return args[args.index(flag) + 1] if flag in args[:-1] else None
 
 
-def _references(profile):
-    cfg = profile.config
-    vision = cfg.get('vision') if isinstance(cfg.get('vision'), dict) else {}
-    values = (_argument(cfg, '--model'), _argument(cfg, '--draft-model'), cfg.get('draft_model'),
-              cfg.get('vision_mmproj'), cfg.get('inkling_vision'), vision.get('mmproj'),
-              vision.get('model'), cfg.get('tokenizer'))
-    return {_key(path) for value in values if (path := _configured(cfg, value)) is not None}
-
-
 def artifacts(profile):
     result = [manifest_for_arch(profile.arch, profile.id)]
     projector = projector_for_arch(profile.arch, profile.id)
@@ -57,9 +49,45 @@ def artifacts(profile):
                          not (profile.arch in ('clover_moe', 'inkling2_loop') and profile.config.get('vision_mode') == 'no'))
     if projector is not None and include_projector:
         result.append(projector)
-    if profile.arch == 'gemma4' and profile.config.get('backend') != 'sycl':
+    if profile.arch == 'gemma4' and (profile.config.get('backend') != 'sycl' or wants_assistant(profile.config)):
         result.append(FIXED_GEMMA4_ASSISTANT)
     return tuple(result)
+
+
+def _artifact_path(profile, directory, artifact):
+    cfg = profile.config
+    if artifact == FIXED_GEMMA4_ASSISTANT:
+        if cfg.get('backend') == 'sycl':
+            return assistant_path({**cfg, 'download_dir': str(directory)})
+        configured = _argument(cfg, '--draft-model') or cfg.get('draft_model')
+    else:
+        vision = cfg.get('vision') if isinstance(cfg.get('vision'), dict) else {}
+        configured = cfg.get('vision_mmproj') or vision.get('mmproj')
+    return _configured(cfg, configured) or directory / artifact.filename
+
+
+def _references(profile):
+    cfg = profile.config
+    vision = cfg.get('vision') if isinstance(cfg.get('vision'), dict) else {}
+    values = [_argument(cfg, '--model'), cfg.get('tokenizer')]
+    if cfg.get('backend') == 'sycl':
+        directory = _absolute(profile.path.parent / 'model-files')
+        manifests = artifacts(profile)
+        primary = directory / manifests[0].filename
+        selected = _configured(cfg, values[0])
+        managed = cfg.get('model_source') != 'local' and (selected is None or _key(selected) == _key(primary))
+        # A deleted managed profile still keeps its settings. Reserve shared
+        # assets only while its model or resumable transfer is on disk.
+        paths = set()
+        if not managed or primary.is_file() or primary.with_name(primary.name + '.part').is_file():
+            paths = {_key(_artifact_path(profile, directory, artifact)) for artifact in manifests[1:]}
+            if cfg.get('vision_mode', 'no') != 'no':
+                values.extend((vision.get('mmproj'), vision.get('model')))
+    else:
+        paths = set()
+        values.extend((_argument(cfg, '--draft-model'), cfg.get('draft_model'), cfg.get('vision_mmproj'),
+                       cfg.get('inkling_vision'), vision.get('mmproj'), vision.get('model')))
+    return paths | {_key(path) for value in values if (path := _configured(cfg, value)) is not None}
 
 
 def _signature(info):
@@ -118,6 +146,7 @@ def inventory(profile, peers):
     primary = directory / manifests[0].filename
     selected = _configured(profile.config, _argument(profile.config, '--model'))
     managed = profile.config.get('model_source') != 'local' and (selected is None or _key(selected) == _key(primary))
+    intel = profile.config.get('backend') == 'sycl'
     metadata = dict(source='managed' if managed else 'local', can_delete=False, delete_reason=None,
                     disk_bytes=0, deletable_bytes=0, reclaimable_bytes=0, shared_bytes=0, hardlinked_bytes=0,
                     download_bytes=sum(a.size for a in manifests),
@@ -126,15 +155,13 @@ def inventory(profile, peers):
     # benchmark hardlinks and custom paths can still be fully usable models.
     availability = []
     for index, artifact in enumerate(manifests):
-        vision = profile.config.get('vision') if isinstance(profile.config.get('vision'), dict) else {}
-        configured = selected if index == 0 else _configured(profile.config,
-            _argument(profile.config, '--draft-model') or profile.config.get('draft_model')) if artifact == FIXED_GEMMA4_ASSISTANT else \
-            _configured(profile.config, profile.config.get('vision_mmproj') or vision.get('mmproj'))
-        path = configured or directory / artifact.filename
+        fixed_path = directory / artifact.filename
+        path = (selected or fixed_path) if index == 0 else _artifact_path(profile, directory, artifact)
         try:
             present = path.is_file()
             size = path.stat().st_size if present else 0
-            required_size = artifact.size if index == 0 and managed and profile.arch == 'inkling2_loop' else None
+            check_size = managed and (index == 0 and profile.arch == 'inkling2_loop' or intel and _key(path) == _key(fixed_path))
+            required_size = artifact.size if check_size else None
             availability.append(present and (required_size is None or required_size == size))
             metadata['disk_bytes'] += size
         except OSError:
@@ -148,10 +175,14 @@ def inventory(profile, peers):
         metadata['delete_reason'] = 'custom'
         return Inventory(metadata, ())
     references = set().union(*(_references(peer) for peer in peers if peer.id != profile.id))
-    owned_artifacts = manifests
-    if profile.arch == 'inkling2_loop' and profile.config.get('vision_mode') == 'no':
-        # The optional Inkling Vision shard remains an owned file after image input is disabled.
-        owned_artifacts += (projector_for_arch(profile.arch, profile.id),)
+    owned_artifacts = list(manifests)
+    if intel or profile.arch == 'inkling2_loop':
+        # Optional managed assets remain owned after disabling their capability.
+        projector = projector_for_arch(profile.arch, profile.id)
+        if projector is not None and projector not in owned_artifacts:
+            owned_artifacts.append(projector)
+        if profile.arch == 'gemma4' and FIXED_GEMMA4_ASSISTANT not in owned_artifacts:
+            owned_artifacts.append(FIXED_GEMMA4_ASSISTANT)
     files = {}
     def add(path, root, shared=False, expected_size=None):
         info = _checked(path, root)

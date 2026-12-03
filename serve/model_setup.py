@@ -82,15 +82,38 @@ def model_path(cfg: dict) -> Path | None:
     return (path if path.is_absolute() else Path(cfg.get("cwd") or ".") / path).resolve()
 
 
-def installed_model_path(cfg: dict) -> Path | None:
+def intel_managed_primary(cfg: dict, config_path: str | Path | None = None):
+    """Recognize only the fixed Intel weight path, including older managed configs."""
+    if cfg.get("backend") != "sycl" or cfg.get("model_source") == "local":
+        return None
+    from serve.model_download import manifest_for_arch
+
+    directory = cfg.get("download_dir")
+    if config_path is not None:
+        directory = Path(config_path).expanduser().resolve().parent / "model-files"
+    elif directory:
+        directory = Path(directory).expanduser()
+        if not directory.is_absolute():
+            directory = Path(cfg.get("cwd") or ROOT) / directory
+    else:
+        return None
+    artifact = manifest_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name"))
+    target = (directory / artifact.filename).resolve()
+    return artifact if model_path(cfg) == target else None
+
+
+def installed_model_path(cfg: dict, config_path: str | Path | None = None) -> Path | None:
     """Find a loadable weight file without reading GGUF data."""
     path = model_path(cfg)
     if path is None or not path.is_file():
         return None
+    artifact = intel_managed_primary(cfg, config_path)
     if cfg.get("arch") == "inkling2_loop" and cfg.get("model_source") == "managed":
         from serve.model_download import FIXED_INKLING_MODEL
+        artifact = FIXED_INKLING_MODEL
+    if artifact is not None:
         try:
-            if path.name != FIXED_INKLING_MODEL.filename or path.stat().st_size != FIXED_INKLING_MODEL.size:
+            if path.name != artifact.filename or path.stat().st_size != artifact.size:
                 return None
         except OSError:
             return None

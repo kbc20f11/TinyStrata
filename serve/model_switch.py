@@ -888,15 +888,15 @@ class ModelSwitcher:
             # selected model and native processes are changed by start().
             self.prepare_download(model, path, projector, assistant)
 
-        from serve.intel_gemma_mtp import configured as gemma_mtp_configured
-        if cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and gemma_mtp_configured(cfg) and cfg.get('vision_mode', 'no') != 'no':
+        from serve.intel_gemma_mtp import wants_assistant
+        if cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and cfg.get('vision_mode', 'no') != 'no':
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             assistant = cfg.get('draft_model')
             manager = FixedGemma4BundleDownloader(directory, on_ready=prepared,
                                                  existing_paths=(existing,) if existing is not None else (),
                                                  projector_paths=(Path(projector),) if projector else (),
                                                  assistant_paths=(Path(assistant),) if assistant else ())
-        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and gemma_mtp_configured(cfg):
+        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg):
             from serve.model_download import FIXED_GEMMA4_ASSISTANT
             assistant = cfg.get('draft_model')
             manager = FixedModelBundleDownloader(directory,
@@ -953,6 +953,15 @@ class ModelSwitcher:
                 if any(name != target and self._download_active(name) for name in self._downloads):
                     raise ModelControlError(409, 'another model download is running; wait for it first')
             manager = self._downloader(target)
+            if self._intel and not manager.running:
+                from serve.model_download import FixedModelDownloader
+                from serve.model_library import inventory
+                if isinstance(manager, FixedModelDownloader):
+                    profile = self.profiles.get(target)
+                    management = inventory(profile, ()).management
+                    managed = management['source'] == 'managed' and management['delete_reason'] != 'unsafe_path'
+                    directory = profile.path.parent.resolve() / 'model-files' if managed else None
+                    manager.configure_managed_repair(directory, incomplete=managed and not management['complete'])
             result = manager.cancel() if cancel else manager.start() if start else manager.status()
             return {**result, 'model_id': target, 'active': target == self.active_id}
 

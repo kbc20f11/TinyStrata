@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.model_download import FixedModelDownloader, _Manifest, _RangeUnsupported
@@ -152,6 +153,68 @@ class ModelDownloadRanges(unittest.TestCase):
     def bounded_requests(self, start, stop):
         return [f"bytes={offset}-{min(offset + self.segment, stop) - 1}"
                 for offset in range(start, stop, self.segment)]
+
+    def test_managed_repair_replaces_truncated_target_even_after_a_previous_ready_job(self):
+        download = self.downloader()
+        download.target.write_bytes(self.payload)
+        download.start()
+        self.finished(download, "ready")
+        self.ready.clear()
+
+        download.target.write_bytes(b"truncated")
+        download.partial.write_bytes(self.payload[:97])
+        download.configure_managed_repair(self.directory.resolve(), incomplete=True)
+        self.assertEqual(download.status()["state"], "idle")
+        download.start()
+        self.assert_complete(download)
+        self.assertCountEqual(self.source.requests, self.bounded_requests(97, len(self.payload)))
+        self.assertFalse(list(self.directory.glob(".tinystrata-repair-*")))
+
+    def test_repair_retains_original_on_bad_download(self):
+        download = self.downloader()
+        download.target.write_bytes(b"truncated")
+        self.source.payload = bytes(len(self.payload))
+        download.configure_managed_repair(self.directory.resolve(), incomplete=True)
+        download.start()
+        self.assertIn("SHA-256", self.finished(download, "error")["error"])
+        self.assertEqual(download.target.read_bytes(), b"truncated")
+        self.assertTrue(download.partial.is_file())
+        self.assertEqual(self.ready, [])
+
+    def test_repair_leaves_target_changed_by_another_process(self):
+        download = self.downloader()
+        download.target.write_bytes(b"truncated")
+        download.configure_managed_repair(self.directory.resolve(), incomplete=True)
+        transfer = download._transfer
+
+        def update_target(offset):
+            transfer(offset)
+            download.target.write_bytes(b"newer file from another process")
+
+        with patch.object(download, "_transfer", side_effect=update_target):
+            download.start()
+            self.assertIn("changed during repair", self.finished(download, "error")["error"])
+        self.assertEqual(download.target.read_bytes(), b"newer file from another process")
+        self.assertEqual(download.partial.read_bytes(), self.payload)
+        self.assertEqual(self.ready, [])
+
+    def test_linked_managed_target_and_custom_selected_weight_are_never_replaced(self):
+        download = self.downloader()
+        alias = self.directory / "outside-managed-name.gguf"
+        alias.write_bytes(b"external model data")
+        download.target.hardlink_to(alias)
+        download.configure_managed_repair(self.directory.resolve(), incomplete=True)
+        download.start()
+        self.assertIn("hardlinked", self.finished(download, "error")["error"])
+        self.assertEqual(alias.read_bytes(), download.target.read_bytes())
+        self.assertEqual(self.source.requests, [])
+
+        custom = FixedModelDownloader(self.directory, existing_paths=(alias,), _manifest=self.manifest)
+        self.addCleanup(custom.close)
+        custom.configure_managed_repair(self.directory.resolve(), incomplete=True)
+        custom.start()
+        self.assertIn("not overwritten", self.finished(custom, "error")["error"])
+        self.assertEqual(self.source.requests, [])
 
     def test_parallel_responses_can_finish_out_of_order_without_holes(self):
         download = self.downloader()

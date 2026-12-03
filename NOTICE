@@ -210,8 +210,10 @@ Diffuspace/Clover-35B-A3B-Preview at 4b0402b (Apache-2.0 model/custom code),
 Maphist0/llama.cpp-pub dev-clover at 4838ffb0c8ade92f34d9157deea38d92758ab824
 (llama.cpp PR #31306, MIT), and WilliamZR/sglang feature/clover-support at
 2243dc6edb416073b60be0765904cabae9eb61cf (SGLang PR #46927, Apache-2.0).
-Clover weights are downloaded separately from the official Diffuspace GGUF
-repository and retain their Apache-2.0 model license and upstream Qwen attribution.
+TinyStrata downloads AtomicChat's quantization of the Diffuspace Clover weights
+from AtomicChat/Clover-35B-A3B-Preview-GGUF at
+4f7e2918e5315634d9d9720ea4f6e8a9a627a875. The weights retain their
+Apache-2.0 model license and upstream Qwen attribution.
 
 OpenAI gpt-oss-20b model weights are licensed under Apache-2.0 and downloaded
 separately as the ggml-org/gpt-oss-20b-GGUF MXFP4 conversion pinned at

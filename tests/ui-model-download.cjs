@@ -396,6 +396,14 @@ async function transferPermissionRefreshRegressions(){
  await f.element('model-download-action').onclick();
  ok(f.ctx.health.model===IDS[0]&&posts(f,'v1/model/switch').length===0,'even a programmatic completed action cannot switch');
 
+ const damaged=f.t.catalog().find(row=>row.id===IDS[1]);
+ damaged.installed=false;Object.assign(damaged.management,{complete:false,can_download:true});
+ Object.assign(f.backend.jobs[IDS[1]],{state:'idle',progress:0,bytes_downloaded:0});
+ await f.t.open(IDS[1]);flow=f.t.flows.get(IDS[1]);
+ ok(flow.stage==='confirm'&&!f.element('model-download-action').hidden,'incomplete catalog reopens a completed flow for repair');
+ await f.t.start(flow);
+ ok(posts(f,'v1/model/download').length===3&&flow.stage==='downloading','repair starts a fresh job without reloading the browser');
+
  f=fixture();await f.t.open(IDS[1]);flow=f.t.flows.get(IDS[1]);let seen=false;const base=f.ctx.modelControl;
  f.ctx.modelControl=async(path,options={})=>{if(path==='v1/model/download'&&options.method==='POST'&&!seen){seen=true;f.calls.push({path,method:'POST'});Object.assign(f.backend.jobs[IDS[1]],{state:'downloading',can_cancel:true});throw Error('lost POST response');}return base(path,options);};
  await f.t.start(flow);ok(flow.stage==='recovering','ambiguous POST failure enters recovery');

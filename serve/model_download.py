@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 from itertools import islice
+import os
 from pathlib import Path
 import re
 import shutil
@@ -19,6 +20,7 @@ import threading
 import time
 from typing import Callable, Iterable
 import urllib.request
+import uuid
 
 
 @dataclass(frozen=True)
@@ -247,7 +249,9 @@ class FixedModelDownloader:
         self.manifest = _manifest or FIXED_MODEL
         self.target = self.directory / self.manifest.filename
         self.partial = self.target.with_name(self.target.name + ".part")
-        self._existing = tuple(Path(path).resolve() for path in existing_paths)
+        existing = tuple(Path(os.path.abspath(path)) for path in existing_paths)
+        self._custom_target = any(path != self.target for path in existing)
+        self._existing = tuple(path.resolve() for path in existing)
         self._on_ready = on_ready
         self._chunk_size = _chunk_size
         self._timeout = _timeout
@@ -262,6 +266,22 @@ class FixedModelDownloader:
         self._ready_path: Path | None = None
         self._verified_path: Path | None = None
         self._restart_partial = False
+        self._repair_managed = False
+
+    def configure_managed_repair(self, directory: Path | None, *, incomplete: bool) -> None:
+        """Refresh permissions and a stale completion before a Model Library request."""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._apply_managed_repair(directory)
+            if incomplete and self._state == "ready":
+                self._clear_ready()
+
+    def _apply_managed_repair(self, directory: Path | None) -> None:
+        self._repair_managed = self.directory == directory and not self._custom_target
+
+    def _clear_ready(self) -> None:
+        self._state, self._ready_path, self._bytes = "idle", None, 0
 
     def _snapshot(self) -> dict:
         model = self.manifest
@@ -486,18 +506,74 @@ class FixedModelDownloader:
         if offset < end:
             self._download_single(offset)
 
+    @staticmethod
+    def _rename_without_replace(source: Path, target: Path) -> None:
+        if os.name == "nt":
+            source.rename(target)
+        else:
+            target.hardlink_to(source)
+            source.unlink()
+
+    def _repair_info(self, path: Path):
+        from serve.model_library import _checked
+        info = _checked(path, self.directory)
+        if info is not None and (info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 1):
+            raise ValueError("A managed model file is hardlinked or read-only; it was left unchanged.")
+        return info
+
+    def _publish_repair(self, original, verified) -> None:
+        from serve.model_library import _pin_directories, _signature
+        with _pin_directories((self.target,)):
+            current = self._repair_info(self.target)
+            partial = self._repair_info(self.partial)
+            if current is None or partial is None or (_signature(current), _signature(partial)) != (original, verified):
+                raise ValueError("The managed model files changed during repair; no replacement was installed.")
+            self._check_cancelled()
+            backup = self.target.with_name(f".tinystrata-repair-{uuid.uuid4().hex}")
+            self._rename_without_replace(self.target, backup)
+            try:
+                moved = self._repair_info(backup)
+                # A rename can change ctime. The identity and data metadata must still match.
+                if moved is None or _signature(moved)[:4] != original[:4]:
+                    raise ValueError("The managed model file changed during repair.")
+                partial = self._repair_info(self.partial)
+                if partial is None or _signature(partial) != verified:
+                    raise ValueError("The verified download changed during repair.")
+                self._check_cancelled()
+                self._rename_without_replace(self.partial, self.target)
+            except BaseException:
+                try:
+                    self._rename_without_replace(backup, self.target)
+                except OSError as error:
+                    raise OSError(f"The prior file was retained at {backup}: {error}") from None
+                raise
+            backup.unlink()
+
     def _download(self) -> Path:
         model = self.manifest
         self.directory.mkdir(parents=True, exist_ok=True)
-        if self.target.exists():
+        original = None
+        if os.path.lexists(self.target):
+            if self._repair_managed:
+                from serve.model_library import _checked, _signature
+                # Inspect the exact managed name before following it for hashing.
+                info = _checked(self.target, self.directory)
             if self._matches(self.target):
                 return self.target
-            raise ValueError("The existing target file does not match the pinned model. "
-                             "Move it aside before downloading; it was not overwritten.")
+            if self._repair_managed and info is not None:
+                current = self._repair_info(self.target)
+                if current is None or _signature(current) != _signature(info):
+                    raise ValueError("The managed model file changed during verification; retry the download.")
+                original = _signature(info)
+            if original is None:
+                raise ValueError("The existing target file does not match the pinned model. "
+                                 "Move it aside before downloading; it was not overwritten.")
         for candidate in self._existing:
             if candidate != self.target and self._matches(candidate):
                 return candidate
         self._check_cancelled()
+        if self._repair_managed:
+            self._repair_info(self.partial)
         if self._restart_partial:
             # A failed checksum is retained for inspection until an explicit retry.
             with self.partial.open("wb"):
@@ -517,11 +593,19 @@ class FixedModelDownloader:
             except _RangeUnsupported:
                 self._download_single(self.partial.stat().st_size if self.partial.exists() else offset)
         self._check_cancelled()
+        verified = None
+        if original is not None:
+            info = self._repair_info(self.partial)
+            if info is not None:
+                verified = _signature(info)
         if not self._matches(self.partial):
             self._restart_partial = True
             raise ValueError("Model SHA-256 verification failed. The partial file was retained; "
                              "retry to download it again from the beginning.")
         self._check_cancelled()
+        if original is not None:
+            self._publish_repair(original, verified)
+            return self.target
         # Do not replace a file created by another process while the transfer ran.
         if self.target.exists():
             raise FileExistsError("A target model appeared during download; it was not overwritten.")
@@ -581,6 +665,17 @@ class FixedModelBundleDownloader(FixedModelDownloader):
             FixedModelDownloader(directory, existing_paths=projector_paths, _manifest=projector, **transfer_options),
         )
         self._active_asset: FixedModelDownloader | None = None
+
+    def _apply_managed_repair(self, directory: Path | None) -> None:
+        for asset in self._assets:
+            asset._apply_managed_repair(directory)
+
+    def _clear_ready(self) -> None:
+        super()._clear_ready()
+        self._active_asset = None
+        for asset in self._assets:
+            with asset._lock:
+                asset._clear_ready()
 
     def _snapshot(self) -> dict:
         result = super()._snapshot()

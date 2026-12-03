@@ -7997,15 +7997,15 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         print("[tinystrata] verified model" + (" and image encoder" if image_candidate is not None else "") +
               " loaded; inference API ready", flush=True)
 
-    from serve.intel_gemma_mtp import configured as gemma_mtp_configured
-    if cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and gemma_mtp_configured(cfg) and cfg.get("vision_mode", "no") != "no":
+    from serve.intel_gemma_mtp import wants_assistant
+    if cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and cfg.get("vision_mode", "no") != "no":
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         assistant = cfg.get("draft_model")
         svc.downloads = FixedGemma4BundleDownloader(directory, on_ready=activate,
                     existing_paths=(existing,) if existing is not None else (),
                     projector_paths=(Path(projector),) if projector else (),
                     assistant_paths=(Path(assistant),) if assistant else ())
-    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and gemma_mtp_configured(cfg):
+    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg):
         from serve.model_download import FIXED_GEMMA4_ASSISTANT
         assistant = cfg.get("draft_model")
         svc.downloads = FixedModelBundleDownloader(directory,
@@ -8135,7 +8135,11 @@ def main() -> int:
 
     if a.engine == "strata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
+        from serve.model_setup import installed_model_path, intel_managed_primary
         try:
+            if a.config and intel_managed_primary(cfg, a.config) and installed_model_path(cfg, a.config) is None:
+                cfg = {**cfg, "model_bootstrap": True}
+                cfg.pop("tokenizer", None)
             validate_config(cfg, allow_uninstalled=cfg.get("model_bootstrap") is True)
         except ValueError as error:
             ap.error(str(error))
