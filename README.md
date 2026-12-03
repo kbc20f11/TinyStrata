@@ -445,7 +445,7 @@ Windows setup prepares engines and GPU runtime libraries without downloading mod
 
 ### Prebuilt Windows API runtime for AVITO
 
-The [Windows CUDA API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) offers `TinyStrataSetup.exe`. Setup downloads and verifies the release ZIP or accepts the same ZIP from disk. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's bundled API, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
+The [Windows CUDA API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) offers `TinyStrataSetup.exe`. Select **Install** to download and verify the required files. If you already downloaded the installer package from the release page, you can select it from the confirmation screen. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's bundled API, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
 
 The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) checks the build plan and ZIP layout on every push and pull request. A maintainer can run it manually to produce a CUDA release candidate. That run checks the machine code in the native binaries, starts the extracted API without a model from a Japanese path, and saves the ZIP, SHA-256 checksum, and build report as Actions artifacts.
 

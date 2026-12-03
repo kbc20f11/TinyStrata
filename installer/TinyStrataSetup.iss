@@ -1,5 +1,5 @@
 #define KitName "TinyStrata CUDA API (Beta)"
-#define RuntimeVersion "2026.12.3-beta.1"
+#define SetupVersion "2026.12.3-beta.2"
 #define RuntimeZip "TinyStrata-api-windows-x64-cuda-beta-ac8199f.zip"
 #define RuntimeUrl "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/" + RuntimeZip
 #define RuntimeSha256 "138e4d3b62462d12002ed20747b5f5dfd55b221c8e15604a6bdc187e869d8fa0"
@@ -9,11 +9,11 @@
 [Setup]
 AppId={{E3180469-CB5E-4207-8D15-275FAC780B94}
 AppName={#KitName}
-AppVersion={#RuntimeVersion}
+AppVersion={#SetupVersion}
 AppVerName={#KitName}
 AppPublisher=TinyStrata
 AppPublisherURL=https://github.com/kbc20f11/TinyStrata
-VersionInfoVersion=2026.12.3.1
+VersionInfoVersion=2026.12.3.2
 DefaultDirName={#DefaultRuntimeFolder}
 DefaultGroupName={#KitName}
 DisableWelcomePage=no
@@ -48,46 +48,40 @@ japanese.WelcomeLabel2=Windows x64・NVIDIA CUDA向けです。%n%nモデルは�
 [CustomMessages]
 english.DestinationHint=Choose the installation folder. To update AVITO's bundled API, select AVITO's runtime\tinystrata folder.
 japanese.DestinationHint=インストール先を選んでください。AVITO同梱版を更新する場合は、AVITOの runtime\tinystrata を指定します。
-english.SourceTitle=Runtime package
-japanese.SourceTitle=ランタイムの取得
-english.SourceDescription=Choose where to obtain the CUDA API package.
-japanese.SourceDescription=CUDA APIパッケージの取得方法を選んでください。
-english.PackageSummary=NVIDIA CUDA · Ampere (8.6), Ada (8.9), Blackwell (12.0)
-japanese.PackageSummary=NVIDIA CUDA · Ampere（8.6）、Ada（8.9）、Blackwell（12.0）
 english.DetectedGpu=Detected GPU: %1
 japanese.DetectedGpu=検出したGPU：%1
 english.AvitoFolderRequired=Select the AVITO runtime folder, such as AVITO\runtime\tinystrata.
 japanese.AvitoFolderRequired=AVITO\runtime\tinystrata など、AVITOのランタイムフォルダーを選んでください。
-english.OnlineChoice=Download from GitHub (692 MB)
-japanese.OnlineChoice=GitHubからダウンロード（692 MB）
-english.LocalChoice=Use a ZIP on this PC
-japanese.LocalChoice=このPCにあるZIPを使う
-english.LocalTitle=Select the downloaded ZIP
-japanese.LocalTitle=ダウンロード済みのZIPを選択
-english.LocalDescription=Choose the ZIP for this beta release.
-japanese.LocalDescription=このベータ版のZIPファイルを選んでください。
-english.LocalPrompt=ZIP file
-japanese.LocalPrompt=ZIPファイル
-english.LocalFilter=ZIP archives
-japanese.LocalFilter=ZIPアーカイブ
-english.SelectedSource=Runtime package
-japanese.SelectedSource=ランタイムの取得元
+english.DownloadSummary=Setup will download the required files (about 692 MB).
+japanese.DownloadSummary=インストール時に必要なファイルをダウンロードします（約692 MB）。
+english.LocalSummary=Installer package: %1
+japanese.LocalSummary=使用するインストール用ファイル：%1
+english.UseDownloadedPackage=Use an installer package I already downloaded…
+japanese.UseDownloadedPackage=すでにダウンロードしたインストール用ファイルを使う…
+english.ChangeLocalPackage=Choose a different file…
+japanese.ChangeLocalPackage=ファイルを変更…
+english.UseDownload=Switch back to downloading
+japanese.UseDownload=ダウンロードに戻す
+english.LocalTitle=Select the installer package for this beta
+japanese.LocalTitle=このベータ版のインストール用ファイルを選択
+english.LocalFilter=TinyStrata installer package
+japanese.LocalFilter=TinyStrataのインストール用ファイル
 english.DownloadTitle=Downloading the runtime
 japanese.DownloadTitle=ランタイムをダウンロード中
 english.DownloadDescription=Downloading the 692 MB CUDA package from GitHub.
 japanese.DownloadDescription=GitHubから692 MBのCUDAパッケージを取得しています。
 english.DownloadCancelled=The runtime download was cancelled.
 japanese.DownloadCancelled=ランタイムのダウンロードをキャンセルしました。
-english.DownloadError=Could not download the runtime. Retry or select the beta ZIP saved on this PC.
-japanese.DownloadError=ランタイムをダウンロードできませんでした。再試行するか、このPCに保存したベータ版ZIPを選んでください。
+english.DownloadError=The download failed. Check your internet connection and try again.
+japanese.DownloadError=ダウンロードできませんでした。インターネット接続を確認して、もう一度お試しください。
 english.PreparingTitle=Installing the runtime
 japanese.PreparingTitle=ランタイムをインストール中
 english.PreparingDescription=Verifying and unpacking the package, then checking API startup.
 japanese.PreparingDescription=ZIPを検証・展開し、APIの起動を確認しています。
-english.MissingZip=Select the beta ZIP file to continue.
-japanese.MissingZip=ベータ版のZIPファイルを選んでください。
-english.BadZip=The ZIP does not match this beta release. Select the original ZIP for this release.
-japanese.BadZip=ZIPがこのベータ版と一致しません。このリリースの元のZIPを選んでください。
+english.MissingZip=The selected file could not be found. Choose it again.
+japanese.MissingZip=選んだファイルが見つかりません。ファイルを選び直してください。
+english.BadZip=The file does not match this beta. Choose the package downloaded from the release page.
+japanese.BadZip=選んだファイルはこのベータ版と一致しません。配布ページから取得したインストール用ファイルを選んでください。
 english.InstallError=The runtime could not be installed.
 japanese.InstallError=ランタイムをインストールできませんでした。
 english.RuntimeBusy=Close TinyStrata and AVITO before updating this folder.
@@ -111,11 +105,11 @@ Name: "{userdesktop}\{cm:StartName}"; Filename: "{app}\start-api.cmd"; WorkingDi
 
 [Code]
 var
-  SourcePage: TInputOptionWizardPage;
-  ZipPage: TInputFileWizardPage;
+  LocalPackageLinks: TNewLinkLabel;
   DownloadPage: TDownloadWizardPage;
   InstallProgress: TOutputMarqueeProgressWizardPage;
-  CommandZip: String;
+  SelectedZip, GpuName: String;
+  ReadyDir, ReadyTasks, ReadySpace, ReadyNewLine: String;
 
 function DetectNvidiaGpu: String;
 var
@@ -151,26 +145,63 @@ begin
     not EndsWithPath(Target, '\runtime\bundled\tinystrata');
 end;
 
-procedure InitializeWizard;
-var
-  Gpu, Summary: String;
+function ReadySummary: String;
 begin
-  CommandZip := ExpandConstant('{param:ZIP|}');
+  Result := ReadyDir + ReadyNewLine + ReadyNewLine;
+  if SelectedZip <> '' then
+    Result := Result + ReadySpace + FmtMessage(CustomMessage('LocalSummary'), [ExtractFileName(SelectedZip)])
+  else
+    Result := Result + ReadySpace + CustomMessage('DownloadSummary');
+  if GpuName <> '' then
+    Result := Result + ReadyNewLine + ReadySpace + FmtMessage(CustomMessage('DetectedGpu'), [GpuName]);
+  if ReadyTasks <> '' then
+    Result := Result + ReadyNewLine + ReadyNewLine + ReadyTasks;
+end;
+
+procedure UpdateLocalPackageLinks;
+begin
+  if SelectedZip = '' then
+    LocalPackageLinks.Caption := '<a id="choose">' + CustomMessage('UseDownloadedPackage') + '</a>'
+  else
+    LocalPackageLinks.Caption := '<a id="choose">' + CustomMessage('ChangeLocalPackage') +
+      '</a>    <a id="online">' + CustomMessage('UseDownload') + '</a>';
+  LocalPackageLinks.AdjustHeight;
+end;
+
+procedure LocalPackageLinkClick(Sender: TObject; const Link: String; LinkType: TSysLinkType);
+var
+  FileName: String;
+begin
+  if Link = 'online' then
+    SelectedZip := ''
+  else begin
+    FileName := SelectedZip;
+    if not GetOpenFileName(CustomMessage('LocalTitle'), FileName, '',
+      CustomMessage('LocalFilter') + ' (*.zip)|*.zip', 'zip') then
+      Exit;
+    SelectedZip := FileName;
+  end;
+  WizardForm.ReadyMemo.Lines.Text := ReadySummary;
+  UpdateLocalPackageLinks;
+end;
+
+procedure InitializeWizard;
+begin
+  SelectedZip := ExpandConstant('{param:ZIP|}');
+  GpuName := DetectNvidiaGpu;
   WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('DestinationHint');
-  Summary := CustomMessage('PackageSummary');
-  Gpu := DetectNvidiaGpu;
-  if Gpu <> '' then
-    Summary := Summary + #13#10 + FmtMessage(CustomMessage('DetectedGpu'), [Gpu]);
-  SourcePage := CreateInputOptionPage(wpSelectDir, CustomMessage('SourceTitle'),
-    CustomMessage('SourceDescription'), Summary, True, False);
-  SourcePage.Add(CustomMessage('OnlineChoice'));
-  SourcePage.Add(CustomMessage('LocalChoice'));
-  SourcePage.SelectedValueIndex := 0;
-
-  ZipPage := CreateInputFilePage(SourcePage.ID, CustomMessage('LocalTitle'),
-    CustomMessage('LocalDescription'), '');
-  ZipPage.Add(CustomMessage('LocalPrompt'), CustomMessage('LocalFilter') + ' (*.zip)|*.zip', 'zip');
-
+  if (SelectedZip = '') and not WizardSilent then begin
+    LocalPackageLinks := TNewLinkLabel.Create(WizardForm);
+    LocalPackageLinks.Parent := WizardForm.ReadyMemo.Parent;
+    LocalPackageLinks.AutoSize := False;
+    LocalPackageLinks.Left := WizardForm.ReadyMemo.Left;
+    LocalPackageLinks.Width := WizardForm.ReadyMemo.Width;
+    WizardForm.ReadyMemo.Height := WizardForm.ReadyMemo.Height - ScaleY(26);
+    LocalPackageLinks.Top := WizardForm.ReadyMemo.Top + WizardForm.ReadyMemo.Height + ScaleY(8);
+    LocalPackageLinks.Anchors := [akLeft, akRight, akBottom];
+    LocalPackageLinks.OnLinkClick := @LocalPackageLinkClick;
+    UpdateLocalPackageLinks;
+  end;
   DownloadPage := CreateDownloadPage(CustomMessage('DownloadTitle'),
     CustomMessage('DownloadDescription'), nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
@@ -178,31 +209,14 @@ begin
     CustomMessage('PreparingDescription'));
 end;
 
-function UsesLocalZip: Boolean;
-begin
-  Result := (CommandZip <> '') or (SourcePage.SelectedValueIndex = 1);
-end;
-
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := ((PageID = SourcePage.ID) and (CommandZip <> '')) or
-    ((PageID = ZipPage.ID) and ((CommandZip <> '') or not UsesLocalZip));
-end;
-
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
-var
-  Source: String;
 begin
-  if CommandZip <> '' then
-    Source := CommandZip
-  else if UsesLocalZip then
-    Source := ZipPage.Values[0]
-  else
-    Source := CustomMessage('OnlineChoice');
-  Result := MemoDirInfo + NewLine + NewLine + CustomMessage('SelectedSource') + NewLine + Space + Source;
-  if MemoTasksInfo <> '' then
-    Result := Result + NewLine + NewLine + MemoTasksInfo;
+  ReadyDir := MemoDirInfo;
+  ReadyTasks := MemoTasksInfo;
+  ReadySpace := Space;
+  ReadyNewLine := NewLine;
+  Result := ReadySummary;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -220,11 +234,8 @@ begin
     Result := CustomMessage('AvitoFolderRequired');
     Exit;
   end;
-  if UsesLocalZip then begin
-    if CommandZip <> '' then
-      Archive := ExpandFileName(CommandZip)
-    else
-      Archive := ZipPage.Values[0];
+  if SelectedZip <> '' then begin
+    Archive := ExpandFileName(SelectedZip);
     if not FileExists(Archive) then begin
       Result := CustomMessage('MissingZip');
       Exit;
@@ -254,7 +265,7 @@ begin
   InstallProgress.Show;
   try
     InstallProgress.Animate;
-    if UsesLocalZip and (CompareText(GetSHA256OfFile(Archive), '{#RuntimeSha256}') <> 0) then begin
+    if (SelectedZip <> '') and (CompareText(GetSHA256OfFile(Archive), '{#RuntimeSha256}') <> 0) then begin
       Result := CustomMessage('BadZip');
       Exit;
     end;
