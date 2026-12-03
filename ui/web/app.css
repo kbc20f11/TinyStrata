@@ -274,7 +274,7 @@ main { flex: 1; min-height: 0; display: flex; }
   display: flex;
   padding: clamp(16px, 5vw, 32px);
   overflow: auto;
-  background: color-mix(in srgb, var(--st-bg) 86%, transparent);
+  background: transparent;
 }
 .chat-model-gate__panel {
   width: min(100%, 27rem);
