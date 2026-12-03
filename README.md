@@ -135,6 +135,8 @@ On an Intel Arc B390-only Windows PC with 32 GB shared RAM, the installer select
 
 **API only** ([installer](install.ps1)): the same API without the UI.
 
+For a prebuilt API, run [TinyStrataSetup.exe (Windows beta)](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe). Setup detects supported NVIDIA, Radeon RDNA 4, or Intel Arc B390 hardware and downloads the required runtime.
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/install.ps1' | iex"
 ```

@@ -123,6 +123,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 
 **API のみ**（[インストーラー](install.ps1)）：UI を導入せず、同じ API を利用できます。
 
+[TinyStrataSetup.exe（Windows API ベータ）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe) は、対応するNVIDIA GPU、Radeon RDNA 4、Intel Arc B390を自動判別し、必要なランタイムを取得します。コンパイル済みのAPIを導入します。
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/install.ps1' | iex"
 ```
