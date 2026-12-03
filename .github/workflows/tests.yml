@@ -44,7 +44,7 @@ jobs:
           cmake --build build --config Release --parallel --target
           native_conversations_test native_command_inbox_test
           q36_expert_profile_test q36_topic_policy_test
-          mmq_ids_margin_test gemma_image_text_prefill_test hip_vmm_policy_test
+          mmq_ids_margin_test gemma_image_text_prefill_test hip_vmm_policy_test inkling_kv_policy_test
           unicode_paths_test native_utf8_args_test
 
       - name: Run the tests
@@ -52,7 +52,7 @@ jobs:
           failed=0
           for t in native_conversations_test native_command_inbox_test \
                    q36_expert_profile_test q36_topic_policy_test \
-                   mmq_ids_margin_test gemma_image_text_prefill_test hip_vmm_policy_test; do
+                   mmq_ids_margin_test gemma_image_text_prefill_test hip_vmm_policy_test inkling_kv_policy_test; do
             exe=$(find build -type f \( -name "$t" -o -name "$t.exe" \) | head -n 1)
             if [ -z "$exe" ]; then echo "::error::$t was not built"; failed=1; continue; fi
             echo "::group::$t"

@@ -1626,7 +1626,7 @@ struct Engine {
                 // Largest variant is 4 heads x4 rows x3 FP32[256] arrays.
                 // No opt-in enlarged LDS allocation or device-wide sync.
                 if (status != cudaSuccess ||
-                    (clover_gqa_auto && !strata::kernels::gfx_arch_is(properties.gcnArchName, "gfx1200")) ||
+                    (clover_gqa_auto && !strata::kernels::gfx_arch_is_gfx12(properties.gcnArchName)) ||
                     properties.maxThreadsPerBlock < 256 || properties.sharedMemPerBlock < 49152) {
                     clover_gqa_heads = 0;
                     if (status != cudaSuccess) (void) cudaGetLastError();
@@ -2252,7 +2252,7 @@ struct Engine {
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
         const char* value = std::getenv("TINYSTRATA_Q36_GDN_CHAIN");
         const bool automatic = value == nullptr;
-        if (!(automatic ? m->clover : std::strcmp(value, "1") == 0) || gpu_cc / 10 != 12) return;
+        if (!(automatic ? m->clover : std::strcmp(value, "1") == 0) || !P::cuda_ada_or_newer(gpu_cc)) return;
         int max_blocks = 0;
         if (const char* v = std::getenv("TINYSTRATA_Q36_GDN_BLOCKS")) max_blocks = std::atoi(v);
         q36g::Args shape;
@@ -6406,11 +6406,11 @@ int strata::qwen35::run(int argc, char** argv) {
     CK(cudaGetDevice(&dev));
     CK(cudaGetDeviceProperties(&prop, dev));
     E.gpu_cc = prop.major * 10 + prop.minor;
-    if (clover_kv_auto && !P::clover_auto_fp8_eligible(E.gpu_cc, prop.totalGlobalMem, ctx))
-        kv_policy_reason = "managed Clover FP8 requires Ada or newer, 15-25 GiB installed VRAM, and 256K context";
-    // Measured CUDA Blackwell path; explicit0 keeps the legacy merge.
+    if (clover_kv_auto && !P::cuda_ada_or_newer(E.gpu_cc))
+        kv_policy_reason = "managed Clover FP8 requires Ada or newer";
+    // Ada and newer CUDA GPUs share the compact eager CPU merge policy.
     const char* compact = std::getenv("TINYSTRATA_Q36_CPU_COMPACT");
-    E.cpu_compact_enabled = prop.major == 12 && (!compact || std::strcmp(compact, "1") == 0);
+    E.cpu_compact_enabled = P::cuda_ada_or_newer(E.gpu_cc) && (!compact || std::strcmp(compact, "1") == 0);
 #if defined(_WIN32)
     // Avoid shrinking the Expert cache for an optional staging loan if the
     // dedicated-memory query already shows less than the restoration reserve.
@@ -6429,7 +6429,7 @@ int strata::qwen35::run(int argc, char** argv) {
             E.clover_sm86_gqa_heads = heads;
     }
     if (std::getenv("TINYSTRATA_Q36_Q8_PAIR") == nullptr)
-        E.q8_pair_enabled = m.clover && prop.major == 12;
+        E.q8_pair_enabled = m.clover && P::cuda_ada_or_newer(E.gpu_cc);
 #endif
     if (E.kv_auto) {
         const bool shape = m.g.head_dim == 256 && m.g.n_head == 8 * m.g.n_head_kv;
