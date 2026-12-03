@@ -668,6 +668,7 @@
   "models.deleteNotDownloaded": "Nenhum arquivo baixado para excluir.",
   "models.deleteUnavailable": "A exclusão está indisponível.",
   "models.downloadRequired": "Baixe um modelo para conversar",
+  "models.openManagement": "Abrir Modelos",
   "thinking.on": "Ativado",
   "thinking.minimal": "Mínimo",
   "thinking.alwaysOn": "Sempre ativado",

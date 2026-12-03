@@ -32,6 +32,7 @@ function fixture(saved=[]){
    }
   }
   appendChild(node){if(node.parentNode)node.remove();this.children.push(node);node.parentNode=this;return node;}
+  contains(node){return this===node||this.children.some(child=>child.contains(node));}
   insertBefore(node,next){if(node.parentNode)node.remove();const at=next?this.children.indexOf(next):-1;this.children.splice(at<0?this.children.length:at,0,node);node.parentNode=this;return node;}
   remove(){if(this.parentNode){this.parentNode.children.splice(this.parentNode.children.indexOf(this),1);this.parentNode=null;}}
   setAttribute(k,v){this.attributes[k]=String(v);this.writes++;if(k==='class')this.className=String(v);if(k==='hidden')this.hidden=true;}
@@ -47,15 +48,19 @@ function fixture(saved=[]){
   showModal(){this.open=true;}close(){this.open=false;}focus(){ctx.document.activeElement=this;}
  }
  function element(id){if(!elements.has(id)){const el=new Element(id==='composer-model'?'select':'div');el.id=id;elements.set(id,el);}return elements.get(id);}
+ const body=new Element('body'),view=element('view-chat'),gate=element('chat-model-gate');
+ view.appendChild(element('sidebar'));view.appendChild(element('chat-content'));view.appendChild(gate);
+ element('chat-content').appendChild(element('input'));gate.appendChild(element('chat-model-gate-open'));
+ element('sidebar').inert=element('chat-content').inert=gate.hidden=true;
  const noThinking=new Element('option');noThinking.value='none';element('composer-effort').appendChild(noThinking);
  element('composer-model').value=IDS[0];
  const jobs=Object.fromEntries(IDS.map(model_id=>[model_id,{state:'idle',bytes_downloaded:0,total_bytes:100,progress:0,error:null,can_cancel:false,model_id}]));
  const backend={model:IDS[0],jobs,nextError:null,rejectSwitch:false,rollback:false};
  const ctx={console,Map,Promise,Number,JSON,Array,String,Error,encodeURIComponent,AbortSignal,
-  document:{createElement:tag=>new Element(tag)},StrataI18n:{lang:'en'},SPRITE:'web/sprite.svg',
+  document:{body,activeElement:body,createElement:tag=>new Element(tag)},StrataI18n:{lang:'en'},SPRITE:'web/sprite.svg',
   $:element,health:{status:'ok',model:IDS[0],images:true},healthRequestEpoch:0,healthRequestPath:()=> 'health',
   location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},settings:{thinking:'high'},messages:[],busy:null,pending:null,
-  sharedSaving:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,
+  sharedSaving:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,resourceDialogs:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,
   tr:(key,en,values={})=>en.replace(/\{(\w+)\}/g,(_,k)=>values[k]),fmt:(v,d=0)=>Number(v).toFixed(d),
   store:{get:(key,d)=>storage[key]??d,set:(key,value)=>{storage[key]=JSON.parse(JSON.stringify(value));return true;}},
   turnBlocksUnload:()=>ctx.inflight||ctx.busy!==null,pageBusy:()=>ctx.busy!==null||ctx.resourceOperation!==null,
@@ -68,7 +73,7 @@ function fixture(saved=[]){
  vm.createContext(ctx);vm.runInContext(fs.readFileSync(path.join(webDirectory,'model-library.js'),'utf8'),ctx);
  vm.runInContext(fs.readFileSync(path.join(webDirectory,'thinking-controls.js'),'utf8'),ctx);vm.runInContext(snippet,ctx);
  vm.runInContext(`modelCatalog=${JSON.stringify(IDS.map((id,i)=>({id,installed:i===0,active:i===0,management:{source:'managed',can_delete:false,can_download:i!==0,complete:i===0,disk_bytes:i===0?1000000000:0,deletable_bytes:i===0?1000000000:0,reclaimable_bytes:i===0?1000000000:0,download_bytes:2000000000}})))};
- modelSwitchAvailable=true;
+ modelSwitchAvailable=modelCatalogChecked=true;
  const productionRefresh=refreshModelCatalog;
  refreshModelCatalog=async()=>{syncComposerControls();renderModelLibrary();};
  modelControl=async(path,options={})=>{
@@ -340,10 +345,12 @@ async function transferPermissionRefreshRegressions(){
  noModels.ctx.health.loaded=false;noModels.t.setCatalog(missingRows);noModels.t.controls();noModels.t.library();
  ok(noModels.element('composer-model').options.length===1&&noModels.element('composer-model').options[0].value===''&&noModels.element('composer-model').disabled,'zero installed models leaves a disabled Select a model placeholder');
  ok(noModels.t.ready()&&noModels.element('input').disabled&&noModels.element('send-btn').disabled&&noModels.element('input').placeholder==='Download a model to chat','known missing active model disables composer with a short placeholder');
+ ok(!noModels.element('chat-model-gate').hidden&&noModels.element('chat-content').inert&&noModels.element('sidebar').inert&&noModels.ctx.document.activeElement===noModels.element('chat-model-gate-open'),'known missing models block the chat region and focus the model management action');
  ok(noModels.element('model-library-list')._modelRows.get(IDS[0]).status.textContent==='Not downloaded'&&!noModels.element('model-library-list')._modelRows.get(IDS[0]).download.disabled,'missing active profile is downloadable in Models and is not labelled in use');
  const firstModel=fixture(),firstRows=JSON.parse(JSON.stringify(missingRows));
  firstRows[2].installed=true;firstRows[2].management.complete=true;
  firstModel.t.setCatalog(firstRows);firstModel.t.controls();
+ ok(firstModel.element('chat-model-gate').hidden&&!firstModel.element('chat-content').inert&&!firstModel.element('sidebar').inert,'an installed but unloaded model keeps the chat page available');
  ok(firstModel.element('composer-model').value===''&&!firstModel.element('composer-model').disabled,'first downloaded non-active model requires an explicit choice instead of a false auto-selection');
  ok(firstModel.element('composer-model').options.length===2&&firstModel.element('composer-model').options[0].disabled,'single downloaded model remains reachable from a disabled placeholder');
  firstModel.element('composer-model').value=IDS[2];await firstModel.element('composer-model').onchange();
@@ -355,7 +362,7 @@ async function transferPermissionRefreshRegressions(){
  await noModels.ctx.send({text:'must not request',images:[],files:[]},targetChat);await noModels.ctx.generateReply(targetChat);
  ok(noModels.calls.length===0&&noModels.ctx.messages.length===0,'send and regenerate guards perform no fetch, download or chat mutation when the model is missing');
  noModels.t.setCatalog(missingRows,false);noModels.t.controls();
- ok(!noModels.t.ready()&&!noModels.element('input').disabled,'temporary catalog failure retains legacy/unknown chat behaviour');
+ ok(noModels.t.ready()&&noModels.element('input').disabled&&!noModels.element('chat-model-gate').hidden,'temporary catalog failure retains the last confirmed empty state');
  const legacyRows=JSON.parse(JSON.stringify(missingRows));delete legacyRows[0].installed;noModels.t.setCatalog(legacyRows);noModels.t.controls();
  ok(!noModels.t.ready()&&!noModels.element('input').disabled,'legacy unknown installation state does not block chat');
  const localRows=JSON.parse(JSON.stringify(missingRows));localRows[0].installed=true;localRows[0].management.complete=null;localRows[0].management.source='local';noModels.t.setCatalog(localRows);noModels.t.controls();

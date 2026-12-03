@@ -662,6 +662,7 @@
   "models.deleteNotDownloaded": "削除するファイルがありません。",
   "models.deleteUnavailable": "現在は削除できません。",
   "models.downloadRequired": "モデルをダウンロードしてください",
+  "models.openManagement": "モデル管理を開く",
   "thinking.on": "オン",
   "thinking.minimal": "最小",
   "thinking.alwaysOn": "常にオン",

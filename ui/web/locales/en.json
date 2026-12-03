@@ -668,6 +668,7 @@
   "models.deleteNotDownloaded": "No downloaded files to delete.",
   "models.deleteUnavailable": "Deletion is unavailable.",
   "models.downloadRequired": "Download a model to chat",
+  "models.openManagement": "Open Models",
   "thinking.on": "On",
   "thinking.minimal": "Minimal",
   "thinking.alwaysOn": "Always on",

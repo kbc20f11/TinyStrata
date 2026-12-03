@@ -8,7 +8,7 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261118.1">
+<link rel="stylesheet" href="web/app.css?v=20261204.1">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261118.1">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261103.2">
@@ -59,7 +59,7 @@
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
     <!-- the chats kept in this browser (Chat settings > Chats): the open one is the chat on the right -->
-    <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="Chats" data-i18n-label="sidebar.title" hidden>
+    <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="Chats" data-i18n-label="sidebar.title" hidden inert>
       <div class="sidebar-head">
         <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="Collapse the chat list" data-i18n-title="sidebar.collapse" aria-label="Collapse the chat list" data-i18n-label="sidebar.collapse" aria-expanded="true">
           <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
@@ -72,7 +72,7 @@
       <div class="sidebar-list" id="sidebar-list"></div>
       <p class="muted small sidebar-foot" id="sidebar-foot"></p>
     </aside>
-    <div class="chat-main">
+    <div class="chat-main" id="chat-content" inert>
       <div class="chat-parent" id="chat-parent" hidden></div>
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat" id="chat">
@@ -147,12 +147,18 @@
         </div>
       </div>
     </div>
+    <div class="chat-model-gate" id="chat-model-gate" hidden>
+      <div class="chat-model-gate__panel" role="dialog" aria-labelledby="chat-model-gate-title">
+        <h2 id="chat-model-gate-title" data-i18n="models.downloadRequired">Download a model to chat</h2>
+        <button class="st-btn st-btn--primary" id="chat-model-gate-open" type="button" data-i18n="models.openManagement">Open Models</button>
+      </div>
+    </div>
   </section>
 
   <!-- ============================ Monitor ============================ -->
   <section class="view view--models" id="view-models" role="tabpanel" aria-labelledby="tab-btn-models" hidden>
     <div class="model-library">
-      <h1 data-i18n="models.title">Models</h1>
+      <h1 id="model-library-title" tabindex="-1" data-i18n="models.title">Models</h1>
       <div class="model-library-list" id="model-library-list" role="list"></div>
       <p class="model-library-error" id="model-library-error" role="alert" hidden></p>
     </div>
@@ -407,7 +413,7 @@
   </div>
 </dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
-<script src="web/i18n.js?v=20261120.1"></script>
+<script src="web/i18n.js?v=20261204.1"></script>
 <script src="web/preview.js"></script>
 <script src="web/diagrams.js?v=20261101.6"></script>
 <script src="web/code-fences.js?v=20261101.6"></script>
@@ -427,6 +433,6 @@
 <script src="web/resource-actions.js?v=20261112.1"></script>
 <script src="web/model-library.js?v=20261110.1"></script>
 <script src="web/thinking-controls.js?v=20261110.1"></script>
-<script src="web/app.js?v=20261130.3"></script>
+<script src="web/app.js?v=20261204.1"></script>
 </body>
 </html>

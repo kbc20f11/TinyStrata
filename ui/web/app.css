@@ -265,8 +265,43 @@ main { flex: 1; min-height: 0; display: flex; }
 
 /* ---------------------------------------------------------------- chat history (chats-ui.js)
    The saved-chats list (PR #1787 by Scotty-Hudson), edit / regenerate / rewind (PR #2615 by uppet) and the Chat settings button. */
-.view--chat { flex-direction: row; }
+.view--chat { flex-direction: row; position: relative; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-model-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 31;
+  display: flex;
+  padding: clamp(16px, 5vw, 32px);
+  overflow: auto;
+  background: color-mix(in srgb, var(--st-bg) 86%, transparent);
+}
+.chat-model-gate__panel {
+  width: min(100%, 27rem);
+  margin: auto;
+  padding: clamp(22px, 5vw, 32px);
+  display: grid;
+  justify-items: center;
+  gap: var(--st-s-5);
+  text-align: center;
+  color: var(--st-ink);
+  background: var(--st-surface);
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-md);
+  box-shadow: var(--st-sh-pop);
+}
+.chat-model-gate__panel h2 {
+  margin: 0;
+  font-size: var(--st-fs-lg);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-model-gate__panel .st-btn {
+  min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .chat-sidebar { flex: none; width: 260px; display: flex; flex-direction: column; gap: var(--st-s-3);
                 padding: var(--st-s-4); background: var(--st-surface); border-right: 1px solid var(--st-line); }
 .sidebar-head { display: flex; align-items: center; gap: var(--st-s-2); }
@@ -339,7 +374,6 @@ main { flex: 1; min-height: 0; display: flex; }
 }
 @media (max-width: 760px) {
   /* the list is an overlay here: the chat keeps the whole width when it is closed to its rail */
-  .view--chat { position: relative; }
   .chat-sidebar[data-open="true"] { position: absolute; top: 0; left: 0; bottom: 0; z-index: 30; box-shadow: var(--st-sh-pop); }
   .chat-sidebar { padding: var(--st-s-3); }
 }

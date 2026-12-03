@@ -668,6 +668,7 @@
   "models.deleteNotDownloaded": "Aucun fichier téléchargé à supprimer.",
   "models.deleteUnavailable": "La suppression est indisponible.",
   "models.downloadRequired": "Téléchargez un modèle pour discuter",
+  "models.openManagement": "Ouvrir les modèles",
   "thinking.on": "Activé",
   "thinking.minimal": "Minimal",
   "thinking.alwaysOn": "Toujours activé",

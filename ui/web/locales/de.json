@@ -668,6 +668,7 @@
   "models.deleteNotDownloaded": "Keine heruntergeladenen Dateien zum Löschen.",
   "models.deleteUnavailable": "Löschen ist nicht verfügbar.",
   "models.downloadRequired": "Ein Modell zum Chatten herunterladen",
+  "models.openManagement": "Modelle öffnen",
   "thinking.on": "Ein",
   "thinking.minimal": "Minimal",
   "thinking.alwaysOn": "Immer ein",

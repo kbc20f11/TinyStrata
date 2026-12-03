@@ -207,7 +207,7 @@ function showTab(name) {
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   for (const v of ["chat", "models", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
-  if (tab === "chat") $("input").focus();
+  if (tab === "chat") (chatNeedsModel() ? $("chat-model-gate-open") : $("input")).focus({preventScroll: true});
   if (tab === "monitor") loadMcp();
   if (tab === "models") { renderModelLibrary(); refreshModelCatalog(); }
   // This local frontend targets TinyStrata, which has no upstream /config editor.
@@ -221,6 +221,11 @@ function showTab(name) {
 }
 for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+$("chat-model-gate-open").onclick = () => {
+  showTab("models");
+  $("model-library-title").focus({preventScroll: true});
+};
+for (const event of ["dragover", "drop"]) $("chat-model-gate").addEventListener(event, (e) => e.preventDefault());
 
 // ------------------------------------------------------------------ server access
 let apiKey = store.get("apikey", "");
@@ -1207,6 +1212,7 @@ let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg, cut, cutAfterTool}
 let pending = null;                   // a message parked while an answer is written: {text, images, files, mode}
 let modelCatalog = [], modelCatalogTick = 0, modelCatalogLoading = false;
+let modelCatalogChecked = false;
 let modelCatalogEpoch = 0, modelCatalogReloadRequested = false;
 let modelSwitchAvailable = false, modelSwitching = false, modelSwitchTimer = null;
 let modelSwitchTarget = null, modelSwitchDownload = null;
@@ -1217,6 +1223,33 @@ const modelNames = {"qwen3.6-35b-a3b": "Qwen3.6", "gemma-4-26b-a4b-it": "Gemma 4
 let modelDeleteTarget = null, modelDeleting = null, modelDeleteError = "";
 function modelIsSelectable(row) {
   return row.installed === true && row.management?.complete !== false;
+}
+function chatNeedsModel() {
+  // A managed catalog reports installation status even when its models are unloaded.
+  return modelCatalog.length > 0 &&
+    modelCatalog.every((row) => typeof row?.installed === "boolean" && !modelIsSelectable(row));
+}
+function syncChatModelGate() {
+  const gate = $("chat-model-gate"), view = $("view-chat"), sidebar = $("sidebar"), content = $("chat-content");
+  const required = chatNeedsModel(), blocked = required || !modelCatalogChecked;
+  const active = document.activeElement;
+  const focusInChat = active === document.body || view.contains(active) ||
+    $("drawer").contains(active) || resourceDialogs?.element.contains(active);
+  const showGate = required && gate.hidden;
+  const unlock = !blocked && content.inert;
+  if (required) {
+    if ($("drawer").dataset.open === "true") openDrawer(false);
+    if (resourceDialogs?.element.open && !resourceDialogs.operation) resourceDialogs.close();
+  }
+  if (content.inert !== blocked) {
+    content.inert = blocked;
+    sidebar.inert = blocked;
+  }
+  if (gate.hidden === required) gate.hidden = !required;
+  if (!view.hidden && focusInChat) {
+    if (showGate) $("chat-model-gate-open").focus({preventScroll: true});
+    else if (unlock) $("input").focus({preventScroll: true});
+  }
 }
 function libraryActiveModelId() {
   // Health also identifies the model used by chat requests. Never combine two
@@ -1232,6 +1265,7 @@ function modelHealthChanged() {
   else refreshModelCatalog();
 }
 function activeModelNeedsDownload() {
+  if (chatNeedsModel()) return true;
   if (!modelSwitchAvailable) return false;
   const row = modelCatalog.find((item) => item.id === libraryActiveModelId());
   // Unknown legacy/catalog state stays usable. Only authoritative missing
@@ -1510,6 +1544,7 @@ function syncComposerControls() {
   $("s-apply").disabled = modelSwitching || sharedSaving || toolSettingsSaving || !!resourceOperation;
   $("s-web-search").disabled = modelSwitching || toolSettingsSaving || !!resourceOperation;
   syncComposerInput();
+  syncChatModelGate();
 }
 async function modelControl(path, options = {}) {
   const r = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(15000),
@@ -1830,6 +1865,7 @@ async function refreshModelCatalog() {
     modelSwitchAvailable = false;
   } finally {
     modelCatalogLoading = false;
+    if (epoch === modelCatalogEpoch || !modelCatalogReloadRequested) modelCatalogChecked = true;
     syncComposerControls();
     renderModelLibrary();
     renderEmptyChat();
