@@ -19,8 +19,12 @@
     countStep: "{n} experts per step",
     placementNote: "Applying reloads the current model. Available VRAM and the model’s placement granularity can limit the actual number of GPU-resident experts.",
     placementDisabled: "Expert placement cannot be adjusted right now.", apply: "Apply and reload", applying: "Reloading model…", applied: "Expert placement updated.",
-    intelMemoryTitle: "Memory for Windows", intelMemoryDescription: "Leave memory available for Windows and other apps.",
+    intelMemoryTitle: "Memory for Windows", intelMemoryDescription: "Leaving more memory available helps other apps run and can reduce how much text the AI can handle at once (its context limit).",
     intelMemoryValue: "{n} GB", intelMemoryUpdate: "Update TinyStrata to change this setting.",
+    intelMemoryTotal: "/ {n} GB total",
+    intelMemoryBudgetLabel: "Estimated GPU memory for conversation",
+    intelMemoryBudgetValue: "{available} / {total} GB",
+    intelMemoryBudgetHint: "Available after your selection, out of the memory available before the Windows reserve.",
     intelMemoryReadFailed: "Couldn't read the setting. Try reopening this window.",
     intelMemorySaveFailed: "Couldn't save the setting. Try again.",
     intelMemoryApplying: "Applying…", intelMemorySaved: "Saved.", applySetting: "Apply",
@@ -28,6 +32,7 @@
     failed: "The operation could not be completed. Please try again.", modelChanged: "The model changed. Reopen this dialog to continue.",
   };
   const finite = (n) => typeof n === "number" && Number.isFinite(n);
+  const GiB = 2 ** 30;
   const percent = (n) => finite(n) ? Math.max(0, Math.min(100, n)) : null;
   const targetPercent = (n) => n == null ? null : finite(n) ? Math.round(Math.max(0, Math.min(100, n)) / 10) * 10 : null;
   function countGeometry(value) {
@@ -39,6 +44,18 @@
   function usage(value) {
     if (!finite(value?.used) || !finite(value?.total) || value.used < 0 || value.total <= 0) return null;
     return {used: value.used, total: value.total, available: Math.max(0, value.total - value.used), pct: Math.max(0, Math.min(100, value.used / value.total * 100))};
+  }
+  function intelMemoryBudget(sample, gib) {
+    const {available, reserved, limit} = sample || {};
+    if (!finite(gib) || !finite(available) || available <= 0 || !finite(reserved) || reserved <= 0 ||
+        (limit !== null && (!finite(limit) || limit < available))) return null;
+    const requested = gib * GiB;
+    if (available === limit) {
+      // The observed GPU ceiling hides how much additional host memory exists.
+      return requested <= reserved ? {available, total: available} : null;
+    }
+    const host = available + reserved, gpu = limit ?? Infinity;
+    return {available: Math.min(Math.max(0, host - requested), gpu), total: Math.min(host, gpu)};
   }
   function create(options) {
     if (!options || typeof options.getSnapshot !== "function") throw new TypeError("Resource dialogs need getSnapshot");
@@ -54,10 +71,10 @@
         <section data-kv><div class="resource-dialog__usage"><div class="resource-dialog__donut" role="img"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="resource-dialog__ring-track" cx="80" cy="80" r="62" pathLength="100"/><circle class="resource-dialog__ring-fill" cx="80" cy="80" r="62" pathLength="100"/></svg><div class="resource-dialog__donut-value"><strong data-percent>–</strong><span data-count>–</span></div></div><dl class="resource-dialog__legend"><div><dt data-used-label></dt><dd data-used>–</dd></div><div><dt data-available-label></dt><dd data-remaining>–</dd></div></dl></div><p class="resource-dialog__note" data-compact-note></p><details class="resource-dialog__summary" hidden><summary></summary><div></div></details></section>
         <section data-placement hidden><h3 data-actual-label></h3><div class="resource-dialog__devices"><div><span data-gpu-label></span><strong data-gpu-actual>–</strong><small class="resource-dialog__device-share" data-gpu-share hidden></small></div><div><span data-cpu-label></span><strong data-cpu-actual>–</strong><small class="resource-dialog__device-share" data-cpu-share hidden></small></div></div><div class="resource-dialog__placement-track" aria-hidden="true"><span></span></div><p class="resource-dialog__requested"></p><fieldset class="resource-dialog__mode"><legend class="resource-dialog__sr-only"></legend><label><input type="radio" name="${id}-mode" value="auto"><span data-auto-label></span></label><label><input type="radio" name="${id}-mode" value="manual"><span data-manual-label></span></label></fieldset><div class="resource-dialog__range"><div><label id="${id}-target-label" for="${id}-range" data-target-label></label><input class="st-input resource-dialog__number" type="number" min="0" inputmode="numeric" aria-labelledby="${id}-target-label" aria-describedby="${id}-step" hidden><output for="${id}-range">–</output></div><input id="${id}-range" type="range" min="0" max="100" step="10" value="50"><div class="resource-dialog__range-ticks" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div></div><p class="resource-dialog__step" id="${id}-step" data-count-step hidden></p><p class="resource-dialog__note" data-placement-note></p></section>
         <section data-intel-memory hidden><div class="resource-dialog__range">
-          <output class="resource-dialog__memory-value" for="${id}-intel-memory" data-intel-memory-value>–</output>
+          <div class="resource-dialog__memory-capacity"><output class="resource-dialog__memory-value" for="${id}-intel-memory" data-intel-memory-value>–</output><span data-intel-memory-total hidden></span></div>
           <input id="${id}-intel-memory" data-intel-memory-range type="range" min="1" max="5" step="1" value="4" aria-labelledby="${id}-title">
           <div class="resource-dialog__range-ticks" aria-hidden="true"><span>1 GB</span><span>5 GB</span></div>
-        </div></section>
+        </div><div class="resource-dialog__memory-budget" data-intel-memory-budget hidden><span></span><strong></strong></div></section>
         <p class="resource-dialog__status" role="status" aria-live="polite"></p><p class="resource-dialog__reason" hidden></p>
       </div><footer class="resource-dialog__actions"><button type="button" class="st-btn st-btn--secondary" data-close></button><button type="button" class="st-btn st-btn--primary" data-action></button></footer>`;
     doc.body.appendChild(dialog);
@@ -72,6 +89,10 @@
       return String(value).replace(/\{(\w+)\}/g, (all, name) => vars[name] == null ? all : String(vars[name]));
     };
     const number = (n, digits = 0) => options.format ? options.format(n, digits) : new Intl.NumberFormat(undefined, {maximumFractionDigits: digits}).format(n);
+    const memoryNumber = (bytes) => {
+      const gib = Math.round(bytes / GiB * 10) / 10;
+      return number(gib, Number.isInteger(gib) ? 0 : 1);
+    };
     const tokens = (n) => text("tokens", {n: number(n)});
     const get = () => {
       const value = options.getSnapshot();
@@ -139,6 +160,17 @@
         if (value) intelRange.setAttribute("aria-valuetext", value);
         else intelRange.removeAttribute("aria-valuetext");
         find("[data-intel-memory-value]").textContent = value || "–";
+        const total = find("[data-intel-memory-total]");
+        total.hidden = !value || !finite(data.totalBytes) || data.totalBytes <= 0;
+        total.textContent = total.hidden ? "" : text("intelMemoryTotal", {n: memoryNumber(data.totalBytes)});
+        const estimate = data.supported === true ? intelMemoryBudget(data.gpuBudget, draft) : null;
+        const budget = find("[data-intel-memory-budget]");
+        budget.hidden = !estimate;
+        budget.title = text("intelMemoryBudgetHint");
+        budget.querySelector("span").textContent = text("intelMemoryBudgetLabel");
+        budget.querySelector("strong").textContent = estimate ? text("intelMemoryBudgetValue", {
+          available: memoryNumber(estimate.available), total: memoryNumber(estimate.total),
+        }) : "";
         find("[data-action]").disabled = intelRange.disabled || !dirty || draft === saved || typeof options.onIntelMemory !== "function";
         if (!reason && !reading && !failureText && intelRange.disabled && !pending && (data.supported !== true || saved == null))
           reason = text(data.error || data.supported === true ? "intelMemoryReadFailed" : "intelMemoryUpdate");
@@ -284,7 +316,7 @@
       destroy: () => {if (pending && kind !== "kv") return false; close(); ++epoch; readControl?.abort(); control?.abort(); dialog.remove(); return true;},
       get operation() { return pending ? kind : null; }, element: dialog};
   }
-  const api = {COPY, targetPercent, countGeometry, targetCount, usage, create};
+  const api = {COPY, targetPercent, countGeometry, targetCount, usage, intelMemoryBudget, create};
   root.StrataResourceDialogs = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

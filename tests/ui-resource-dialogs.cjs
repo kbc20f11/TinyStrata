@@ -88,6 +88,13 @@ async function main(){
  ok(R.usage({used:1200,total:1000}).pct===100&&R.usage({used:1200,total:1000}).available===0,'over-limit contexts do not draw an invalid pie or negative free space');
  ok(R.usage({used:10,total:0})===null&&R.usage({used:NaN,total:100})===null,'unknown limits and invalid counts stay unknown');
  ok(R.targetPercent(null)===null&&R.targetPercent(0)===0&&R.targetPercent(100)===100,'automatic, CPU-only and all-GPU requests stay distinct');
+ const GiB=2**30;
+ const sharedBudget={available:14*GiB,reserved:4*GiB,limit:18*GiB};
+ ok(R.intelMemoryBudget(sharedBudget,1).available===17*GiB&&R.intelMemoryBudget(sharedBudget,5).available===13*GiB,
+    'the GPU estimate reflects the chosen reserve against the same measured budget');
+ const cappedBudget={...sharedBudget,available:18*GiB};
+ ok(R.intelMemoryBudget(cappedBudget,1).available===18*GiB&&R.intelMemoryBudget(cappedBudget,5)===null,
+    'a driver ceiling is retained and an unknown host limit does not produce a guessed estimate');
  const geometry=R.countGeometry({total:10240,countStep:40});
  ok(geometry.total===10240&&geometry.step===40&&R.countGeometry({total:100,countStep:3})===null,'count geometry exposes only legal whole-layer steps');
  ok(R.targetCount(5000,geometry)===5000&&R.targetCount(5015,geometry)===5000&&R.targetCount(5025,geometry)===5040,'expert counts preserve exact values and round to legal native slots');
@@ -163,15 +170,19 @@ async function main(){
   f.calls.push(input);
   return new Promise(resolve => {applyMemory = () => {f.state.intelMemory.gib=input.gib; resolve();};});
  }});
- f.state.intelMemory={supported:true,gib:4,loaded:false};
+ f.state.intelMemory={supported:true,gib:4,loaded:false,totalBytes:32*GiB,gpuBudget:sharedBudget};
  f.api.openIntelMemory();
  const intelRange=f.find('[data-intel-memory-range]');
  ok(!f.find('[data-intel-memory]').hidden&&f.find('[data-placement]').hidden,'Intel opens only the Windows memory section');
  ok(f.find('.resource-dialog__model').hidden&&f.find('[data-dismiss]').hidden,'the Windows memory dialog hides the backend label and duplicate close action');
- ok(f.find('#'+f.api.element.attributes['aria-describedby']).textContent==='Leave memory available for Windows and other apps.','the Windows memory dialog keeps one short explanation');
+ ok(f.find('#'+f.api.element.attributes['aria-describedby']).textContent.includes('can reduce how much text the AI can handle at once'),'the Windows memory dialog explains what more reserved memory means for the context limit');
  ok(intelRange.value==='4'&&!intelRange.disabled&&f.find('[data-action]').disabled,'Intel shows 4 GB before editing');
+ ok(f.find('[data-intel-memory-total]').textContent==='/ 32 GB total'&&
+    f.find('[data-intel-memory-budget]').querySelector('strong').textContent==='14 / 18 GB',
+    'the reserve has the system total and the conversation estimate has its GPU budget');
  intelRange.value='1';intelRange.emit('input');
  ok(f.find('[data-intel-memory-value]').textContent==='1 GB'&&!f.find('[data-action]').disabled,'Intel permits the 1 GB endpoint');
+ ok(f.find('[data-intel-memory-budget]').querySelector('strong').textContent==='17 / 18 GB','moving the slider updates the estimate immediately');
  intelRange.value='4';intelRange.emit('input');
  ok(f.find('[data-action]').disabled,'returning to the saved reserve disables Apply');
  intelRange.value='5';intelRange.emit('input');f.find('[data-action]').click();
