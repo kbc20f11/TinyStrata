@@ -728,7 +728,17 @@ function Get-TinyStrataHipArchitectures {
 
 function Test-TinyStrataRocmPackages {
     param([string]$Python, [string[]]$Names)
-    $probe = "import importlib.metadata as m,sys; print(all(m.version(n)=='10.2.0a20260930' for n in sys.argv[1:]))"
+    # Missing device wheels are normal on the first SDK pass. Printing False
+    # also avoids a Python traceback becoming a terminating error in WinPS 5.1.
+    $probe = @'
+from importlib.metadata import PackageNotFoundError, version
+from sys import argv
+
+try:
+    print(all(version(name) == '10.2.0a20260930' for name in argv[1:]))
+except PackageNotFoundError:
+    print(False)
+'@
     $report = @(& $Python -I -c $probe @Names 2>$null)
     return $LASTEXITCODE -eq 0 -and ($report -join '').Trim() -eq 'True'
 }
