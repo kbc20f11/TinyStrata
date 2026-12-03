@@ -556,6 +556,7 @@ def start_log_tail(log: str | None, offset: int, n: int = 20) -> str:
 # Windows NTSTATUS exit codes of a process the system ended (a crash, not an error the engine reported)
 _WIN_CRASH = {0xC000001D: "illegal instruction (the CPU lacks an instruction the program uses)",
               0xC0000005: "access violation", 0xC0000409: "stack buffer overrun / fast-fail",
+              0xC0000017: "insufficient virtual memory", 0xC000012D: "system commit limit reached",
               0xC0000135: "a DLL the program needs was not found", 0xC0000139: "entry point not found in a DLL",
               0xC0000142: "a DLL failed to initialize", 0xC000007B: "bad image (32-bit / 64-bit mix-up)",
               0xC00000FD: "stack overflow", 0xC0000094: "integer division by zero", 0xC0000096: "privileged instruction"}
@@ -1148,14 +1149,14 @@ class StrataEngine:
             q.put(None)
 
     def death_note(self) -> str:
-        """Why the engine most likely ended, from the end of its log: its own watchdog (issue #29), else RAM."""
+        """Explain what the current engine's exit status and diagnostics establish."""
         if getattr(self, "silent_note", None):          # #481: the server ended it, not the OS or the engine itself
             return self.silent_note
         tail = wide = ""
         try:
             with open(self.log_path, "rb") as f:
                 f.seek(0, 2)
-                f.seek(max(0, f.tell() - 262144))
+                f.seek(max(getattr(self, "log_start", 0), f.tell() - 262144))
                 wide = f.read().decode("utf-8", "replace")
             tail = wide[-4096:]
         except (OSError, TypeError):
@@ -1167,16 +1168,31 @@ class StrataEngine:
                         "line: " + line.strip() + " - please report it at github.com/Niko1221/Strata/issues.")
         proc = self.proc                                 # None while a restart has not started the next one yet
         rc = proc.poll() if proc is not None else None
-        if rc is not None and rc >= 0 and self.last_err:  # its own last words on stdout: they say why
+        crashed = engine_crashed(rc)
+        if rc is not None and rc >= 0 and not crashed and self.last_err:
             return (f"The engine exited (code {rc}) after it reported: {self.last_err} - please report it at "
                     "github.com/Niko1221/Strata/issues with the log.")
         last = next((x.strip() for x in reversed(tail.splitlines()) if x.strip().startswith(("strata", "ERR"))), "")
-        if rc is not None and rc >= 0 and last:          # it ended by itself: its own last words say why (#215)
+        if rc is not None and rc >= 0 and not crashed and last:
             return (f"The engine exited (code {rc}). Its last log line: {last} - if that does not explain it, please "
                     "report it at github.com/Niko1221/Strata/issues with the log.")
-        return ("The usual cause is running out of RAM: Linux then ends the biggest program (check: sudo dmesg | "
-                "grep -i -E 'killed process|out of memory'); Windows slows down instead. Close other programs or use a "
-                "smaller model (Q2_0 / IQ2_XS).")
+        detail = engine_exit_words(rc)
+        windows = os.name == "nt"
+        killed = not windows and rc == -signal.SIGKILL
+        if crashed and not killed:
+            note = f"The system ended the engine ({detail})."
+            if windows and (rc & 0xFFFFFFFF) not in (0xC0000017, 0xC000012D):
+                note += " Check the Windows Event Viewer Application log for the faulting module."
+            return note
+        diagnostic = self.last_err or next((x.strip() for x in reversed(tail.splitlines()) if x.strip()), "")
+        if re.search(r"\b(?:bad_alloc|cannot allocate memory|not enough (?:memory|ram)|out of memory|memory allocation failed)\b",
+                     diagnostic, re.I):
+            return f"The engine reported a memory allocation failure: {diagnostic}."
+        if rc is None:
+            return "The engine stopped and its exit status is unavailable."
+        if killed and sys.platform.startswith("linux"):
+            return f"The engine was {detail}. Check the kernel log for an out-of-memory kill or another cause."
+        return f"The engine ended ({detail}). The cause is unknown."
 
     def alive(self) -> bool:
         proc = self.proc                                 # read once: restart() / close() may set it to None meanwhile
@@ -5704,6 +5720,9 @@ class Service:
                 "reasoning_recoveries": recovery_count}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+            if finish == "length":
+                # The parser may flush the stop string only after the last token.
+                done["finish"] = "stop"
         if live_stats is not None:
             live_stats.observe(n)
             yield "stats", live_stats.snapshot(force=True, done=True)

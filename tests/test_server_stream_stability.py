@@ -135,6 +135,32 @@ def close_fixture(handler, reader):
 
 
 class StreamBackpressure(unittest.TestCase):
+    def test_stop_sequence_on_token_limit_is_reported_as_stop(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                handler, reader, _, _, request = handler_fixture("alpha\nmore")
+                try:
+                    request.update(stream=stream, max_tokens=len("alpha\n"), stop=["\n"])
+                    handler._openai(request)
+                    if stream:
+                        reader.settimeout(2)
+                        response = bytearray()
+                        while b"data: [DONE]\n\n" not in response:
+                            block = reader.recv(4096)
+                            self.assertTrue(block, "the stream closed before [DONE]")
+                            response.extend(block)
+                        choices = [json.loads(line[6:])["choices"][0] for line in response.decode().splitlines()
+                                   if line.startswith("data: {")]
+                        self.assertEqual("".join(c["delta"].get("content", "") for c in choices), "alpha")
+                        self.assertEqual(choices[-1]["finish_reason"], "stop")
+                    else:
+                        code, payload = handler.json_response
+                        self.assertEqual(code, 200)
+                        self.assertEqual(payload["choices"][0]["message"]["content"], "alpha")
+                        self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
+                finally:
+                    close_fixture(handler, reader)
+
     def test_stream_role_follows_heartbeat_and_precedes_first_output(self):
         handler, reader, svc, _, request = handler_fixture("shipment")
         try:

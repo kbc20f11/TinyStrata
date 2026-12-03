@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from serve import server
@@ -66,6 +67,32 @@ else:
             emit(b"T 202\nDONE 2 3 1.0 2.0 stop 0 0 0 0 0 0 0 0.0 3 0\n")
         break
 '''
+
+
+class NativeExitDiagnosis(unittest.TestCase):
+    def test_windows_exits_use_current_status_and_memory_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "engine.log"
+            previous = b"ERR GPU is out of memory\n"
+            engine = object.__new__(server.StrataEngine)
+            engine.log_path = str(log)
+            engine.log_start = len(previous)
+            for code, current, expected in (
+                (0xC0000005, b"strata ready\n", "access violation"),
+                (None, b"strata ready\n", "exit status is unavailable"),
+                (0xC000012D, b"", "commit limit"),
+                (None, b"Intel: out of memory\n", "Intel: out of memory"),
+                (1, b"ERR model configuration is invalid\n", "ERR model configuration is invalid"),
+            ):
+                with self.subTest(code=code, current=current):
+                    log.write_bytes(previous + current)
+                    engine.proc = SimpleNamespace(poll=lambda: code)
+                    with patch.object(server.os, "name", "nt"):
+                        diagnosis = engine.death_note()
+                    self.assertIn(expected, diagnosis)
+                    self.assertNotIn("The usual cause", diagnosis)
+                    if code == 0xC0000005 or current == b"strata ready\n":
+                        self.assertNotIn("out of memory", diagnosis.lower())
 
 
 class NativeStdoutDecode(unittest.TestCase):
