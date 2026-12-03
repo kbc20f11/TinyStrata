@@ -3,15 +3,29 @@
 param(
     [Parameter(Mandatory)][string]$Compiler,
     [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$CudaPackage,
     [string]$HipPackage,
     [string]$IntelPackage,
+    [string]$CudaUrl,
     [string]$HipUrl,
-    [string]$IntelUrl
+    [string]$IntelUrl,
+    [ValidatePattern('^[a-f0-9]{7,40}$')][string]$RequiredEngineCommit,
+    [ValidatePattern('^\d+\.\d+\.\d+-beta\.\d+$')][string]$SetupVersion
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+$repository = Split-Path -Parent $PSScriptRoot
+
+function Read-ZipMetadata {
+    param([IO.Compression.ZipArchive]$Archive, [string]$Name)
+    $entry = $Archive.GetEntry("TinyStrata/$Name")
+    if (-not $entry -or $entry.Length -gt 1048576) { throw "The ZIP is missing valid $Name metadata." }
+    $reader = New-Object IO.StreamReader($entry.Open())
+    try { $reader.ReadToEnd() | ConvertFrom-Json }
+    finally { $reader.Dispose() }
+}
 
 function Get-PackageDefines {
     param([string]$Prefix, [string]$File, [string]$Url, [string]$Backend)
@@ -30,12 +44,24 @@ function Get-PackageDefines {
 
     $archive = [IO.Compression.ZipFile]::OpenRead($fileInfo.FullName)
     try {
-        $manifest = $archive.GetEntry('TinyStrata/package-runtime.json')
-        if (-not $manifest -or $manifest.Length -gt 4096) { throw 'The ZIP is missing portable runtime metadata.' }
-        $reader = New-Object IO.StreamReader($manifest.Open())
-        try { $package = $reader.ReadToEnd() | ConvertFrom-Json }
-        finally { $reader.Dispose() }
-        if ($package.schema -ne 1 -or $package.backend -ne $Backend) { throw "Expected a $Backend package." }
+        if ($Backend -eq 'cuda') {
+            $package = Read-ZipMetadata $archive 'cuda-build.json'
+            if (($package.architectures -join ',') -ne '86,89,120') { throw 'Expected a CUDA API distribution ZIP.' }
+        } else {
+            $package = Read-ZipMetadata $archive 'package-runtime.json'
+            if ($package.schema -ne 1 -or $package.backend -ne $Backend) { throw "Expected a $Backend package." }
+        }
+        if ($RequiredEngineCommit -and $Backend -in @('cuda','hip')) {
+            $receipt = if ($Backend -eq 'hip') { Read-ZipMetadata $archive 'hip-build.json' } else { $package }
+            $version = Read-ZipMetadata $archive 'VERSION.json'
+            if ($receipt.revision -notmatch '^[a-f0-9]{40}$' -or $version.revision -ne $receipt.revision) {
+                throw "The $Backend package source and native build receipt disagree."
+            }
+            git -C $repository merge-base --is-ancestor $RequiredEngineCommit $receipt.revision
+            if ($LASTEXITCODE -ne 0) {
+                throw "The $Backend package from $($receipt.revision) is missing required commit $RequiredEngineCommit."
+            }
+        }
         [long]$unpacked = ($archive.Entries | Measure-Object -Property Length -Sum).Sum
     } finally { $archive.Dispose() }
 
@@ -50,8 +76,13 @@ function Get-PackageDefines {
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($output)
-$defines = @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip') +
+$defines = @(Get-PackageDefines '' $CudaPackage $CudaUrl 'cuda') +
+           @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip') +
            @(Get-PackageDefines 'Intel' $IntelPackage $IntelUrl 'sycl')
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\TinyStrataSetup.iss'
+if ($SetupVersion) {
+    $defines += "/DSetupVersion=$SetupVersion"
+    $defines += "/DSetupFileVersion=$($SetupVersion.Replace('-beta.', '.'))"
+}
+$source = Join-Path $repository 'installer\TinyStrataSetup.iss'
 & $compilerPath "/O$output" @defines $source
 if ($LASTEXITCODE -ne 0) { throw "The TinyStrata Setup build failed ($LASTEXITCODE)." }
