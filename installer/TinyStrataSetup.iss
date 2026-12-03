@@ -1,5 +1,5 @@
 #define KitName "TinyStrata API (Beta)"
-#define SetupVersion "2026.12.3-beta.4"
+#define SetupVersion "2026.12.3-beta.5"
 #define RuntimeZip "TinyStrata-api-windows-x64-cuda-beta-ac8199f.zip"
 #define RuntimeUrl "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/" + RuntimeZip
 #define RuntimeSha256 "138e4d3b62462d12002ed20747b5f5dfd55b221c8e15604a6bdc187e869d8fa0"
@@ -46,7 +46,7 @@ AppVersion={#SetupVersion}
 AppVerName={#KitName}
 AppPublisher=TinyStrata
 AppPublisherURL=https://github.com/kbc20f11/TinyStrata
-VersionInfoVersion=2026.12.3.4
+VersionInfoVersion=2026.12.3.5
 DefaultDirName={code:GetDefaultRuntimeFolder}
 DefaultGroupName={code:GetDefaultGroupName}
 DisableWelcomePage=no

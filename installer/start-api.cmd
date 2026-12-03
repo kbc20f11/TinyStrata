@@ -1,5 +1,7 @@
 @echo off
 setlocal
+rem This installed API uses its own settings or an explicit --api-key argument.
+set "STRATA_API_KEY="
 set "TINYSTRATA_BETA_ROOT=%~dp0"
 cd /d "%TINYSTRATA_BETA_ROOT%TinyStrata" || exit /b 1
 if exist "portable_api.py" goto :portable

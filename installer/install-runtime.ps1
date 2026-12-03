@@ -138,7 +138,15 @@ function Start-ProbePython {
         ArgumentList = @($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
         RedirectStandardOutput = "$LogPath.out"; RedirectStandardError = "$LogPath.err"; PassThru = $true
     }
-    Start-Process @parameters
+    # Windows PowerShell 5.1 has no Start-Process -Environment. Isolate
+    # only these child processes from the separately installed Strata API.
+    $inheritedKey = [Environment]::GetEnvironmentVariable('STRATA_API_KEY', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('STRATA_API_KEY', $null, 'Process')
+        Start-Process @parameters
+    } finally {
+        [Environment]::SetEnvironmentVariable('STRATA_API_KEY', $inheritedKey, 'Process')
+    }
 }
 
 function Invoke-PortableCheck {
@@ -162,9 +170,19 @@ function Invoke-PortableCheck {
 
 function Get-ProbeResponse {
     param([string]$Url, [string]$Key)
-    $request = @{ Uri = $Url; Headers = @{ Authorization = "Bearer $Key" }; TimeoutSec = 2
-                  UseBasicParsing = $true; MaximumRedirection = 0; DisableKeepAlive = $true }
-    Invoke-RestMethod @request
+    $request = [Net.HttpWebRequest][Net.WebRequest]::Create($Url)
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.KeepAlive = $false
+    $request.Timeout = 2000
+    $request.ReadWriteTimeout = 2000
+    $request.Headers['Authorization'] = "Bearer $Key"
+    $response = $request.GetResponse()
+    try {
+        $reader = New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+        try { $reader.ReadToEnd() | ConvertFrom-Json }
+        finally { $reader.Dispose() }
+    } finally { $response.Dispose() }
 }
 
 function Confirm-ModelFreeStartup {
@@ -204,22 +222,33 @@ function Confirm-ModelFreeStartup {
         $probeProcess.Dispose()
     }
     $probeProcess = Start-ProbePython $python $app @('-B', '-m', 'serve.server', '--engine', 'tinystrata',
-                                                    '--config', $config, '--port', "$port") $log
+                                                    '--config', $config, '--port', "$port", '--api-key', $key) $log
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
+        $lastFailure = 'The API did not respond.'
         while ($clock.Elapsed.TotalSeconds -lt 30 -and -not $probeProcess.HasExited) {
+            $route = '/health'
             try {
-                $health = Get-ProbeResponse "http://127.0.0.1:$port/health" $key
+                $health = Get-ProbeResponse "http://127.0.0.1:$port$route" $key
                 if ($health.service -eq 'strata' -and $health.status -eq 'ok' -and
                     $health.loaded -eq $false -and $health.model -eq 'gemma-4-26b-a4b-it') {
-                    $catalog = Get-ProbeResponse "http://127.0.0.1:$port/v1/models" $key
+                    $route = '/v1/models'
+                    $catalog = Get-ProbeResponse "http://127.0.0.1:$port$route" $key
                     if ($catalog.object -eq 'list') { return }
+                    $lastFailure = 'The API did not return a model list.'
+                } else {
+                    $lastFailure = 'The API did not report an unloaded Gemma model.'
                 }
-            } catch [Net.WebException] { }
+            } catch {
+                $lastFailure = "$route $($_.Exception.Message)"
+            }
             Start-Sleep -Milliseconds 200
         }
         $details = (Get-Content -LiteralPath "$log.err" -Encoding UTF8 -Tail 5) -join [Environment]::NewLine
-        throw ("The prebuilt TinyStrata API did not pass its model-free startup check. $details".Trim())
+        if ($probeProcess.HasExited -and $null -ne $probeProcess.ExitCode) {
+            $lastFailure = "API process exit code $($probeProcess.ExitCode). $lastFailure"
+        }
+        throw ("The prebuilt TinyStrata API did not pass its model-free startup check. $lastFailure $details".Trim())
     } finally {
         if (-not $probeProcess.HasExited) { $probeProcess.Kill(); $probeProcess.WaitForExit() }
         $probeProcess.Dispose()
