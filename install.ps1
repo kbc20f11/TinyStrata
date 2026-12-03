@@ -44,6 +44,8 @@ param(
     [switch]$CheckOnly,
     [switch]$Rebuild,
     [switch]$Update,
+    # Used by the distribution builder when dot-sourcing the installer.
+    [Parameter(DontShow = $true)][switch]$BuildHelpersOnly,
     # Passed by the UI bootstrap after it resolves main once.
     [ValidatePattern('^([a-f0-9]{40})?$')][string]$SourceRevision
 )
@@ -545,18 +547,21 @@ function Ensure-TinyStrataCudaToolkit {
     param(
         [Parameter(Mandatory = $true)][string]$DestinationDirectory,
         [Parameter(Mandatory = $true)][string]$CacheDirectory,
-        [string[]]$SearchDirectories = @()
+        [string[]]$SearchDirectories = @(),
+        [switch]$ForDistribution
     )
-    $candidates = @($SearchDirectories) + @($DestinationDirectory)
-    Get-ChildItem Env: | Where-Object { $_.Name -eq 'CUDA_PATH' -or $_.Name -like 'CUDA_PATH_V*' } | ForEach-Object { $candidates += $_.Value }
-    $installedRoot = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA'
-    if (Test-Path -LiteralPath $installedRoot -PathType Container) {
-        Get-ChildItem -LiteralPath $installedRoot -Directory | Sort-Object Name -Descending | ForEach-Object { $candidates += $_.FullName }
-    }
-    $command = Get-Command nvcc.exe -ErrorAction SilentlyContinue
-    if ($command) { $candidates += Split-Path -Parent (Split-Path -Parent $command.Source) }
-    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
-        if (Test-TinyStrataCudaToolkit -Directory $candidate) { return [IO.Path]::GetFullPath($candidate) }
+    if (-not $ForDistribution) {
+        $candidates = @($SearchDirectories) + @($DestinationDirectory)
+        Get-ChildItem Env: | Where-Object { $_.Name -eq 'CUDA_PATH' -or $_.Name -like 'CUDA_PATH_V*' } | ForEach-Object { $candidates += $_.Value }
+        $installedRoot = Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA'
+        if (Test-Path -LiteralPath $installedRoot -PathType Container) {
+            Get-ChildItem -LiteralPath $installedRoot -Directory | Sort-Object Name -Descending | ForEach-Object { $candidates += $_.FullName }
+        }
+        $command = Get-Command nvcc.exe -ErrorAction SilentlyContinue
+        if ($command) { $candidates += Split-Path -Parent (Split-Path -Parent $command.Source) }
+        foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+            if (Test-TinyStrataCudaToolkit -Directory $candidate) { return [IO.Path]::GetFullPath($candidate) }
+        }
     }
 
     Write-Host 'Preparing CUDA 13.2.2 or newer from NVIDIA; earlier CUDA 13.2 compilers can corrupt IQ model output on Blackwell. No driver or system CUDA installation is changed.'
@@ -568,7 +573,9 @@ function Ensure-TinyStrataCudaToolkit {
     $destinationRoot = [IO.Path]::GetFullPath($DestinationDirectory)
     New-Item -ItemType Directory -Path $destinationRoot -Force | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    foreach ($name in @('cuda_nvcc', 'cuda_cudart', 'cuda_cccl', 'cuda_crt', 'libnvvm', 'libcublas')) {
+    $components = @('cuda_nvcc', 'cuda_cudart', 'cuda_cccl', 'cuda_crt', 'libnvvm', 'libcublas')
+    if ($ForDistribution) { $components += 'cuda_cuobjdump' }
+    foreach ($name in $components) {
         $package = $manifest.$name.'windows-x86_64'
         if (-not $package -or $package.relative_path -notmatch '^[A-Za-z0-9_./-]+\.zip$' -or $package.relative_path -match '(?:^|/)\.\.(?:/|$)' -or $package.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw "NVIDIA CUDA manifest has an invalid package: $name" }
         $archive = Join-Path $CacheDirectory ($name + '-13.2.2.zip')
@@ -588,6 +595,9 @@ function Ensure-TinyStrataCudaToolkit {
                 $parts = $entry.FullName.Replace('\', '/').Split('/')
                 if ($parts.Length -lt 2) { continue }
                 $relative = ($parts[1..($parts.Length - 1)] -join [IO.Path]::DirectorySeparatorChar)
+                if ($ForDistribution -and $relative -eq 'LICENSE') {
+                    $relative = Join-Path "licenses\$name" 'LICENSE'
+                }
                 $target = [IO.Path]::GetFullPath((Join-Path $destinationRoot $relative))
                 if (-not $target.StartsWith($destinationRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'NVIDIA archive contains an unsafe path.' }
                 New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
@@ -1016,7 +1026,7 @@ function Invoke-TinyStrataPortableBuild {
         if ($Backend -eq 'hip') { $kq = $null } # HIP MMQ is linked statically, not strata_kq.dll.
         $inputProof = Get-TinyStrataNativeBuildInputs -Directory $buildRoot -SourceRoot $sourceRoot -Tools $tools -Backend $Backend `
             -ToolkitRoot $(if ($Backend -eq 'hip') { $hipRoot } else { $cudaRoot }) -Architectures $(if ($Backend -eq 'hip') { $hipArchs } else { $Architectures }) -CudaHost $cudaHost
-        return [pscustomobject]@{ Exe = $exe; LfmExe = $lfmExe; GemmaExe = $gemmaExe; VisionExe = $visionExe; QuantizedKernels = $kq; CudaDirectory = $cudaRoot; HipDirectory = $hipRoot; Backend = $Backend; Architectures = $(if ($Backend -eq 'hip') { $hipArchs } else { $Architectures }); BuildInputs=$inputProof }
+        return [pscustomobject]@{ Exe = $exe; LfmExe = $lfmExe; GemmaExe = $gemmaExe; VisionExe = $visionExe; QuantizedKernels = $kq; CudaDirectory = $cudaRoot; HipDirectory = $hipRoot; Backend = $Backend; Architectures = $(if ($Backend -eq 'hip') { $hipArchs } else { $Architectures }); BuildInputs=$inputProof; VcRedistDirectory=$env:VCToolsRedistDir; VcToolsVersion=$env:VCToolsVersion }
     }
     finally {
         foreach ($entry in @(Get-ChildItem Env:)) {
@@ -3388,6 +3398,7 @@ function Invoke-TinyStrataInstaller {
     }
 }
 
+if ($BuildHelpersOnly) { return }
 $tinyStrataOldErrorAction = $ErrorActionPreference
 $tinyStrataOldSecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
 try {

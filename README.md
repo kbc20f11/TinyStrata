@@ -443,6 +443,14 @@ The API can start before the model files are installed. With Qwen selected, `POS
 
 Windows setup prepares engines and GPU runtime libraries without downloading model weights. Download models from the Models tab or through the API. For API-only setup, `-DownloadModel` enables a setup-time download. Existing configurations keep their selected local model until you change it.
 
+### Prebuilt Windows API runtime for AVITO
+
+The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) checks the build plan and ZIP layout on every push and pull request. A maintainer can run it manually to produce a CUDA release candidate. That run checks the machine code in the native binaries, starts the extracted API without a model from a Japanese path, and saves the ZIP, SHA-256 checksum, and build report as Actions artifacts.
+
+The ZIP matches AVITO's `runtime/bundled/tinystrata` layout for development and `runtime/tinystrata` for the installed app. It includes embedded Python, the API, the native engines, and their runtime libraries. For an update, stop the bundled API, preserve AVITO's TinyStrata state directory (including `model-files`), and replace the packaged runtime files. The default state directory is `TinyStrata-work/runtime/.tinystrata` within the bundle. AVITO can also use a separate state directory, for example when the bundle path contains Japanese characters.
+
+Release publication is a separate maintainer action. Verify the candidate with a model on the intended GPU, and use the SHA-256 checksum to confirm the ZIP being released is the one that was tested.
+
 ## Acknowledgments
 
 TinyStrata is an independent fork of [Strata](https://github.com/Niko1221/Strata) and draws heavily on its implementation. Thanks to [Niko](https://github.com/Niko1221) and the Strata community for the engine and the work that made TinyStrata possible.

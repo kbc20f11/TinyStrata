@@ -1,0 +1,90 @@
+name: Windows API runtime
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-api-runtime-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  dry-run:
+    name: Dry run
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Check the CUDA build plan without installing the toolkit
+        shell: powershell
+        run: |
+          .\cmake\build-windows-cuda.ps1 -DryRun `
+            -BuildDirectory (Join-Path $env:RUNNER_TEMP 'ts-build') `
+            -NativeDirectory (Join-Path $env:RUNNER_TEMP 'ts-native')
+
+      - name: Exercise the archive layout with local fixtures
+        run: python -m unittest discover -s tests -p test_package_windows_api.py
+
+  candidate:
+    name: Build and verify a release candidate
+    if: github.event_name == 'workflow_dispatch'
+    needs: dry-run
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Build the Windows CUDA engines and inspect their machine code
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ts'
+          .\cmake\build-windows-cuda.ps1 `
+            -BuildDirectory (Join-Path $root 'build') `
+            -NativeDirectory (Join-Path $root 'native') `
+            -Parallel 2
+
+      - name: Package and start the extracted API without a model
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ts'
+          $out = Join-Path $root 'candidate'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $zipName = "TinyStrata-api-windows-x64-cuda-$($env:GITHUB_SHA.Substring(0, 12)).zip"
+          $zip = Join-Path $out $zipName
+          python .\scripts\package-windows-api.py `
+            --build-dir (Join-Path $root 'native/bin') `
+            --cuda-bin (Join-Path $root 'cuda-13.2.2/bin') `
+            --vc-redist (Join-Path $root 'native/redist') `
+            --output $zip --require-verified-native --smoke
+          if ($LASTEXITCODE -ne 0) { throw 'API packaging or API smoke test failed.' }
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zip.sha256" -Encoding ASCII -Value "$sha  $zipName"
+          Copy-Item -LiteralPath (Join-Path $root 'native/cuda-build.json') -Destination $out
+          "Candidate SHA-256: $sha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-api-cuda-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ts/candidate/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -10,6 +10,7 @@
 /.github/workflows/**
 !/.github/workflows/tests.yml
 !/.github/workflows/install-script.yml
+!/.github/workflows/windows-api-runtime.yml
 !/docs/
 /docs/**
 !/docs/development-memory.md
@@ -32,6 +33,9 @@
 !/run-api.bat
 !/run-ui.bat
 !/run.py
+!/scripts/
+/scripts/**
+!/scripts/package-windows-api.py
 !/assets/
 !/benchmark/
 !/cmake/
@@ -45,6 +49,7 @@
 # Keep only the public regression tests, not local test artifacts.
 /tests/**
 !/tests/test_model_download_ranges.py
+!/tests/test_package_windows_api.py
 !/tests/intel-memory-policy.cpp
 !/tests/intel-speculative-distribution.cpp
 !/tests/intel-draft-vocabulary.cpp
@@ -180,6 +185,7 @@
 !/assets/memory-sharing.png
 !/assets/automatic-settings.png
 /cmake/**
+!/cmake/build-windows-cuda.ps1
 !/cmake/install-intel-ui-runtimes.ps1
 !/cmake/**/
 !/cmake/**/*.cmake
