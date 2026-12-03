@@ -1,7 +1,7 @@
 #ifdef DesktopUi
-#define KitName "TinyStrata UI (Beta)"
+#define KitName "TinyStrata UI"
 #else
-#define KitName "TinyStrata API (Beta)"
+#define KitName "TinyStrata API"
 #endif
 #ifndef SetupVersion
 #define SetupVersion "2026.12.3-beta.6"
@@ -81,6 +81,7 @@ ArchitecturesAllowed=x64compatible and not arm64
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 Uninstallable=no
+UsePreviousGroup=no
 #ifdef DesktopUi
 UsePreviousAppDir=yes
 #else
@@ -104,13 +105,13 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
 #ifdef DesktopUi
-english.WelcomeLabel1=TinyStrata UI (Beta)
-japanese.WelcomeLabel1=TinyStrata UI（ベータ）
+english.WelcomeLabel1=TinyStrata UI
+japanese.WelcomeLabel1=TinyStrata UI
 english.WelcomeLabel2=Setup installs TinyStrata chat and the runtime for your GPU.%n%nAdd models from Model Management after installation.
 japanese.WelcomeLabel2=TinyStrataのチャット画面と、お使いのGPUに合ったランタイムをインストールします。%n%n導入後にモデル管理からモデルを追加できます。
 #else
-english.WelcomeLabel1=TinyStrata API (Beta)
-japanese.WelcomeLabel1=TinyStrata API（ベータ）
+english.WelcomeLabel1=TinyStrata API
+japanese.WelcomeLabel1=TinyStrata API
 english.WelcomeLabel2=Setup installs the runtime for your GPU.%n%nYou can add models later through your client.
 japanese.WelcomeLabel2=お使いのGPUに合ったランタイムをインストールします。%n%nモデルは導入後にクライアントから追加できます。
 #endif
@@ -138,8 +139,8 @@ english.LocalRequired=This test setup requires %1. Extract the runtime ZIP from 
 japanese.LocalRequired=このテスト版では %1 が必要です。Actionsから取得したファイルを展開し、中にあるZIPを選んでください。
 english.LocalRequiredSilent=Pass the installer package %1 with /ZIP to continue.
 japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファイル %1 を指定してください。
-english.UnsupportedGpu=Setup could not find a supported GPU. Check that the graphics driver is installed. This beta supports NVIDIA CUDA, AMD Radeon RDNA 4, and Intel Arc B390.
-japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。このベータ版はNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390に対応します。
+english.UnsupportedGpu=Setup could not find a supported GPU. Check that the graphics driver is installed. Supported GPUs include NVIDIA CUDA, AMD Radeon RDNA 4, and Intel Arc B390.
+japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。対応GPUはNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390です。
 english.InvalidBackend=The /BACKEND option accepts cuda, hip, or sycl.
 japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
 english.PackageUnavailable=This installer has no %1 package. Get a setup and package for your GPU from TinyStrata Releases.
@@ -156,8 +157,8 @@ english.ChooseLocalPackage=Select installer package…
 japanese.ChooseLocalPackage=インストール用ファイルを選択…
 english.ChangeLocalPackage=Choose a different file…
 japanese.ChangeLocalPackage=ファイルを変更…
-english.LocalTitle=Select the installer package for this beta
-japanese.LocalTitle=このベータ版のインストール用ファイルを選択
+english.LocalTitle=Select the installer package
+japanese.LocalTitle=インストール用ファイルを選択
 english.LocalFilter=TinyStrata installer package
 japanese.LocalFilter=TinyStrataのインストール用ファイル
 #ifdef DesktopUi
@@ -186,23 +187,23 @@ japanese.BadZip=選んだファイルはこのセットアップと一致しま�
 english.InstallError=The runtime could not be installed.
 japanese.InstallError=ランタイムをインストールできませんでした。
 #ifdef DesktopUi
-english.RuntimeBusy=Choose Stop TinyStrata UI from the Start menu, then try the update again.
-japanese.RuntimeBusy=スタートメニューで「TinyStrata UIを終了」を選んでから、更新をやり直してください。
+english.RuntimeBusy=Close TinyStrata from the Start menu, then try the update again.
+japanese.RuntimeBusy=スタートメニューからTinyStrataを終了して、更新をやり直してください。
 #else
 english.RuntimeBusy=Close TinyStrata and AVITO before updating this folder.
 japanese.RuntimeBusy=このフォルダを使用中のTinyStrataまたはAVITOを終了してから、更新してください。
 #endif
-english.StartName=Start TinyStrata API (Beta)
-japanese.StartName=TinyStrata API（ベータ）を起動
-english.StartBackendName=Start TinyStrata %1 API (Beta)
-japanese.StartBackendName=TinyStrata %1 API（ベータ）を起動
+english.StartName=Start TinyStrata API
+japanese.StartName=TinyStrata APIを起動
+english.StartBackendName=Start TinyStrata %1 API
+japanese.StartBackendName=TinyStrata %1 APIを起動
 english.DesktopTask=Create a desktop shortcut
 japanese.DesktopTask=デスクトップにショートカットを作る
 #ifdef DesktopUi
 english.UiDestinationRequired=Choose a folder for the TinyStrata desktop app.
 japanese.UiDestinationRequired=TinyStrataデスクトップ版のインストール先を選んでください。
-english.StopUi=Stop TinyStrata UI
-japanese.StopUi=TinyStrata UIを終了
+english.StopUi=Stop TinyStrata
+japanese.StopUi=TinyStrataを終了
 #endif
 
 [Files]
@@ -227,9 +228,9 @@ Name: "desktopicon"; Description: "{cm:DesktopTask}"; Flags: unchecked; Check: I
 
 [Icons]
 #ifdef DesktopUi
-Name: "{group}\{#KitName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized
-Name: "{userdesktop}\{#KitName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Tasks: desktopicon
-Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\launch-ui.ps1"" -Stop"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized
+Name: "{group}\{code:GetUiStartName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStartLink
+Name: "{userdesktop}\{code:GetUiDesktopName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Tasks: desktopicon; Check: CanWriteUiDesktopLink
+Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs|stop}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStopLink
 #else
 Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: IsStandaloneInstall
 Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Tasks: desktopicon; Check: IsStandaloneInstall
@@ -355,19 +356,117 @@ end;
 function GetDefaultGroupName(Param: String): String;
 begin
 #ifdef DesktopUi
-  Result := '{#KitName}';
+  Result := 'TinyStrata';
 #else
   ConfigureBackend;
   if Backend = 'hip' then
-    Result := 'TinyStrata Radeon API (Beta)'
+    Result := 'TinyStrata Radeon API'
   else if Backend = 'sycl' then
-    Result := 'TinyStrata Intel API (Beta)'
+    Result := 'TinyStrata Intel API'
   else if Backend = 'cuda' then
-    Result := 'TinyStrata CUDA API (Beta)'
+    Result := 'TinyStrata CUDA API'
   else
     Result := '{#KitName}';
 #endif
 end;
+
+#ifdef DesktopUi
+function UiShortcutArgs(Mode: String): String;
+begin
+  Result := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
+    ExpandConstant('{app}\launch-ui.ps1') + '"';
+  if Mode = 'stop' then
+    Result := Result + ' -Stop';
+end;
+
+function IsOwnedUiShortcut(const Path, Mode: String): Boolean;
+var
+  Shell, Link: Variant;
+begin
+  Result := False;
+  if not FileExists(Path) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Result := (CompareText(Link.TargetPath, ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe')) = 0) and
+      (CompareText(Link.Arguments, UiShortcutArgs(Mode)) = 0);
+  except
+    Log('Could not verify shortcut ownership: ' + Path);
+  end;
+end;
+
+function CanWriteUiLink(const BasePath, Mode: String): Boolean;
+begin
+  Result := (not FileExists(BasePath + '.lnk') and not DirExists(BasePath + '.lnk')) or
+    IsOwnedUiShortcut(BasePath + '.lnk', Mode);
+end;
+
+function GetUiLinkName(const Folder: String): String;
+begin
+  Result := 'TinyStrata';
+  if not CanWriteUiLink(AddBackslash(Folder) + Result, '') then
+    Result := 'TinyStrata Chat';
+end;
+
+function GetUiDesktopName(Param: String): String;
+begin
+  Result := GetUiLinkName(ExpandConstant('{userdesktop}'));
+end;
+
+function GetUiStartName(Param: String): String;
+begin
+  Result := GetUiLinkName(ExpandConstant('{group}'));
+end;
+
+function CanWriteUiDesktopLink: Boolean;
+begin
+  Result := CanWriteUiLink(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}'), '');
+end;
+
+function CanWriteUiStartLink: Boolean;
+begin
+  Result := CanWriteUiLink(ExpandConstant('{group}\{code:GetUiStartName}'), '');
+end;
+
+function CanWriteUiStopLink: Boolean;
+begin
+  Result := CanWriteUiLink(ExpandConstant('{group}\{cm:StopUi}'), 'stop');
+end;
+
+procedure RemoveOwnedUiShortcut(const Path, Mode: String);
+begin
+  if IsOwnedUiShortcut(Path, Mode) then
+    DeleteFile(Path);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  PreviousGroup: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  PreviousGroup := ExpandConstant('{userprograms}\TinyStrata UI (Beta)');
+  { Only remove old links after their replacements exist. }
+  if IsOwnedUiShortcut(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}.lnk'), '') then
+    RemoveOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata UI (Beta).lnk'), '');
+  if IsOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata.lnk'), '') then
+    RemoveOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata Chat.lnk'), '');
+  if IsOwnedUiShortcut(ExpandConstant('{group}\{code:GetUiStartName}.lnk'), '') then begin
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata UI (Beta).lnk'), '');
+    RemoveOwnedUiShortcut(PreviousGroup + '\TinyStrata UI (Beta).lnk', '');
+  end;
+  if IsOwnedUiShortcut(ExpandConstant('{group}\TinyStrata.lnk'), '') then
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata Chat.lnk'), '');
+  if IsOwnedUiShortcut(ExpandConstant('{group}\{cm:StopUi}.lnk'), 'stop') then begin
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\Stop TinyStrata UI.lnk'), 'stop');
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata UIを終了.lnk'), 'stop');
+    RemoveOwnedUiShortcut(PreviousGroup + '\Stop TinyStrata UI.lnk', 'stop');
+    RemoveOwnedUiShortcut(PreviousGroup + '\TinyStrata UIを終了.lnk', 'stop');
+  end;
+  RemoveDir(PreviousGroup);
+end;
+#endif
 
 #ifndef DesktopUi
 function GetStartName(Param: String): String;
