@@ -23,6 +23,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 
@@ -861,6 +862,12 @@ __device__ __forceinline__ void ink_gguf_row_dot_multi(
     }
 }
 
+enum InkGgufTcMask {
+    kInkGgufQ80Tc = 1,
+    kInkGgufIq3XxsTc = 2,
+    kInkGgufIq4NlTc = 4,
+};
+
 // Grouped GGUF_RAW Gate+Up+SITU DP4A kernel with multi-token activation reuse (MAX_M = 1, 4, 16)!
 template <int MAX_M>
 __global__ void __launch_bounds__(128) k_ink_moe_gu_gguf_dp4a(
@@ -870,7 +877,7 @@ __global__ void __launch_bounds__(128) k_ink_moe_gu_gguf_dp4a(
     const InkQ8_1_G32* __restrict__ xq_g32,
     const float* __restrict__ x_f32,
     float* __restrict__ h_out,
-    int skip_q80 = 0) {
+    int tc_mask = 0) {
     const int ai = blockIdx.y;
     if (ai >= *tb.nact) return;
     const int e = tb.active[ai];
@@ -883,7 +890,8 @@ __global__ void __launch_bounds__(128) k_ink_moe_gu_gguf_dp4a(
     const int cnt = tb.cnt[e];
     const uint8_t* body = sec4_base + ex.body_off;
     const InkGgufExpertHeader* hdr = reinterpret_cast<const InkGgufExpertHeader*>(body);
-    if (skip_q80 && hdr->gu_type == 8u) return;   // done by k_ink_moe_q80_tc
+    if (((tc_mask & kInkGgufQ80Tc) && hdr->gu_type == 8u) ||
+        ((tc_mask & kInkGgufIq3XxsTc) && hdr->gu_type == 18u)) return;
     const size_t rb = ink_gguf_row_bytes(hdr->gu_type, kInkHidden);
     const uint8_t* base = body + sizeof(InkGgufExpertHeader);
     const uint8_t* rg = base + (size_t)f * rb;
@@ -924,7 +932,7 @@ __global__ void __launch_bounds__(128) k_ink_moe_dn_gguf_dp4a(
     const float* __restrict__ h_in,
     const float* __restrict__ topk_w,
     float* __restrict__ y_pair,
-    int skip_q80 = 0) {
+    int tc_mask = 0) {
     const int ai = blockIdx.y;
     if (ai >= *tb.nact) return;
     const int e = tb.active[ai];
@@ -937,7 +945,8 @@ __global__ void __launch_bounds__(128) k_ink_moe_dn_gguf_dp4a(
     const int cnt = tb.cnt[e];
     const uint8_t* body = sec4_base + ex.body_off;
     const InkGgufExpertHeader* hdr = reinterpret_cast<const InkGgufExpertHeader*>(body);
-    if (skip_q80 && hdr->dn_type == 8u) return;   // done by k_ink_moe_q80_tc
+    if (((tc_mask & kInkGgufQ80Tc) && hdr->dn_type == 8u) ||
+        ((tc_mask & kInkGgufIq4NlTc) && hdr->dn_type == 20u)) return;
     const size_t rb = ink_gguf_row_bytes(hdr->dn_type, kInkInter);
     const uint8_t* rr = body + ex.dn_off + (size_t)r * rb;
     constexpr int NBH = kInkInter >> 5;
@@ -966,7 +975,7 @@ __global__ void __launch_bounds__(128) k_ink_moe_dn_gguf_dp4a(
 }
 
 // ============================================================================
-// Q8_0 experts (the last layers of the UD files) on the int8 tensor cores, for 2 or more tokens per step.
+// Q8_0, IQ3_XXS gate/up and IQ4_NL down experts on the int8 tensor cores.
 // The dp4a kernels above read each 32-value weight block with 4 lanes and reduce every block of every token with two shuffles; at 32..64
 // tokens that, not the memory, is what a visit costs (14 ms for the four layers where the bytes cost 2.4 ms at 1.8 TB/s). Here a warp owns 16 output
 // rows, a token group of 8 is the N of one mma.m16n8k32.s8 per 32-value block, and the weights are read once per group of 8 tokens.
@@ -974,8 +983,47 @@ __global__ void __launch_bounds__(128) k_ink_moe_dn_gguf_dp4a(
 // 8 accumulators the dp4a kernel keeps (block b into accumulator b % 8, fmaf(d_w * d_x, sum, acc), blocks ascending) and the same
 // reduction tree (a0+a4)+(a2+a6) + (a1+a5)+(a3+a7) as its warp_sum, so the output is bit for bit the same.
 // ============================================================================
-template <bool GU>
-__global__ void __launch_bounds__(128) k_ink_moe_q80_tc(
+// The IQ fragments follow Strata's Inkling prefill work (4401b3873, 93e5e3932).
+template <int WeightType>
+__device__ __forceinline__ void ink_gguf_tc_weight_fragment(const uint8_t* row, int block, int lane,
+                                                           uint32_t& low, uint32_t& high, float& scale) {
+    static_assert(WeightType == 8 || WeightType == 18 || WeightType == 20);
+    if constexpr (WeightType == 8) {
+        const uint8_t* packed = row + (size_t)block * 34u;
+        low = ld32_u(packed + 2 + 4 * lane);
+        high = ld32_u(packed + 18 + 4 * lane);
+        scale = f16_to_f32(ld16_u(packed));
+    } else if constexpr (WeightType == 18) {
+        const uint8_t* packed = row + (size_t)(block >> 3) * 98u;
+        const int subblock = block & 7;
+        const uint8_t* grid = packed + 2 + subblock * 8;
+        const uint32_t aux = ld32_u(packed + 66 + subblock * 4);
+        const int half = lane & 1;
+        const int g0 = lane >> 1;
+        const int g1 = g0 + 2;
+        const auto sign_nibble = [&](int group) {
+            const uint32_t seven = (aux >> (7 * group)) & 127u;
+            const uint32_t signs = seven | ((uint32_t)(__popc(seven) & 1) << 7);
+            return (signs >> (4 * half)) & 0x0Fu;
+        };
+        low = gguf_iq3_xxs_signed4(kInkIq3XxsGrid[grid[2 * g0 + half]], sign_nibble(g0));
+        high = gguf_iq3_xxs_signed4(kInkIq3XxsGrid[grid[2 * g1 + half]], sign_nibble(g1));
+        scale = f16_to_f32(ld16_u(packed)) * (0.5f + (float)(aux >> 28)) * 0.5f;
+    } else {
+        const uint8_t* packed = row + (size_t)block * 18u;
+        const uint32_t q = ld32_u(packed + 2 + 4 * lane);
+        const auto decode = [](uint32_t words) {
+            return gguf_pack4_i8(kInkIq4NlLut[words & 0x0Fu], kInkIq4NlLut[(words >> 8) & 0x0Fu],
+                                 kInkIq4NlLut[(words >> 16) & 0x0Fu], kInkIq4NlLut[(words >> 24) & 0x0Fu]);
+        };
+        low = decode(q);
+        high = decode(q >> 4);
+        scale = f16_to_f32(ld16_u(packed));
+    }
+}
+
+template <bool GU, int WeightType = 8>
+__global__ void __launch_bounds__(128) k_ink_moe_gguf_tc(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -990,14 +1038,14 @@ __global__ void __launch_bounds__(128) k_ink_moe_q80_tc(
     if ((GU ? ex.gu_code : ex.dn_code) != FMT_GGUF_RAW) return;
     const uint8_t* body = sec4_base + ex.body_off;
     const InkGgufExpertHeader* hdr = reinterpret_cast<const InkGgufExpertHeader*>(body);
-    if ((GU ? hdr->gu_type : hdr->dn_type) != 8u) return;
+    if ((GU ? hdr->gu_type : hdr->dn_type) != WeightType) return;
     constexpr int K  = GU ? kInkHidden : kInkInter;
     constexpr int NB = K >> 5;
     constexpr int NMAT = GU ? 2 : 1;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int g = lane >> 2, tig = lane & 3;
     const int r0 = (blockIdx.x * 4 + warp) * 16;
-    const size_t rb = (size_t)NB * 34u;
+    const size_t rb = ink_gguf_row_bytes(WeightType, K);
     const uint8_t* wr[NMAT][2];
     if constexpr (GU) {
         const uint8_t* base = body + sizeof(InkGgufExpertHeader);
@@ -1044,14 +1092,10 @@ __global__ void __launch_bounds__(128) k_ink_moe_q80_tc(
                 const float xd1 = v1 ? pc1[b].d : 0.0f;
 #pragma unroll
                 for (int mt = 0; mt < NMAT; ++mt) {
-                    const uint8_t* pa = wr[mt][0] + (size_t)b * 34u;
-                    const uint8_t* pa8 = wr[mt][1] + (size_t)b * 34u;
-                    const uint32_t a0 = ld32_u(pa + 2 + 4 * tig);
-                    const uint32_t a1 = ld32_u(pa8 + 2 + 4 * tig);
-                    const uint32_t a2 = ld32_u(pa + 18 + 4 * tig);
-                    const uint32_t a3 = ld32_u(pa8 + 18 + 4 * tig);
-                    const float dl0 = f16_to_f32(ld16_u(pa));
-                    const float dl1 = f16_to_f32(ld16_u(pa8));
+                    uint32_t a0, a1, a2, a3;
+                    float dl0, dl1;
+                    ink_gguf_tc_weight_fragment<WeightType>(wr[mt][0], b, tig, a0, a2, dl0);
+                    ink_gguf_tc_weight_fragment<WeightType>(wr[mt][1], b, tig, a1, a3, dl1);
                     int32_t c[4] = {0, 0, 0, 0};
                     mma_m16n8k32_s8(c, a0, a1, a2, a3, bw0, bw1);
                     acc[mt][s][0] = fmaf(dl0 * xd0, (float)c[0], acc[mt][s][0]);
@@ -3825,37 +3869,58 @@ inline void launch_ink_moe_dispatch_only(
         // 2 per group costs 8.0 / 19.9 / 12.7 ms. Equal at 8 slots. STRATA_INK_GGUF_MT = 1 / 2 / 4 / 8 / 16 forces a value.
         static const int gg_mt = [] { const char* e = std::getenv("STRATA_INK_GGUF_MT"); return e ? std::atoi(e) : 0; }();
         const int gmt = (M == 1) ? 1 : (gg_mt > 0 ? gg_mt : (M <= 128 ? 2 : 16));
-        // Q8_0 experts on the int8 tensor cores (k_ink_moe_q80_tc, bit for bit the dp4a kernels' results) from 256 tokens: a 2048-token prefill chunk of a
+        // Q8_0 experts on the int8 tensor cores (bit for bit the dp4a kernels' results) from 256 tokens: a 2048-token prefill chunk of a
         // UD-Q4_K_XL file on an RTX 4090 goes from 2,805 to 3,370 ppts; below that (decode batches) the dp4a kernels are faster (8 slots 2.3 against
         // 4.6 ms, 64 slots 12.7 against 17.1 ms). STRATA_INK_Q80_TC = N: from N tokens, 0 = never.
         static const int q80_tc_min = [] { const char* e = std::getenv("STRATA_INK_Q80_TC"); return e ? std::atoi(e) : 256; }();
-        const int skip_q80 = (q80_tc_min > 0 && M >= q80_tc_min && ink_has_int8_tc()) ? 1 : 0;
-        if (skip_q80) k_ink_moe_q80_tc<true><<<g_gu_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, nullptr, ws.h_f32);
+        static const bool iq_prefill_tc = [] {
+            const char* value = std::getenv("STRATA_INK_IQ_PREFILL_TC");
+            return !value || value[0] != '0';
+        }();
+        const bool want_q80_tc = q80_tc_min > 0 && M >= q80_tc_min;
+        const bool want_iq_tc = iq_prefill_tc && M >= 256 && !force_exact_dec;
+        const bool int8_tc = (want_q80_tc || want_iq_tc) && ink_has_int8_tc();
+        const bool use_q80_tc = want_q80_tc && int8_tc;
+        const bool use_iq_tc = want_iq_tc && int8_tc;
+        const int tc_mask = (use_q80_tc ? kInkGgufQ80Tc : 0) |
+                            (use_iq_tc ? (kInkGgufIq3XxsTc | kInkGgufIq4NlTc) : 0);
+        if (use_q80_tc) k_ink_moe_gguf_tc<true><<<g_gu_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, nullptr, ws.h_f32);
+        if (use_iq_tc) {
+            static const bool reported = [] {
+                std::fprintf(stderr, "[InkCUDA] IQ3_XXS / IQ4_NL tensor-core prefill enabled\n");
+                return true;
+            }();
+            (void)reported;
+            k_ink_moe_gguf_tc<true, 18><<<g_gu_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, nullptr, ws.h_f32);
+        }
         if (gmt == 1) {
-            k_ink_moe_gu_gguf_dp4a<1><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, skip_q80);
+            k_ink_moe_gu_gguf_dp4a<1><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, tc_mask);
         } else if (gmt == 2) {
-            k_ink_moe_gu_gguf_dp4a<2><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, skip_q80);
+            k_ink_moe_gu_gguf_dp4a<2><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, tc_mask);
         } else if (gmt == 4) {
-            k_ink_moe_gu_gguf_dp4a<4><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, skip_q80);
+            k_ink_moe_gu_gguf_dp4a<4><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, tc_mask);
         } else if (gmt == 8) {
-            k_ink_moe_gu_gguf_dp4a<8><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, skip_q80);
+            k_ink_moe_gu_gguf_dp4a<8><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, tc_mask);
         } else {
-            k_ink_moe_gu_gguf_dp4a<16><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, skip_q80);
+            k_ink_moe_gu_gguf_dp4a<16><<<g_gu, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, x_f32, ws.h_f32, tc_mask);
         }
         ink_moe_mark(4);
         const int nblk_h = P * (kInkInter / 32);
         k_ink_quant_q8_1_g32<<<(nblk_h + 7) / 8, 256, 0, st>>>(ws.h_f32, ws.hq_g32, P, kInkInter);
-        if (skip_q80) k_ink_moe_q80_tc<false><<<g_dn_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.topk_w, ws.y_pair);
+        if (use_q80_tc) k_ink_moe_gguf_tc<false><<<g_dn_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.topk_w, ws.y_pair);
+        if (use_iq_tc) {
+            k_ink_moe_gguf_tc<false, 20><<<g_dn_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.topk_w, ws.y_pair);
+        }
         if (gmt == 1) {
-            k_ink_moe_dn_gguf_dp4a<1><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, skip_q80);
+            k_ink_moe_dn_gguf_dp4a<1><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, tc_mask);
         } else if (gmt == 2) {
-            k_ink_moe_dn_gguf_dp4a<2><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, skip_q80);
+            k_ink_moe_dn_gguf_dp4a<2><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, tc_mask);
         } else if (gmt == 4) {
-            k_ink_moe_dn_gguf_dp4a<4><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, skip_q80);
+            k_ink_moe_dn_gguf_dp4a<4><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, tc_mask);
         } else if (gmt == 8) {
-            k_ink_moe_dn_gguf_dp4a<8><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, skip_q80);
+            k_ink_moe_dn_gguf_dp4a<8><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, tc_mask);
         } else {
-            k_ink_moe_dn_gguf_dp4a<16><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, skip_q80);
+            k_ink_moe_dn_gguf_dp4a<16><<<g_dn, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.hq_g32, ws.h_f32, ws.topk_w, ws.y_pair, tc_mask);
         }
         ink_moe_mark(5);
     }

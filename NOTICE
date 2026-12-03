@@ -32,6 +32,9 @@ Optional CUDA prefill experiments draw on Basalt's KV tiling at
 b78aadaaecb622396cb4716dbd997c3522ddde79.
 Inkling CUDA Graph recovery adapts Strata commit
 a1df145cea408ea520e611bac7e780c8e22ccd3c under the Strata license below.
+The Inkling CUDA IQ3_XXS and IQ4_NL prefill path adapts the
+weight fragments from Strata commits 4401b38739ca50874ea0be041833036e1df980ef
+and 93e5e3932a15fe0de1a4d8f8c4d83772e251965d under the same MIT license.
 
 The managed Unsloth UD-IQ3_XXS GGUF and the benchmarked Unsloth UD-IQ4_XS and
 InterpreticAI IQ3_XXS GGUFs are quantizations of Thinking Machines Lab's
