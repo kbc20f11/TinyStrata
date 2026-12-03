@@ -586,15 +586,19 @@ function fixedExpertPlacement(m) {
 function fixedExpertPlacementHint() {
   return tr("placement.umaHint", "Expert execution is fixed to GPU 100% / CPU 0% using shared system RAM. This is a policy, not GPU utilization or dedicated memory usage.");
 }
+function intelMemoryPlacement(m) {
+  return (health.backend || m?.engine?.backend) === "sycl";
+}
 function renderPlacement(m) {
   const el = $("chat-placement"), live = m && m.live || {};
   const unloaded = live.state === "unloaded";
   const fixed = fixedExpertPlacement(m);
   const sample = fixed || (placementSampleValid && !modelSwitching && !modelOp && !unloaded && m ? expertPlacement(m.engine) : null);
   const label = tr("placement.label", "Expert placement");
+  const intelMemory = intelMemoryPlacement(m);
   el.dataset.state = fixed ? "fixed" : sample ? "ready" : "unknown";
-  el.disabled = !!fixed;
-  if (fixed) { el.setAttribute("aria-disabled", "true"); el.removeAttribute("aria-haspopup"); }
+  el.disabled = !!fixed && !intelMemory;
+  if (el.disabled) { el.setAttribute("aria-disabled", "true"); el.removeAttribute("aria-haspopup"); }
   else { el.removeAttribute("aria-disabled"); el.setAttribute("aria-haspopup", "dialog"); }
   $("placement-track").hidden = !sample;
   $("placement-cpu").textContent = sample ? `${fmt(sample.cpuPct, 1)}%` : "–";
@@ -608,8 +612,9 @@ function renderPlacement(m) {
     : modelSwitching ? tr("model.switching", "Switching model…")
     : unloaded ? tr("placement.unloaded", "Load a model to see its expert placement.")
     : tr("placement.unavailable", "Placement data is unavailable.");
-  el.title = `${detail}\n${note}`;
-  el.setAttribute("aria-label", sample ? `${label}: GPU ${fmt(sample.gpuPct, 1)}%, CPU ${fmt(sample.cpuPct, 1)}%. ${note}` : `${label}: ${detail}`);
+  const action = intelMemory ? tr("resources.intelMemoryTitle", "Memory for Windows") : "";
+  el.title = [detail, note, action].filter(Boolean).join("\n");
+  el.setAttribute("aria-label", action || (sample ? `${label}: GPU ${fmt(sample.gpuPct, 1)}%, CPU ${fmt(sample.cpuPct, 1)}%. ${note}` : `${label}: ${detail}`));
 }
 
 // A committed prefix position, reported by the engine. Allocated KV pages and

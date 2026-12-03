@@ -313,7 +313,7 @@ std::unique_ptr<WeightStore> WeightStore::load_impl(sycl::queue queue, const std
                     store->upload_bytes_ += count * target_tile;
                 } else std::memcpy(target + tile * target_tile, converted, count * target_tile);
                 const auto current = memory_budget(device);
-                if (std::min(current.available_physical, current.available_commit) < 4 * GiB)
+                if (system_memory_available(current) < current.os_headroom)
                     throw std::runtime_error("Memory pressure while interleaving vocabulary");
                 tile += count;
             }
@@ -337,7 +337,7 @@ std::unique_ptr<WeightStore> WeightStore::load_impl(sycl::queue queue, const std
             // Recheck system pressure while loading. Leave the desktop reserve
             // intact even if another application starts after the first check.
             const auto current = memory_budget(device);
-            if (std::min(current.available_physical, current.available_commit) < 4 * GiB)
+            if (system_memory_available(current) < current.os_headroom)
                 throw std::runtime_error("Memory pressure while loading compressed weights");
         }
         *actual = 0;

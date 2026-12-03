@@ -604,7 +604,7 @@ int main(int argc,char** argv){
                 std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],"
                     "\"experimental_models\":[\"gemma-4-26b-a4b-it\"],\"experimental_profiles\":{\"b390-gemma4\":1,\"gemma4-target-only\":1},"
                     "\"experimental_model_contracts\":{\"gemma-4-26b-a4b-it\":{\"version\":3,\"architecture\":\"gemma4\",\"kv_types\":[\"int8\"],\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"images\":true,\"thinking\":\"on_off\",\"mode\":\"target_with_assistant\",\"context_max\":262144}},"
-                    "\"kv_types\":[\"int8\"],\"images\":true,\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"serve\":true,\"capabilities_schema\":1,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"context_auto\":true,\"max_context\":262144,\"target_only\":false,"
+                    "\"kv_types\":[\"int8\"],\"images\":true,\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"serve\":true,\"capabilities_schema\":1,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"context_auto\":true,\"os_headroom_control\":true,\"max_context\":262144,\"target_only\":false,"
                     "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                     "\"weight_types\":{\"scalar\":[0,2,14],\"dp4a\":[],\"int8_xmx\":[]}}\n",mkl,int8_xmx,aot);return 0;}
             if(option=="--serve"){server=true;continue;}if(option=="--vision"){vision=true;continue;}if(option=="--prefill-mkl"){mkl=true;continue;}if(option=="--no-prefill-mkl"){mkl=false;continue;}

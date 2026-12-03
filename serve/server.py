@@ -3694,13 +3694,15 @@ class Service:
                  fit_max_tokens: bool = False, generation_defaults: dict | None = None):
         self.intel_gemma_mtp = False
         self.intel_gemma_mtp_resolved = 0
+        self.intel_memory_reserve_supported = False
         if (generation_defaults or {}).get("backend") == "sycl":
             from serve.intel_backend import validate_config
             validate_config(generation_defaults, allow_uninstalled=True)
             if vision is not None and getattr(vision, "elastic", False):
                 raise ValueError("Intel image encoders must remain resident before KV allocation")
             from serve.model_setup import validate_intel_executable
-            validate_intel_executable(generation_defaults, allow_legacy=True)
+            from serve.intel_memory_reserve import supported
+            self.intel_memory_reserve_supported = supported(validate_intel_executable(generation_defaults, allow_legacy=True))
             self.backend = "sycl"
             self.intel_profile = generation_defaults.get("intel_profile", "generic")
             from serve.intel_gemma_mtp import configured
@@ -6479,7 +6481,8 @@ def make_handler(svc: Service):
         def do_GET(self):
             try:
                 path = self.path.split("?")[0].rstrip("/")
-                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/download", "/v1/models", "/models",
+                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/intel-memory-reserve",
+                                   "/v1/model/download", "/v1/models", "/models",
                                    "/health", "/api/health")
                 lease = (svc.models.admit(allow_update=True) if path in ("/metrics", "/v1/status", "/status")
                          else svc.models.admit()) if svc.models is not None and not control else contextlib.nullcontext()
@@ -6502,6 +6505,13 @@ def make_handler(svc: Service):
                         self._json(404, {"error": {"message": "expert placement is not configured"}})
                     else:
                         self._json(200, svc.models.expert_placement())
+                return
+            if path == "/v1/model/intel-memory-reserve":
+                if self._authorized():
+                    if svc.models is None or getattr(svc, "backend", None) != "sycl":
+                        self._json(404, {"error": {"message": "Intel Windows memory reserve is not configured"}})
+                    else:
+                        self._json(200, svc.models.memory_reserve())
                 return
             if path == "/v1/model/switch":
                 if self._authorized():
@@ -6631,7 +6641,8 @@ def make_handler(svc: Service):
         def do_POST(self):
             try:
                 path = self.path.split("?")[0].rstrip("/")
-                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/download", "/v1/model/download/cancel", "/v1/model/delete")
+                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/intel-memory-reserve",
+                                   "/v1/model/download", "/v1/model/download/cancel", "/v1/model/delete")
                 lease = (svc.models.admit(allow_update=True) if path in ("/unload", "/v1/unload")
                          else svc.models.admit()) if svc.models is not None and not control else contextlib.nullcontext()
                 with lease:
@@ -6696,6 +6707,17 @@ def make_handler(svc: Service):
                                   if "gpu_experts" in req else
                                   svc.models.start_expert_placement(req["model"], req["gpu_percent"]))
                         self._json(202 if result['operation']['switching'] else 200, result)
+                    return
+                if path == "/v1/model/intel-memory-reserve":
+                    if not self._own_page("the Intel Windows memory reserve can be changed"):
+                        return
+                    if set(req) != {"model", "gib"}:
+                        raise ValueError("send a JSON object containing only model and gib")
+                    if svc.models is None or getattr(svc, "backend", None) != "sycl":
+                        self._json(404, {"error": {"message": "Intel Windows memory reserve is not configured"}})
+                    else:
+                        result = svc.models.start_memory_reserve(req["model"], req["gib"])
+                        self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/switch":
                     if not self._own_page("the active model can be changed"):
@@ -7849,8 +7871,11 @@ def intel_health_fields(svc) -> dict:
         return {}
     from serve.intel_models import MODEL_PROFILES
     profile = getattr(svc, "intel_profile", None)
-    return {"backend": "sycl", "intel_profile": profile,
-            "experimental": profile not in MODEL_PROFILES.values()}
+    fields = {"backend": "sycl", "intel_profile": profile,
+              "experimental": profile not in MODEL_PROFILES.values()}
+    if getattr(svc, "intel_memory_reserve_supported", False):
+        fields["intel_memory_reserve_supported"] = True
+    return fields
 
 
 def intel_feature_fields(svc) -> dict:
@@ -7943,14 +7968,21 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         literals = literal_tags(getattr(tokenizer, "control_tokens", ()))
         stop_ids = tokenizer_stop_ids(tokenizer)
         name, defaults = default_model_name(updated), sampling_defaults_from_config(updated)
+        env = child_env(updated)
+        memory_reserve_supported = False
+        if updated.get("backend") == "sycl":
+            from serve.intel_memory_reserve import environment, supported
+            from serve.model_setup import validate_intel_executable
+            env = environment(env, config_path)
+            memory_reserve_supported = supported(validate_intel_executable(updated, allow_legacy=True))
         candidate = StrataEngine(str(exe), engine_args(updated) + (effort or []), cwd=updated.get("cwd"),
-                                 log=updated.get("log"), env=child_env(updated), lazy=True)
+                                 log=updated.get("log"), env=env, lazy=True)
         candidate._tinystrata_arch = updated.get("arch")
         candidate._tinystrata_inkling_vision = bool(updated.get("inkling_vision"))
         candidate.silence_s = engine_silence_s(updated)
-        image_candidate = (Vision(vision_config(updated, child_env(updated)),
+        image_candidate = (Vision(vision_config(updated, env),
                                   log=open(updated["log"], "a", encoding="utf-8") if updated.get("log") else None,
-                                  env=vision_env(updated, child_env(updated)), lazy=True)
+                                  env=vision_env(updated, env), lazy=True)
                            if updated.get("vision") else None)
         if getattr(svc, "telemetry", None) is not None and hasattr(candidate, "gpu_busy"):
             candidate.gpu_busy = lambda: (svc.telemetry.snapshot()["now"].get("gpu_util") or 0) >= 10
@@ -7998,6 +8030,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                         from serve.intel_gemma_mtp import configured, resolution
                         svc.intel_gemma_mtp = configured(updated)
                         svc.intel_gemma_mtp_resolved = resolution(updated)["resolved_mtp"] if svc.intel_gemma_mtp else 0
+                        svc.intel_memory_reserve_supported = memory_reserve_supported
                     svc.literals, svc.stop_ids = literals, stop_ids
                     svc.effort_end = bool(effort)
                     svc.last_request_at = time.time()
@@ -8228,6 +8261,9 @@ def main() -> int:
             ap.error("--engine strata needs --config")
         vision = None
         env = child_env(cfg)
+        if cfg.get("backend") == "sycl":
+            from serve.intel_memory_reserve import environment
+            env = environment(env, a.config)
         sampling_defaults = sampling_defaults_from_config(cfg)
         if sampling_defaults:
             pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())

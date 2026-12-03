@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include <cstdio>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -145,10 +146,12 @@ DeviceInfo inspect_device(const sycl::device& d) {
     return out;
 }
 MemoryBudget memory_budget(const DeviceInfo& device) {
+    static const uint64_t os_headroom = parse_os_headroom(std::getenv("TINYSTRATA_INTEL_OS_HEADROOM_GIB"));
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
     if (!GlobalMemoryStatusEx(&status)) throw std::runtime_error("GlobalMemoryStatusEx failed");
     MemoryBudget out{status.ullAvailPhys, status.ullAvailPageFile, 0, false};
+    out.os_headroom = os_headroom;
     out.integrated = device.integrated;
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
@@ -202,11 +205,12 @@ void print_memory(const char* stage, const DeviceInfo& d) {
         int(m.wddm_known), (unsigned long long)m.wddm_available, (unsigned long long)allocation_budget(m),
         (unsigned long long)process.WorkingSetSize, (unsigned long long)process.PrivateUsage);
     std::fflush(stdout);
-    std::fprintf(stderr, "memory_pools stage=%s model=%s host_budget=%llu device_budget=%llu nonlocal_known=%d nonlocal_available=%llu wddm_known=%d wddm_remaining=%llu wddm_reserve_bytes=%llu\n",
+    std::fprintf(stderr, "memory_pools stage=%s model=%s host_budget=%llu device_budget=%llu nonlocal_known=%d nonlocal_available=%llu wddm_known=%d wddm_remaining=%llu wddm_reserve_bytes=%llu os_headroom_bytes=%llu\n",
         stage, d.integrated ? "uma" : "discrete", (unsigned long long)allocation_budget(m, MemoryPool::Host),
         (unsigned long long)allocation_budget(m, MemoryPool::Device), int(m.wddm_nonlocal_known),
         (unsigned long long)m.wddm_nonlocal_available, int(m.wddm_known),
-        (unsigned long long)m.wddm_available, (unsigned long long)wddm_headroom(m));
+        (unsigned long long)m.wddm_available, (unsigned long long)wddm_headroom(m),
+        (unsigned long long)m.os_headroom);
     std::fflush(stdout);
 }
 } // namespace strata::intel

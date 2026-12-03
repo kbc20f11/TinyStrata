@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from serve import intel_backend, intel_capabilities, model_setup, server
+from serve import intel_backend, intel_capabilities, intel_memory_reserve, model_setup, server
 from serve.model_profiles import ModelProfiles
 from serve.model_switch import ModelBundle, ModelControlError, ModelSwitcher
 from serve.model_download import FIXED_MODEL, FIXED_TIEL_MODEL, manifest_for_arch
@@ -465,6 +465,115 @@ class IntelServerIntegration(unittest.TestCase):
                 with self.assertRaises(ModelControlError):
                     operation()
         svc.engine.unload.assert_not_called()
+
+    def test_windows_memory_reserve_has_shared_bounds_and_respects_legacy_runtime(self):
+        svc = self.service()
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        reserve = intel_memory_reserve.settings_path(self.path)
+        default = control.memory_reserve()["reserve"]
+        self.assertEqual((default["gib"], default["min_gib"], default["max_gib"]), (4, 1, 5))
+        self.assertFalse(default["supported"])
+        with self.assertRaisesRegex(ModelControlError, "does not support"):
+            control.start_memory_reserve(QWEN, 3)
+        svc.intel_memory_reserve_supported = True
+        svc.model_available = False
+        svc.engine.restart = Mock()
+        for gib in (False, -1, 0, 6, "4", 4.0):
+            with self.subTest(gib=gib), self.assertRaisesRegex(ValueError, "integer from 1 to 5"):
+                control.start_memory_reserve(QWEN, gib)
+        with self.assertRaisesRegex(ModelControlError, "selected model changed"):
+            control.start_memory_reserve(TIEL, 3)
+        self.assertFalse(reserve.exists())
+        applied = control.start_memory_reserve(QWEN, 5)
+        self.assertEqual(applied["reserve"]["gib"], 5)
+        self.assertFalse(applied["operation"]["switching"])
+        self.assertEqual(json.loads(reserve.read_bytes()), {"gib": 5})
+        if os.name == "nt":
+            sibling = control.profiles.get(TIEL).path
+            self.assertEqual(intel_memory_reserve.environment({}, sibling)[intel_memory_reserve.ENVIRONMENT_KEY], "5")
+        svc.engine.restart.assert_not_called()
+
+    def test_windows_memory_reserve_keeps_an_installed_unloaded_engine_lazy(self):
+        svc = self.service()
+        svc.engine.alive.return_value = False
+        svc.intel_memory_reserve_supported = True
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        candidate = self.service()
+        candidate.engine.alive.return_value = False
+        candidate.intel_memory_reserve_supported = True
+        bundle = ModelBundle(QWEN, self.cfg, self.path, candidate)
+        before = self.path.read_bytes()
+        with patch.object(control, "_prepare", return_value=bundle) as prepare, \
+             patch.object(control, "_activate") as activate:
+            control.start_memory_reserve(QWEN, 1)
+            control._worker.join(3)
+            self.assertFalse(control._worker.is_alive())
+            prepare.assert_called_once_with(QWEN, control.profiles.get(QWEN).config, reserve_gib=1)
+            activate.assert_not_called()
+        status = control.memory_reserve()
+        self.assertEqual(status["operation"]["state"], "ready", status)
+        self.assertFalse(status["reserve"]["loaded"])
+        self.assertEqual(status["reserve"]["gib"], 1)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_windows_memory_reserve_restores_saved_value_when_publication_fails(self):
+        svc = self.service()
+        svc.intel_memory_reserve_supported = True
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        reserve = intel_memory_reserve.settings_path(self.path)
+        intel_memory_reserve.write(reserve, intel_memory_reserve.serialize(3))
+        candidate = self.service()
+        candidate.intel_memory_reserve_supported = True
+        candidate.engine.info["os_headroom_bytes"] = 5 * 2 ** 30
+        bundle = ModelBundle(QWEN, self.cfg, self.path, candidate)
+        old_engine = svc.engine
+        old_engine.restart = Mock()
+        with patch.object(control, "_prepare", return_value=bundle), patch.object(control, "_activate"), \
+             patch.object(control, "_publish", side_effect=RuntimeError("fixture publication failed")):
+            control.start_memory_reserve(QWEN, 5)
+            control._worker.join(3)
+            self.assertFalse(control._worker.is_alive())
+        status = control.memory_reserve()
+        self.assertEqual(status["operation"]["state"], "error")
+        self.assertTrue(status["operation"]["rolled_back"])
+        self.assertIs(svc.engine, old_engine)
+        old_engine.restart.assert_called_once_with(tries=1)
+        self.assertEqual(json.loads(reserve.read_bytes()), {"gib": 3})
+
+    def test_windows_memory_reserve_http_requires_auth_and_same_origin_for_mutation(self):
+        svc = self.service()
+        svc.api_key = self.cfg["api_key"]
+        svc.intel_memory_reserve_supported = True
+        svc.model_available = False
+        svc.models = ModelSwitcher(svc, self.cfg, self.path, server)
+        with patch.object(svc, "start_telemetry"):
+            httpd = server.serve(svc, "127.0.0.1", 0)
+        client = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        route = "/v1/model/intel-memory-reserve"
+
+        def request(method, *, headers=None, gib=None):
+            body = json.dumps({"model": QWEN, "gib": gib}) if method == "POST" else None
+            client.request(method, route, body, headers=headers or {})
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+
+        try:
+            self.assertEqual(request("GET")[0], 401)
+            signed = {"Authorization": f'Bearer {svc.api_key}', "Content-Type": "application/json"}
+            status, body = request("GET", headers=signed)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["reserve"]["gib"], 4)
+            self.assertEqual(request("POST", headers={**signed, "Origin": "https://example.test"}, gib=5)[0], 403)
+            self.assertEqual(request("POST", headers=signed, gib=0)[0], 400)
+            self.assertEqual(request("GET", headers=signed)[1]["reserve"]["gib"], 4)
+            status, body = request("POST", headers=signed, gib=5)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["reserve"]["gib"], 5)
+        finally:
+            client.close()
+            svc.stopping.set()
+            httpd.shutdown()
+            httpd.server_close()
 
     def test_same_model_reload_cannot_change_backend_before_old_model_unload(self):
         svc = self.service()

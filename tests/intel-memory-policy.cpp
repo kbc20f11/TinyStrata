@@ -27,6 +27,24 @@ int main() {
     check(allocation_budget(ram_limited) == 4 * GiB);
     check(execution_allocation_fits(ram_limited, 4 * GiB, 0, 0));
     check(!execution_allocation_fits(ram_limited, 4 * GiB + 1, 0, 0));
+    check(parse_os_headroom(nullptr) == 4 * GiB);
+    check(parse_os_headroom("1") == GiB);
+    check(parse_os_headroom("5") == 5 * GiB);
+    for (const char* invalid : {"", "0", "6", "04", "1.5", "4 ", "-1"}) {
+        bool rejected = false;
+        try { (void)parse_os_headroom(invalid); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected);
+    }
+    auto lower_reserve = ram_limited;
+    lower_reserve.os_headroom = parse_os_headroom("1");
+    check(system_allocation_budget(lower_reserve) == 7 * GiB);
+    check(allocation_budget(lower_reserve) == 5 * GiB - uma_wddm_headroom);
+    auto higher_reserve = ram_limited;
+    higher_reserve.os_headroom = parse_os_headroom("5");
+    check(allocation_budget(higher_reserve) == 3 * GiB);
+    check(execution_allocation_fits(higher_reserve, 2 * GiB, 0, GiB));
+    check(!execution_allocation_fits(higher_reserve, 2 * GiB, 0, GiB + 1));
     m.wddm_known = false;
     check(wddm_allocation_budget(m) == 0); // unknown is not measured free GPU memory
     check(allocation_budget(m) == 16 * GiB);
@@ -67,6 +85,10 @@ int main() {
     discrete.available_commit = 10 * GiB;
     check(allocation_budget(discrete, MemoryPool::Host) == 6 * GiB);
     check(allocation_budget(discrete, MemoryPool::Device) == 8 * GiB - GiB / 4);
+    auto discrete_low_reserve = discrete;
+    discrete_low_reserve.os_headroom = parse_os_headroom("1");
+    check(allocation_budget(discrete_low_reserve, MemoryPool::Host) == 9 * GiB);
+    check(allocation_budget(discrete_low_reserve, MemoryPool::Device) == 8 * GiB - GiB / 4);
     discrete.wddm_nonlocal_known = false;
     check(allocation_budget(discrete, MemoryPool::Host) == 0);
     check(allocation_budget(discrete, MemoryPool::Device) > 0);

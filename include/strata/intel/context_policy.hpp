@@ -189,7 +189,7 @@ inline Footprint qwen(uint64_t c,const QwenSpec& s={}){
     if(s.vision)p.host(add(add(2*qwen_vision::max_embedding_bytes,mul(mul(c,3),8)),qwen_vision::host_metadata_reservation(c)));
     p.host(16ull<<20);
     // Bounded opaque graph/NPU runtime reservations retain the old safety
-    // margins, distinct from exact USM arrays and the one4GiB OS headroom.
+    // margins, distinct from exact USM arrays and the OS memory reserve.
     if(s.graph)p.device=add(p.device,64ull<<20);
     if(s.verify_graph)p.device=add(p.device,128ull<<20);
     if(s.npu||s.npu_split){p.allocation(8192*2048,2,true);p.allocation(1024*8192,2,true);p.allocation(1024*8192,4,true);p.host(96ull<<20);}
@@ -205,6 +205,7 @@ inline std::string rejection(const char* why,int requested,const Footprint& p,co
         " wddm_known="+std::to_string(m.wddm_known)+" wddm_available_raw="+std::to_string(m.wddm_known?m.wddm_available:0)+
         " wddm_headroom="+std::to_string(wddm_headroom(m))+" wddm_budget="+std::to_string(wddm_allocation_budget(m))+
         " host_only_bytes="+std::to_string(p.host_only)+" host_budget="+std::to_string(system_allocation_budget(m))+
+        " os_headroom_bytes="+std::to_string(m.os_headroom)+
         " nonlocal_budget="+std::to_string(m.wddm_nonlocal_known?m.wddm_nonlocal_available:0)+
         " largest_allocation="+std::to_string(p.largest)+" maximum_allocation="+std::to_string(maximum);
 }
@@ -225,12 +226,25 @@ template<class Estimate>Selection select(int requested,int ceiling,const MemoryB
     if(requested){auto p=estimate(uint64_t(requested));if(!fits(memory,max_allocation,p))throw std::runtime_error(rejection("Explicit Intel context does not fit; request was not reduced.",requested,p,memory,max_allocation));return {requested,false,p};}
     int lo=0,hi=ceiling/auto_quantum;
     while(lo<hi){const int mid=lo+(hi-lo+1)/2;const auto p=estimate(uint64_t(mid)*auto_quantum);if(fits(memory,max_allocation,p))lo=mid;else hi=mid-1;}
-    if(!lo)throw std::runtime_error(rejection("Intel auto context cannot fit2048 tokens after weights and the existing4GiB OS headroom.",auto_quantum,estimate(auto_quantum),memory,max_allocation));
+    if(!lo)throw std::runtime_error(rejection("Intel auto context cannot fit 2048 tokens after weights and the OS memory reserve.",auto_quantum,estimate(auto_quantum),memory,max_allocation));
     const int chosen=lo*auto_quantum;return {chosen,true,estimate(uint64_t(chosen))};
 }
 inline void report(const Selection& s,int limit,const MemoryBudget& m,uint64_t maximum){
-    std::fprintf(stderr,"Intel context_auto=%d max_context=%d model_limit=%d quantum=%d context_budget_device=%llu context_budget_host=%llu context_budget_nonlocal=%llu context_budget_wddm_known=%d context_budget_max_allocation=%llu context_bytes_device=%llu context_bytes_host_visible=%llu context_bytes_host_only=%llu context_bytes_cache=%llu context_bytes_largest_allocation=%llu os_headroom_bytes=%llu\n",int(s.automatic),s.tokens,limit,auto_quantum,(unsigned long long)allocation_budget(m),(unsigned long long)system_allocation_budget(m),(unsigned long long)(m.wddm_nonlocal_known?m.wddm_nonlocal_available:0),int(m.wddm_known),(unsigned long long)maximum,(unsigned long long)s.bytes.device,(unsigned long long)s.bytes.host_visible,(unsigned long long)s.bytes.host_only,(unsigned long long)s.bytes.cache,(unsigned long long)s.bytes.largest,(unsigned long long)(4*GiB));
-    std::printf("INFO context_auto=%d\nINFO context_budget_device=%llu\nINFO context_bytes_device=%llu\nINFO context_bytes_host_visible=%llu\nINFO context_bytes_host_only=%llu\nINFO max_context=%d\n",int(s.automatic),(unsigned long long)allocation_budget(m),(unsigned long long)s.bytes.device,(unsigned long long)s.bytes.host_visible,(unsigned long long)s.bytes.host_only,s.tokens);std::fflush(stdout);
+    std::fprintf(stderr, "Intel context_auto=%d max_context=%d model_limit=%d quantum=%d context_budget_device=%llu "
+        "context_budget_host=%llu context_budget_nonlocal=%llu context_budget_wddm_known=%d "
+        "context_budget_max_allocation=%llu context_bytes_device=%llu context_bytes_host_visible=%llu "
+        "context_bytes_host_only=%llu context_bytes_cache=%llu context_bytes_largest_allocation=%llu os_headroom_bytes=%llu\n",
+        int(s.automatic), s.tokens, limit, auto_quantum, (unsigned long long)allocation_budget(m),
+        (unsigned long long)system_allocation_budget(m), (unsigned long long)(m.wddm_nonlocal_known ? m.wddm_nonlocal_available : 0),
+        int(m.wddm_known), (unsigned long long)maximum, (unsigned long long)s.bytes.device,
+        (unsigned long long)s.bytes.host_visible, (unsigned long long)s.bytes.host_only, (unsigned long long)s.bytes.cache,
+        (unsigned long long)s.bytes.largest, (unsigned long long)m.os_headroom);
+    std::printf("INFO context_auto=%d\nINFO context_budget_device=%llu\nINFO context_bytes_device=%llu\n"
+        "INFO context_bytes_host_visible=%llu\nINFO context_bytes_host_only=%llu\nINFO os_headroom_bytes=%llu\nINFO max_context=%d\n",
+        int(s.automatic), (unsigned long long)allocation_budget(m), (unsigned long long)s.bytes.device,
+        (unsigned long long)s.bytes.host_visible, (unsigned long long)s.bytes.host_only,
+        (unsigned long long)m.os_headroom, s.tokens);
+    std::fflush(stdout);
     std::printf("INFO kv_allocated_bytes=%llu\n",(unsigned long long)s.bytes.cache);
     std::fprintf(stderr,"Intel context_wddm_known=%d context_wddm_available_raw=%llu context_wddm_headroom=%llu context_wddm_usable=%llu\n",int(m.wddm_known),(unsigned long long)(m.wddm_known?m.wddm_available:0),(unsigned long long)wddm_headroom(m),(unsigned long long)wddm_allocation_budget(m));
     std::printf("INFO context_wddm_known=%d\nINFO context_wddm_available_raw=%llu\nINFO context_wddm_headroom=%llu\nINFO context_wddm_usable=%llu\n",int(m.wddm_known),(unsigned long long)(m.wddm_known?m.wddm_available:0),(unsigned long long)wddm_headroom(m),(unsigned long long)wddm_allocation_budget(m));std::fflush(stdout);

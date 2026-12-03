@@ -12,6 +12,7 @@ import time
 
 from serve.model_profiles import ModelProfiles
 from serve import config as engine_config
+from serve import intel_memory_reserve
 from serve.expert_placement import geometry as expert_geometry
 from serve.tinyconfig import automatic_experts
 from serve import thinking as thinking_api
@@ -51,6 +52,26 @@ class PlacementChange:
     save_attempted: bool = False
 
 
+@dataclass
+class MemoryReserveChange:
+    gib: int
+    path: Path
+    previous_content: bytes | None
+    saved: bool = False
+
+    def save(self):
+        if intel_memory_reserve.read(self.path) != self.previous_content:
+            raise ValueError('Intel memory settings changed during the reload; the newer settings were left unchanged')
+        intel_memory_reserve.write(self.path, intel_memory_reserve.serialize(self.gib))
+        self.saved = True
+
+    def restore(self):
+        if self.saved:
+            if intel_memory_reserve.read(self.path) != intel_memory_reserve.serialize(self.gib):
+                raise ValueError('Intel memory settings changed; the newer settings were left unchanged')
+            intel_memory_reserve.write(self.path, self.previous_content)
+
+
 # HTTP authentication, origins, listening address, telemetry and synchronization
 # stay attached to the server. These fields belong to a particular model.
 MODEL_FIELDS = (
@@ -64,6 +85,7 @@ MODEL_FIELDS = (
     'totals', 'last_timings', 'latencies', 'last_request_at', 'status',
     'vram_reserve', 'vram_reserve_asked', 'vision_held', 'last_image_at',
     'intel_gemma_mtp', 'intel_gemma_mtp_resolved',
+    'intel_memory_reserve_supported',
 )
 
 
@@ -89,6 +111,7 @@ class ModelSwitcher:
         self._started = self._finished = None
         self._downloads = {}
         self._placement_pending = None
+        self._reserve_pending = None
         if svc.downloads is not None:
             self._downloads[self.active_id] = svc.downloads
 
@@ -516,22 +539,79 @@ class ModelSwitcher:
     def start_expert_count(self, model, gpu_experts) -> dict:
         return self._start_expert_placement(model, gpu_experts, mode='count')
 
+    def _require_idle_reload(self, model, setting):
+        self._open()
+        if model != self.active_id:
+            raise ModelControlError(409, f'the selected model changed; reopen {setting} for the active model')
+        if self._busy:
+            raise ModelControlError(409, 'a model reload or switch is in progress')
+        if self._requests:
+            raise ModelControlError(409, 'a request is preparing, running or queued; retry after it finishes')
+        if self._download_active(self.active_id):
+            raise ModelControlError(409, 'the active model is still downloading or being prepared; wait for it first')
+        if not self.svc.fifo.acquire(blocking=False):
+            raise ModelControlError(409, 'the model is busy')
+        self.svc.fifo.release()
+
+    def memory_reserve(self):
+        with self._lock:
+            self._open()
+            supported = getattr(self.svc, 'intel_memory_reserve_supported', False)
+            error = None
+            gib = intel_memory_reserve.DEFAULT_GIB
+            try:
+                if self._config_path is not None:
+                    gib = intel_memory_reserve.value(intel_memory_reserve.read(
+                        intel_memory_reserve.settings_path(self._config_path)))
+            except OSError:
+                error = 'The Intel Windows memory reserve settings could not be read.'
+            return {'reserve': {'model': self.active_id,
+                                'supported': bool(supported and self._config_path is not None and error is None),
+                                'loaded': self.svc.loaded(),
+                                'gib': gib, 'default_gib': intel_memory_reserve.DEFAULT_GIB,
+                                'min_gib': intel_memory_reserve.MIN_GIB, 'max_gib': intel_memory_reserve.MAX_GIB,
+                                'pending_gib': self._reserve_pending, 'error': error},
+                    'operation': self.status()}
+
+    def start_memory_reserve(self, model, gib):
+        gib = intel_memory_reserve.require_gib(gib)
+        with self._lock:
+            if not getattr(self.svc, 'intel_memory_reserve_supported', False) or self._config_path is None:
+                raise ModelControlError(400, 'This Intel runtime does not support changing the Windows memory reserve')
+            self._require_idle_reload(model, 'Windows memory reserve')
+            path = intel_memory_reserve.settings_path(self._config_path)
+            try:
+                previous_content = intel_memory_reserve.read(path)
+            except OSError as error:
+                raise ModelControlError(409, 'The Intel Windows memory reserve settings could not be read') from error
+            if intel_memory_reserve.value(previous_content) == gib:
+                return self.memory_reserve()
+            change = MemoryReserveChange(gib, path, previous_content)
+            if not self.svc.model_available:
+                # A fresh installation has no engine to reload. The next
+                # model activation will use the saved reserve.
+                try:
+                    change.save()
+                except (OSError, ValueError) as error:
+                    raise ModelControlError(409, f'The Intel Windows memory reserve could not be saved: {error}') from error
+                self._state, self._phase = 'ready', 'ready'
+                self._target, self._error, self._rollback = self.active_id, None, None
+                self._started = self._finished = time.time()
+                return self.memory_reserve()
+            self._reserve_pending = gib
+            self._busy, self._state, self._phase = True, 'switching', 'preparing'
+            self._target, self._error, self._rollback = self.active_id, None, None
+            self._started, self._finished = time.time(), None
+            self._worker = threading.Thread(target=self._switch, args=(self.active_id,),
+                                            kwargs={'reserve': change}, name='intel-memory-reserve', daemon=True)
+            self._worker.start()
+            return self.memory_reserve()
+
     def _start_expert_placement(self, model, choice, *, mode) -> dict:
         if getattr(self, '_intel', False):
             raise ModelControlError(400, 'Intel UMA expert placement is unsupported')
         with self._lock:
-            self._open()
-            if model != self.active_id:
-                raise ModelControlError(409, 'the selected model changed; reopen expert placement for the active model')
-            if self._busy:
-                raise ModelControlError(409, 'a model reload or switch is in progress')
-            if self._requests:
-                raise ModelControlError(409, 'a request is preparing, running or queued; retry after it finishes')
-            if self._download_active(self.active_id):
-                raise ModelControlError(409, 'the active model is still downloading or being prepared; wait for it first')
-            if not self.svc.fifo.acquire(blocking=False):
-                raise ModelControlError(409, 'the model is busy')
-            self.svc.fifo.release()
+            self._require_idle_reload(model, 'expert placement')
             profile = self.profiles.get(self.active_id)
             sizes = expert_geometry(profile.config)
             total_bytes = sizes['total_expert_bytes']
@@ -579,7 +659,7 @@ class ModelSwitcher:
         if proof is None and not allow_missing:
             raise ValueError('Install the selected model dedicated Intel runtime before switching')
 
-    def _prepare(self, model, configuration=None) -> ModelBundle:
+    def _prepare(self, model, configuration=None, *, reserve_gib=None) -> ModelBundle:
         api, svc = self.api, self.svc
         self._validate_intel_runtime(model, configuration)
         if configuration is None:
@@ -612,6 +692,7 @@ class ModelSwitcher:
             raise ValueError('live switching requires both model profiles to use this server GPU')
         native_env = api.child_env(cfg)
         if getattr(self, '_intel', False):
+            native_env = intel_memory_reserve.environment(native_env, profile.path, gib=reserve_gib)
             def value(environment, key):
                 return next((value for name, value in (environment or {}).items() if name.upper() == key), None)
             if any(value(native_env, key) != value(self._intel_env, key)
@@ -760,7 +841,7 @@ class ModelSwitcher:
             self._dispose(candidate.engine, candidate.vision)
             raise
 
-    def _switch(self, target, placement=None):
+    def _switch(self, target, placement=None, *, reserve=None):
         import serve.frontend as frontend
         svc = self.svc
         bundle = None
@@ -774,7 +855,14 @@ class ModelSwitcher:
         try:
             with svc.fifo:
                 try:
-                    bundle = self._prepare(target, placement.config) if placement is not None else self._prepare(target)
+                    if placement is not None:
+                        bundle = self._prepare(target, placement.config)
+                    elif reserve is not None:
+                        bundle = self._prepare(target, self.profiles.get(target).config, reserve_gib=reserve.gib)
+                        if not bundle.fresh.intel_memory_reserve_supported:
+                            raise ValueError('This Intel runtime does not support changing the Windows memory reserve')
+                    else:
+                        bundle = self._prepare(target)
                     with self._lock:
                         downloads = self._downloader(target)
                     self._set_phase('unloading')
@@ -786,7 +874,11 @@ class ModelSwitcher:
                     if old_vision is not None:
                         old_vision.unload()
                     svc.model_available = False
-                    self._activate(bundle)
+                    if reserve is None or was_loaded:
+                        self._activate(bundle)
+                    if (reserve is not None and was_loaded and
+                            bundle.engine.info.get('os_headroom_bytes') != reserve.gib * 2 ** 30):
+                        raise ValueError('The Intel engine did not apply the requested Windows memory reserve')
                     bundle = self._adjust_placement_bundle(bundle, placement)
                     # Same order as download activation: FIFO, then install_lock.
                     with svc.install_lock, self._lock:
@@ -798,9 +890,11 @@ class ModelSwitcher:
                             bundle.config.pop('model_bootstrap', None)
                             placement.save_attempted = True
                             self.profiles.update(target, bundle.config, save=True)
-                        elif bundle.config.get('model_bootstrap'):
+                        elif reserve is None and bundle.config.get('model_bootstrap'):
                             bundle.config.pop('model_bootstrap')
                             self.profiles.update(target, bundle.config, save=True)
+                        if reserve is not None:
+                            reserve.save()
                         self._publish(bundle)
                         self.active_id = target
                         svc.downloads = downloads
@@ -831,6 +925,11 @@ class ModelSwitcher:
                                 self._restore_placement(placement)
                             except Exception as restore_config_error:
                                 config_error = f'previous placement settings could not be restored: {restore_config_error}'
+                        if reserve is not None:
+                            try:
+                                reserve.restore()
+                            except (OSError, ValueError) as restore_config_error:
+                                config_error = f'previous Intel memory reserve could not be restored: {restore_config_error}'
                     rollback = not released
                     # The FIFO remains held until restoration completes. Never
                     # reload the old model while a failed candidate still runs.
@@ -865,6 +964,7 @@ class ModelSwitcher:
             with self._lock:
                 self._busy = False
                 self._placement_pending = None
+                self._reserve_pending = None
                 if published:
                     self._state, self._phase = 'ready', 'ready'
                     self._finished = time.time()

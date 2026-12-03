@@ -34,7 +34,7 @@ void run_probe(sycl::queue& q, const DeviceInfo& device, const std::string& kind
     if (!budget.wddm_known) throw std::runtime_error("Cannot uniquely identify the selected GPU's WDDM budget");
     const auto pool = kind == "host" ? MemoryPool::Host : kind == "shared" ? MemoryPool::Shared : MemoryPool::Device;
     if (!allocation_fits(budget, bytes, device.max_allocation, pool))
-        throw std::runtime_error("Probe exceeds the allocation limit or available RAM/commit/WDDM budget with 4 GiB headroom");
+        throw std::runtime_error("Probe exceeds the allocation limit or available RAM/commit/WDDM budget with the configured OS memory reserve");
     const auto d = q.get_device();
     if ((kind == "host" && !d.has(sycl::aspect::usm_host_allocations)) ||
         (kind == "shared" && !d.has(sycl::aspect::usm_shared_allocations)) ||

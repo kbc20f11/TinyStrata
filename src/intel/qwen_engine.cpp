@@ -1770,7 +1770,7 @@ int main(int argc, char** argv) {
                 constexpr const char* aot_target = "";
 #endif
                 std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],\"kv_types\":[\"fp32\",\"int8\"],\"images\":true,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"vision_max_embedding_bytes\":268435456,\"mtp\":true,\"experimental_mtp_max_depth\":7,\"serve\":true,"
-                            "\"capabilities_schema\":1,\"context_auto\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
+                            "\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
                             "\"experimental_model_contracts\":{\"clover-35b-a3b-preview\":{\"version\":2,\"architecture\":\"clover_moe\",\"kv_types\":[\"int8\"],\"mtp\":false,\"experimental_mtp_max_depth\":0,\"images\":true,\"thinking\":\"on_off\",\"mode\":\"causal_d0\",\"context_max\":131072}},"
                             "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                             "\"weight_types\":{\"scalar\":[0,1,8,10,11,14,18,21,22,23,30],\"dp4a\":[8,10,11,14,18,21,22,23],\"int8_xmx\":%s}}\n",

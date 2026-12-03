@@ -2,6 +2,7 @@
 "use strict";
 let resourceOperation = null, resourceDialogs = null;
 const resourcePlacementSettings = new Map();
+let resourceIntelMemory = null;
 
 function resourceChatRequest(rows) {
   const body = {model: health.model, messages: apiMessages(rows), stream: false, reasoning_effort: effortForModel()};
@@ -20,6 +21,7 @@ function resourceSnapshot() {
   const configured = resourcePlacementSettings.get(health.model);
   return {model: health.model, busy: modelOperationBusy(),
     kv: {used: kv?.used, total: kv?.total, canCompact: StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
+    intelMemory: resourceIntelMemory?.model === health.model ? resourceIntelMemory : null,
     placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {gpuPct: placement?.gpuPct, cpuPct: placement?.cpuPct, gpu: placement?.gpu, cpu: placement?.cpu, total: placement?.total ?? configured?.expert_total,
       requestedGpuPercent: configured?.gpu_percent ?? null, adjustable: configured?.supported === true,
       requestedGpuExperts: configured?.gpu_experts ?? null, countStep: configured?.count_step,
@@ -64,6 +66,19 @@ async function readResourcePlacement({signal, model}) {
     reason: value.placement.supported === false ? value.placement.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""};
 }
 
+async function readIntelMemory({signal, model}) {
+  let result;
+  try { result = await modelControl("v1/model/intel-memory-reserve", {signal}); }
+  catch (error) {
+    if (error.status === 404) throw new Error(tr("resources.intelMemoryUpdate", "Update the Intel runtime to adjust Windows memory."));
+    throw error;
+  }
+  if (model !== health.model || result.reserve?.model !== model)
+    throw new Error(tr("resources.modelChanged", "The model changed. Reopen this dialog to continue."));
+  resourceIntelMemory = result.reserve;
+  return resourceIntelMemory;
+}
+
 async function compactResourceKV({signal, model, onProgress}) {
   if (modelOperationBusy() || model !== health.model) throw new Error(tr("resources.busy", "Wait for the current operation to finish."));
   const owner = chat, source = messages;
@@ -97,33 +112,49 @@ async function compactResourceKV({signal, model, onProgress}) {
 
 async function applyResourcePlacement({signal, model, gpuPercent, gpuExperts, onProgress}) {
   if (fixedExpertPlacement(lastMetrics)) throw new Error(fixedExpertPlacementHint());
+  const byCount = gpuExperts !== undefined;
+  const payload = byCount ? {model, gpu_experts: gpuExperts} : {model, gpu_percent: gpuPercent};
+  const result = await applyResourceModelSetting(model, "v1/model/expert-placement", payload, onProgress,
+    ({placement}) => placement?.model === model && (byCount ? placement.gpu_experts === gpuExperts : placement.gpu_percent === gpuPercent));
+  resourcePlacementSettings.set(model, result.placement);
+  return result.placement;
+}
+
+async function applyIntelMemory({model, gib, onProgress}) {
+  const result = await applyResourceModelSetting(model, "v1/model/intel-memory-reserve", {model, gib}, onProgress,
+    ({reserve}) => reserve?.model === model && reserve.gib === gib);
+  resourceIntelMemory = result.reserve;
+  return resourceIntelMemory;
+}
+
+async function applyResourceModelSetting(model, path, payload, onProgress, accepted) {
   if (modelOperationBusy() || model !== health.model) throw new Error(tr("resources.busy", "Wait for the current operation to finish."));
   resourceOperation = "placement"; placementSampleValid = false; setBusy(false);
   try {
-    const byCount = gpuExperts !== undefined;
-    const payload = byCount ? {model, gpu_experts: gpuExperts} : {model, gpu_percent: gpuPercent};
-    let result = await modelControl("v1/model/expert-placement", {method: "POST", body: JSON.stringify(payload)});
+    let result = await modelControl(path, {method: "POST", body: JSON.stringify(payload)});
     const deadline = performance.now() + 300000;
     while (result.operation?.switching) {
       if (performance.now() > deadline) throw new Error(tr("resources.failed", "The operation could not be completed. Please try again."));
       onProgress(tr("resources.applying", "Reloading model…"));
       await new Promise((resolve) => setTimeout(resolve, 750));
-      result = await modelControl("v1/model/expert-placement");
+      result = await modelControl(path);
     }
-    if (result.operation?.error || result.placement?.model !== model ||
-        (byCount ? result.placement?.gpu_experts !== gpuExperts : result.placement?.gpu_percent !== gpuPercent))
+    if (result.operation?.error || !accepted(result))
       throw new Error(result.operation?.error || tr("resources.failed", "The operation could not be completed. Please try again."));
-    resourcePlacementSettings.set(model, result.placement);
     await loadHealth();
     const response = await fetch("metrics", {headers: headers()});
     if (response.ok) {lastMetrics = await response.json(); placementSampleValid = true; render(lastMetrics);}
-    return result.placement;
+    return result;
   } finally { resourceOperation = null; setBusy(!!busy); }
 }
 
 function initResourceDialogs() {
   resourceDialogs = StrataResourceDialogs.create({getSnapshot: resourceSnapshot, readKV: readResourceKV, readPlacement: readResourcePlacement,
-    onCompact: compactResourceKV, onPlacement: applyResourcePlacement, tr, format: fmt});
+    readIntelMemory, onIntelMemory: applyIntelMemory, onCompact: compactResourceKV, onPlacement: applyResourcePlacement, tr, format: fmt});
   $("chat-context").onclick = () => resourceDialogs.openKV($("chat-context"));
-  $("chat-placement").onclick = () => { if (!fixedExpertPlacement(lastMetrics)) resourceDialogs.openPlacement($("chat-placement")); };
+  $("chat-placement").onclick = () => {
+    const trigger = $("chat-placement");
+    if (intelMemoryPlacement(lastMetrics)) resourceDialogs.openIntelMemory(trigger);
+    else if (!fixedExpertPlacement(lastMetrics)) resourceDialogs.openPlacement(trigger);
+  };
 }

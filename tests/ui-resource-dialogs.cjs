@@ -36,15 +36,14 @@ async function resourcePolicyChecks(){
  const ctx={console,Map,Number,Math,JSON,Error,Promise,AbortController,
   $:id=>{if(!nodes.has(id))nodes.set(id,new Element(doc));return nodes.get(id);},
   tr:(key,fallback,values={})=>fallback.replace(/\{(\w+)\}/g,(_,key)=>values[key]),fmt:String,kfmt:String,ctxfmt:String,
-  lastMetrics:null,placementSampleValid:true,modelSwitching:false,modelOp:null,health:{model:'qwen3.6-35b-a3b'},messages:[],chat:{},
+  lastMetrics:null,placementSampleValid:true,modelSwitching:false,modelOp:null,health:{model:'qwen3.6-35b-a3b',backend:'sycl'},messages:[],chat:{},
   modelOperationBusy:()=>false,StrataContextCompaction:{canCompact:()=>true},
   modelControl:async(url,options)=>{requests.push({url,options});return {placement:{model:ctx.health.model,supported:true,gpu_percent:null,expert_total:10240,count_step:40}};}};
  vm.createContext(ctx);vm.runInContext(block('function umaMemory(','function gpuMemoryReading(')+block('function expertPlacement(','function render(m)')+actions,ctx);
  const intel={engine:{backend:'sycl',memory_model:'uma',expert_slots:0,kv_used_tokens:7112,max_context:262144},hardware_static:{gpu_memory_model:'uma'},live:{state:'idle'}};
  const paint=metrics=>{ctx.lastMetrics=metrics;ctx.renderPlacement(metrics);ctx.renderContext(metrics);};
  paint(intel);
- ok(ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-disabled']==='true','UMA footer is a disabled button, not a clickable placement control');
- ok(!Object.hasOwn(ctx.$('chat-placement').attributes,'aria-haspopup'),'fixed UMA policy does not announce a placement popup');
+ ok(!ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-haspopup']==='dialog','Intel UMA opens the Windows memory settings');
  ok(ctx.$('placement-gpu').textContent==='100%'&&ctx.$('placement-cpu').textContent==='0%'&&!ctx.$('placement-track').hidden,'Intel UMA shows the fixed GPU execution policy without expert residency counters');
  ok(ctx.$('placement-gpu-bar').style.width==='100%'&&ctx.$('placement-cpu-bar').style.width==='0%','fixed UMA execution draws a complete GPU share');
  ok(ctx.$('chat-placement').title.includes('policy')&&!ctx.$('chat-placement').title.includes('undefined'),'tooltip identifies policy rather than inventing counts');
@@ -57,19 +56,20 @@ async function resourcePolicyChecks(){
  ok((await ctx.readResourcePlacement(request)).adjustable===false&&requests.length===0,'read-only UMA settings do not query a discrete placement endpoint');
  for(const target of [{gpuPercent:0},{gpuExperts:0}]) await assert.rejects(ctx.applyResourcePlacement({...request,...target}),/policy/);
  ok(requests.length===0&&ctx.placementSampleValid,'direct UMA percentage and expert-count mutations fail before network or state invalidation');
- let opens=0;
- ctx.StrataResourceDialogs={create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},refresh(){}})};
+ let opens=0,intelOpens=0;
+ ctx.StrataResourceDialogs={create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}})};
  ctx.initResourceDialogs();ctx.$('chat-placement').onclick();
- ok(opens===0,'even a direct invocation of the UMA click handler cannot open placement controls');
+ ok(opens===0&&intelOpens===1,'the Intel button opens Windows memory without opening discrete placement controls');
  ctx.$('chat-context').onclick();ok(opens===1,'KV usage and compaction stay independently accessible');
  for(const transition of [{state:'unloaded'}, {state:'idle',switching:true}, {state:'idle',operation:'load'}]){
   ctx.placementSampleValid=false;ctx.modelSwitching=!!transition.switching;ctx.modelOp=transition.operation||null;
   paint({...intel,engine:{memory_model:'uma',kv_used_tokens:999,max_context:262144},live:{state:transition.state}});
-  ok(ctx.$('placement-gpu').textContent==='100%'&&ctx.$('chat-placement').disabled,'fixed UMA policy persists through unload, load and switch without claiming an execution sample');
+  ok(ctx.$('placement-gpu').textContent==='100%'&&!ctx.$('chat-placement').disabled,'fixed Intel UMA execution stays visible alongside the memory action during transitions');
   ok(ctx.$('context-value').textContent==='–'&&ctx.resourceSnapshot().kv.used===undefined,'stale KV usage is cleared during unload, load and switch');
  }
  ctx.placementSampleValid=true;ctx.modelSwitching=false;ctx.modelOp=null;
  for(const backend of ['cuda','hip','sycl']){
+  ctx.health.backend=backend;
   paint({engine:{backend,memory_model:'discrete',expert_total:10000,expert_slots:3200,kv_used_tokens:0,max_context:32768},hardware_static:{gpu_memory_model:'discrete'},live:{state:'idle'}});
   ok(!ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-haspopup']==='dialog'&&ctx.$('placement-gpu').textContent==='32%','discrete '+backend+' keeps measured placement and an operable dialog');
   ok(ctx.resourceSnapshot().placement.adjustable===true&&ctx.resourceSnapshot().placement.gpu===3200,'discrete '+backend+' retains managed settings and measured resident counts');
@@ -158,6 +158,27 @@ async function main(){
  ok(f.calls.length===0&&f.find('input[type="range"]').disabled,'synthetic changes in a read-only dialog cannot call the placement mutation');
  f.api.close();f.api.openKV();
  ok(!f.find('[data-action]').hidden&&!f.find('[data-action]').disabled,'returning to KV restores its independent supported action');f.api.destroy();
+ let applyMemory;
+ f=fixture({onIntelMemory: input => {
+  f.calls.push(input);
+  return new Promise(resolve => {applyMemory = () => {f.state.intelMemory.gib=input.gib; resolve();};});
+ }});
+ f.state.intelMemory={supported:true,gib:4,loaded:false};
+ f.api.openIntelMemory();
+ const intelRange=f.find('[data-intel-memory-range]');
+ ok(!f.find('[data-intel-memory]').hidden&&f.find('[data-placement]').hidden,'Intel opens only the Windows memory section');
+ ok(intelRange.value==='4'&&!intelRange.disabled&&f.find('[data-action]').disabled,'Intel shows 4 GB before editing');
+ intelRange.value='1';intelRange.emit('input');
+ ok(f.find('[data-intel-memory-value]').textContent==='1 GB'&&!f.find('[data-action]').disabled,'Intel permits the 1 GB endpoint');
+ intelRange.value='4';intelRange.emit('input');
+ ok(f.find('[data-action]').disabled,'returning to the saved reserve disables Apply');
+ intelRange.value='5';intelRange.emit('input');f.find('[data-action]').click();
+ ok(f.calls.at(-1).gib===5&&f.api.close()===false,'Intel sends 5 GB and protects the in-flight change');
+ applyMemory();await tick();
+ ok(intelRange.value==='5'&&f.find('[data-action]').disabled,'Intel retains the confirmed reserve after Apply');
+ f.api.close();f.state.intelMemory.supported=false;f.api.openIntelMemory();
+ ok(intelRange.disabled&&f.find('[data-action]').disabled,'an older Intel runtime keeps its memory control unavailable');
+ f.api.destroy();
  await resourcePolicyChecks();
  console.log(`PASS ${checks} resource dialog checks`);
 }

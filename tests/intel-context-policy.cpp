@@ -100,6 +100,10 @@ int main(){try{
     check(cp::select(65537,262144,edge,GiB,linear).tokens==65537); // explicit unaligned retained
     rejected([&]{cp::select(65538,262144,edge,GiB,linear);});
     rejected([&]{cp::select(262145,262144,edge,GiB,linear);});
+    auto low_reserve=edge;low_reserve.os_headroom=parse_os_headroom("1");
+    check(cp::select(0,262144,low_reserve,GiB,linear).tokens==262144);
+    auto high_reserve=edge;high_reserve.os_headroom=parse_os_headroom("5");
+    rejected([&]{cp::select(0,262144,high_reserve,GiB,linear);});
     auto none=edge;none.available_physical=none.available_commit=4*GiB;
     rejected([&]{cp::select(0,262144,none,GiB,linear);});
     // WDDM and max single allocation can independently limit auto. There is

@@ -1,10 +1,20 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 
 namespace strata::intel {
 constexpr uint64_t GiB = uint64_t{1} << 30;
 constexpr uint64_t uma_wddm_headroom = 768ull << 20;
+constexpr uint64_t default_os_headroom = 4 * GiB;
+
+inline uint64_t parse_os_headroom(const char* setting) {
+    if (!setting) return default_os_headroom;
+    if (setting[0] < '1' || setting[0] > '5' || setting[1] != '\0')
+        throw std::invalid_argument("TINYSTRATA_INTEL_OS_HEADROOM_GIB must be an integer from 1 to 5");
+    return static_cast<uint64_t>(setting[0] - '0') * GiB;
+}
+
 struct MemoryBudget {
     uint64_t available_physical = 0;
     uint64_t available_commit = 0;
@@ -13,6 +23,7 @@ struct MemoryBudget {
     bool integrated = true;
     uint64_t wddm_nonlocal_available = 0;
     bool wddm_nonlocal_known = false;
+    uint64_t os_headroom = default_os_headroom;
 };
 enum class MemoryPool { Host, Shared, Device };
 inline uint64_t wddm_headroom(const MemoryBudget& m) {
@@ -22,20 +33,22 @@ inline uint64_t wddm_allocation_budget(const MemoryBudget& m) {
     const uint64_t reserve = wddm_headroom(m);
     return m.wddm_known && m.wddm_available > reserve ? m.wddm_available - reserve : 0;
 }
-inline uint64_t system_allocation_budget(const MemoryBudget& m, uint64_t reserve = 4 * GiB) {
-    const uint64_t available = std::min(m.available_physical, m.available_commit);
-    return available > reserve ? available - reserve : 0;
+inline uint64_t system_memory_available(const MemoryBudget& m) {
+    return std::min(m.available_physical, m.available_commit);
+}
+inline uint64_t system_allocation_budget(const MemoryBudget& m) {
+    const uint64_t available = system_memory_available(m);
+    return available > m.os_headroom ? available - m.os_headroom : 0;
 }
 // UMA is one pool: never add "shared GPU memory" to physical memory. Leave
 // headroom for Windows and the desktop, then respect the process's WDDM budget.
-inline uint64_t allocation_budget(const MemoryBudget& m, uint64_t reserve = 4 * GiB) {
+inline uint64_t allocation_budget(const MemoryBudget& m) {
     // A discrete GPU's local budget is VRAM, not another view of system RAM.
     // Keep modest local headroom; host staging/control is checked separately.
     if (!m.integrated) {
         return wddm_allocation_budget(m);
     }
-    const uint64_t available = std::min(m.available_physical, m.available_commit);
-    uint64_t budget = available > reserve ? available - reserve : 0;
+    uint64_t budget = system_allocation_budget(m);
     // RAM and WDDM are two constraints on the same UMA backing, not two
     // capacities. Each reserve is applied once to its own reported available
     // value, then the tighter ceiling wins. Unknown WDDM retains the existing
@@ -43,13 +56,13 @@ inline uint64_t allocation_budget(const MemoryBudget& m, uint64_t reserve = 4 * 
     if (m.wddm_known) budget = std::min(budget, wddm_allocation_budget(m));
     return budget;
 }
-inline uint64_t allocation_budget(const MemoryBudget& m, MemoryPool pool, uint64_t reserve = 4 * GiB) {
-    if (m.integrated) return allocation_budget(m, reserve);
-    if (pool == MemoryPool::Device) return allocation_budget(m, reserve);
+inline uint64_t allocation_budget(const MemoryBudget& m, MemoryPool pool) {
+    if (m.integrated) return allocation_budget(m);
+    if (pool == MemoryPool::Device) return allocation_budget(m);
     // Migrating a shared weight arena between RAM/VRAM has not been validated.
     // Host-USM weights are explicitly GPU-readable and remain in one RAM arena.
     if (pool == MemoryPool::Shared || !m.wddm_nonlocal_known) return 0;
-    const uint64_t host = system_allocation_budget(m, reserve);
+    const uint64_t host = system_allocation_budget(m);
     return std::min(host, m.wddm_nonlocal_available);
 }
 inline bool allocation_fits(const MemoryBudget& m, uint64_t bytes, uint64_t max_allocation) {
@@ -73,7 +86,7 @@ inline bool execution_allocation_fits(const MemoryBudget& m, uint64_t device_byt
     if (m.integrated) {
         // The check above already admits device backing against WDDM and RAM.
         // Admit the additional ordinary host allocations against RAM/commit,
-        // preserving the same one4GiB OS floor without charging them to WDDM.
+        // preserving the same OS floor without charging them to WDDM.
         return host_only_bytes <= system_allocation_budget(m) - device_bytes;
     }
     const uint64_t host = system_allocation_budget(m);
