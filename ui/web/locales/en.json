@@ -668,7 +668,7 @@
   "models.description.qwen": "Most versatile, TinyStrata's default model",
   "models.description.gemma": "Warm conversation and natural language",
   "models.description.lfm": "Fastest and most responsive, no image support",
-  "models.description.clover": "Balanced conversation and reasoning, slowest to run",
+  "models.description.clover": "Balanced conversation and reasoning",
   "models.description.tiel": "Specialized in programming questions",
   "models.description.inkling": "Strong at coding and tool use",
   "models.description.gptoss": "Older, but relatively fast and stable",

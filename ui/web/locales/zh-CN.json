@@ -648,7 +648,7 @@
   "models.description.qwen": "最通用，TinyStrata 的默认模型",
   "models.description.gemma": "温暖的对话与自然的语言表达",
   "models.description.lfm": "最轻快、速度最快，不支持图片",
-  "models.description.clover": "对话与推理能力均衡，运行速度最慢",
+  "models.description.clover": "对话与推理能力均衡",
   "models.description.tiel": "专注于编程问题",
   "models.description.inkling": "擅长编程和工具调用",
   "models.description.gptoss": "较旧，但运行较快且稳定",

@@ -10,7 +10,7 @@
     ["lfm2.5-24b-a2b", "LFM2.5 24B-A2B", "Liquid AI", "lfm",
       "Fastest and most responsive, no image support", "最も軽快で高速に動作する、画像は非対応"],
     ["clover-35b-a3b-preview", "Clover 35B-A3B Preview", "DiffuSpace", "clover",
-      "Balanced conversation and reasoning, slowest to run", "会話能力と知能のバランスがよい、最も低速で動作"],
+      "Balanced conversation and reasoning", "会話能力と知能のバランスがよい"],
     ["tiel-coder-35b-a3b", "Tiel Coder 35B-A3B", "peculiar-ragdoll", "tiel",
       "Specialized in programming questions", "プログラミングの質問に特化"],
     ["inkling-2-mini", "Inkling 2 Mini", "Thinking Machines Lab", "inkling",

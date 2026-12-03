@@ -654,7 +654,7 @@
   "models.description.qwen": "Vielseitigstes Modell und Standardmodell von TinyStrata",
   "models.description.gemma": "Herzliche Gespräche und natürliche Sprache",
   "models.description.lfm": "Am schnellsten und reaktionsfreudigsten, ohne Bildunterstützung",
-  "models.description.clover": "Ausgewogene Gespräche und Schlussfolgerungen, langsamste Ausführung",
+  "models.description.clover": "Ausgewogene Gespräche und Schlussfolgerungen",
   "models.description.tiel": "Auf Programmierfragen spezialisiert",
   "models.description.inkling": "Stark beim Programmieren und beim Einsatz von Werkzeugen",
   "models.description.gptoss": "Älter, aber vergleichsweise schnell und stabil",

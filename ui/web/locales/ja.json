@@ -662,7 +662,7 @@
   "models.description.qwen": "一番汎用性が高い、TinyStrataのデフォルトモデル",
   "models.description.gemma": "温かみのある会話、自然な語の出力",
   "models.description.lfm": "最も軽快で高速に動作する、画像は非対応",
-  "models.description.clover": "会話能力と知能のバランスがよい、最も低速で動作",
+  "models.description.clover": "会話能力と知能のバランスがよい",
   "models.description.tiel": "プログラミングの質問に特化",
   "models.description.inkling": "コーディングとツール利用に強い",
   "models.description.gptoss": "古いが比較的高速で安定して動作する",
