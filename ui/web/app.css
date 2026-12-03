@@ -296,6 +296,13 @@ main { flex: 1; min-height: 0; display: flex; }
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.chat-model-gate__copy p {
+  margin: var(--st-s-2) 0 0;
+  color: var(--st-ink-soft);
+  font-size: var(--st-fs-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
 .chat-model-gate__panel .st-btn {
   min-height: 44px;
   max-width: 100%;

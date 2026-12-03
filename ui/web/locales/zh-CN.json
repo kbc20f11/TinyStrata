@@ -662,6 +662,8 @@
   "models.deleteNotDownloaded": "没有可删除的已下载文件。",
   "models.deleteUnavailable": "目前无法删除。",
   "models.downloadRequired": "请先下载模型",
+  "models.emptyTitle": "还没有模型",
+  "models.emptyDescription": "要开始聊天，请先下载模型。",
   "models.openManagement": "打开模型管理",
   "thinking.on": "开启",
   "thinking.minimal": "最低",

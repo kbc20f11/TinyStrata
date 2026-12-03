@@ -8,7 +8,7 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261204.2">
+<link rel="stylesheet" href="web/app.css?v=20261204.3">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261118.1">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261103.2">
@@ -148,8 +148,11 @@
       </div>
     </div>
     <div class="chat-model-gate" id="chat-model-gate" hidden>
-      <div class="chat-model-gate__panel" role="dialog" aria-labelledby="chat-model-gate-title">
-        <h2 id="chat-model-gate-title" data-i18n="models.downloadRequired">Download a model to chat</h2>
+      <div class="chat-model-gate__panel" role="dialog" aria-labelledby="chat-model-gate-title" aria-describedby="chat-model-gate-description">
+        <div class="chat-model-gate__copy">
+          <h2 id="chat-model-gate-title" data-i18n="models.emptyTitle">No models yet</h2>
+          <p id="chat-model-gate-description" data-i18n="models.emptyDescription">To start chatting, download a model first.</p>
+        </div>
         <button class="st-btn st-btn--primary" id="chat-model-gate-open" type="button" data-i18n="models.openManagement">Open Models</button>
       </div>
     </div>

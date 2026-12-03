@@ -671,6 +671,8 @@
   "models.deleteNotDownloaded": "削除するファイルがありません。",
   "models.deleteUnavailable": "現在は削除できません。",
   "models.downloadRequired": "モデルをダウンロードしてください",
+  "models.emptyTitle": "まだモデルがありません",
+  "models.emptyDescription": "チャットを始めるには、まずモデルをダウンロードしてください。",
   "models.openManagement": "モデル管理を開く",
   "thinking.on": "オン",
   "thinking.minimal": "最小",

@@ -668,6 +668,8 @@
   "models.deleteNotDownloaded": "No hay archivos descargados que eliminar.",
   "models.deleteUnavailable": "La eliminación no está disponible.",
   "models.downloadRequired": "Descarga un modelo para chatear",
+  "models.emptyTitle": "Aún no hay modelos",
+  "models.emptyDescription": "Para empezar a chatear, descarga primero un modelo.",
   "models.openManagement": "Abrir Modelos",
   "thinking.on": "Activado",
   "thinking.minimal": "Mínimo",

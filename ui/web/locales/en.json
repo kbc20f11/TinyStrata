@@ -677,6 +677,8 @@
   "models.deleteNotDownloaded": "No downloaded files to delete.",
   "models.deleteUnavailable": "Deletion is unavailable.",
   "models.downloadRequired": "Download a model to chat",
+  "models.emptyTitle": "No models yet",
+  "models.emptyDescription": "To start chatting, download a model first.",
   "models.openManagement": "Open Models",
   "thinking.on": "On",
   "thinking.minimal": "Minimal",
