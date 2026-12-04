@@ -8,6 +8,8 @@ The Inkling 2 Mini decoder, vision encoder, CPU quantization, and GPU backends
 in third_party/strata-inkling derive from Niko1221/Strata revision
 d46f5f268f8ed797e83a5c63a69bffbd7a581cf6 (MIT). The Python chat dialect,
 tokenizer integration and image transport draw on the same revision.
+Inkling stdin teardown follows Strata commit 850002823549cb86ba71dbfcc2995089efcad17b
+and reuses TinyStrata’s owned line reader.
 The Strata MIT license, the Zstandard decoder's BSD license and the stb_image
 license at the end of its header are preserved in third_party/strata-inkling.
 The GGUF loader and dual-GPU Expert parallel code retain Project Maya

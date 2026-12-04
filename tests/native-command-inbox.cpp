@@ -29,7 +29,34 @@ void wait_closed(const Inbox& inbox) {
     }
 }
 
+// Exercise Inkling's blocking-idle and nonblocking-active command consumption
+// and keep the backend teardown window open after the reader's scope ends.
+void run_inkling_inbox() {
+    Inbox inbox(0, Inbox::StopMode::Queue);
+    say("READY");
+    std::string line;
+    bool quitting = false;
+    while (!quitting && inbox.next(line)) {
+        do {
+            if (line == "RETURN") {
+                say("UNLOADING");
+                return;
+            }
+            command(inbox, line);
+            quitting = line == "QUIT";
+        } while (!quitting && inbox.try_next(line));
+        if (inbox.input_drained()) break;
+    }
+    say("UNLOADING");
+}
+
 int run(const std::string& mode) {
+    if (mode == "inkling") {
+        run_inkling_inbox();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        say("END");
+        return 0;
+    }
     if (mode == "init-error") {
         say("READY");
         Inbox::fail_next_initialization_for_test();

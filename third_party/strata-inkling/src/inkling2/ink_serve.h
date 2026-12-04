@@ -5,25 +5,22 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <iostream>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <random>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <vector>
+
+#include "strata/common/command_inbox.hpp"
 
 #include "ink_backend.h"
 #include "ink_batch.h"
@@ -416,63 +413,6 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
     return parse_id_list(w.back(), r.ids, err);
 }
 
-// ---- Non-blocking stdin reader thread ----
-class ServeInput {
-public:
-    std::atomic<bool> solo_stop{false};
-    void start() {
-        th_ = std::thread([this] {
-            std::string line;
-            while (std::getline(std::cin, line)) {
-                while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-                if (line == "STOP") {
-                    solo_stop.store(true);
-                    std::lock_guard<std::mutex> lk(m_);
-                    q_.push_back(line);
-                    cv_.notify_one();
-                    continue;
-                }
-                std::lock_guard<std::mutex> lk(m_);
-                q_.push_back(std::move(line));
-                cv_.notify_one();
-            }
-            std::lock_guard<std::mutex> lk(m_);
-            eof_ = true;
-            cv_.notify_all();
-        });
-        th_.detach();
-    }
-
-    bool poll(std::string& out) {
-        std::lock_guard<std::mutex> lk(m_);
-        if (q_.empty()) return false;
-        out = std::move(q_.front());
-        q_.pop_front();
-        return true;
-    }
-
-    bool wait_next(std::string& out) {
-        std::unique_lock<std::mutex> lk(m_);
-        cv_.wait(lk, [this] { return !q_.empty() || eof_; });
-        if (q_.empty()) return false;
-        out = std::move(q_.front());
-        q_.pop_front();
-        return true;
-    }
-
-    bool is_eof() {
-        std::lock_guard<std::mutex> lk(m_);
-        return eof_ && q_.empty();
-    }
-
-private:
-    std::thread th_;
-    std::mutex m_;
-    std::condition_variable cv_;
-    std::deque<std::string> q_;
-    bool eof_ = false;
-};
-
 using ImageDigest = std::array<uint8_t, 32>;
 
 struct ImageSpan {
@@ -646,8 +586,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
 
     std::vector<ActiveReq> reqs(P);
     std::unordered_map<std::string, int> req_id_to_slot;
-    ServeInput in;
-    in.start();
+    // Own and join the reader on every return from the serve loop (Strata
+    // 850002823). Keep STOP queued for Inkling's multi-slot dispatcher.
+    using Inbox = strata::common::CommandInbox;
+    Inbox in(0, Inbox::StopMode::Queue);
 
     auto is_stop_tok = [&](int32_t tok) -> bool {
         return tok == c.eos_token_id || tok == c.eot_token_id;
@@ -974,13 +916,13 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         std::string line;
         if (!any_active) {
             if (quit_requested) break;
-            if (!in.wait_next(line)) break;
+            if (!in.next(line)) break;
             handle_line(line);
-            while (!quit_requested && in.poll(line)) {
+            while (!quit_requested && in.try_next(line)) {
                 handle_line(line);
             }
         } else {
-            while (!quit_requested && in.poll(line)) {
+            while (!quit_requested && in.try_next(line)) {
                 handle_line(line);
             }
         }
@@ -997,7 +939,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             if (reqs[s].active) { ++n_active; sole_slot = s; }
         }
         if (n_active == 0) {
-            if (quit_requested || in.is_eof()) break;
+            if (quit_requested || in.input_drained()) break;
             continue;
         }
 

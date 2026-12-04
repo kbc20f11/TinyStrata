@@ -35,7 +35,12 @@ namespace strata::common {
 
 class CommandInbox {
 public:
-    explicit CommandInbox(int fd = 0) : fd_(fd), reader_([this] { read_loop(); }) {
+    // Inkling's multi-slot scheduler handles STOP in order with the other
+    // commands. The single-request engines use the cancellation epoch instead.
+    enum class StopMode { Cancel, Queue };
+
+    explicit CommandInbox(int fd = 0, StopMode stop_mode = StopMode::Cancel)
+        : fd_(fd), stop_mode_(stop_mode), reader_([this] { read_loop(); }) {
 #if defined(_WIN32)
         // Use a real Windows thread handle rather than assuming the C++
         // library's native_handle_type is HANDLE (e.g. MinGW pthread builds).
@@ -59,16 +64,12 @@ public:
     bool next(std::string& text) {
         std::unique_lock<std::mutex> lock(mutex_);
         changed_.wait(lock, [this] { return shutdown_.load() || eof_ || !lines_.empty(); });
-        if (shutdown_.load()) return false;
-        if (lines_.empty()) {
-            if (error_) std::rethrow_exception(error_);
-            return false;
-        }
-        auto command = std::move(lines_.front());
-        lines_.pop_front();
-        text = std::move(command.text);
-        cancelled_.store(command.epoch != cancel_epoch_);
-        return true;
+        return take_queued(text);
+    }
+
+    bool try_next(std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return take_queued(text);
     }
 
     std::atomic<bool>& cancelled() { return cancelled_; }
@@ -80,6 +81,11 @@ public:
     bool input_closed() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return eof_;
+    }
+
+    bool input_drained() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return eof_ && lines_.empty();
     }
 
     // Does not close/change the caller's stdin descriptor. Pipes are polled
@@ -105,6 +111,7 @@ public:
 private:
     struct Command { std::string text; uint64_t epoch; };
     int fd_;
+    const StopMode stop_mode_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::deque<Command> lines_;
@@ -123,11 +130,26 @@ private:
     // destructor joins it before any of that state is destroyed.
     std::thread reader_;
 
+    bool take_queued(std::string& text) {
+        if (shutdown_.load()) return false;
+        if (lines_.empty()) {
+            if (error_) std::rethrow_exception(error_);
+            return false;
+        }
+        auto command = std::move(lines_.front());
+        lines_.pop_front();
+        text = std::move(command.text);
+        cancelled_.store(command.epoch != cancel_epoch_);
+        return true;
+    }
+
     bool publish(std::string line) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (stop_mode_ == StopMode::Queue)
+            while (!line.empty() && line.back() == '\r') line.pop_back();
         std::lock_guard<std::mutex> lock(mutex_);
         if (shutdown_.load()) return false;
-        if (line == "STOP") {
+        if (line == "STOP" && stop_mode_ == StopMode::Cancel) {
             ++cancel_epoch_;
             cancelled_.store(true);
             return true;

@@ -140,6 +140,35 @@ class NativeInboxTests(unittest.TestCase):
         self.assertEqual(child.line(), "END")
         child.exited()
 
+    def test_inkling_queues_stop_and_quit_exits_without_eof(self):
+        child = Child(self, "inkling")
+        for line in (b"GEN first", b"STOP", b"GEN later", b"QUIT"):
+            ending = b"\r\r\n" if line == b"GEN first" else b"\n"
+            child.send(line + (ending if line != b"QUIT" else b"\nGEN ignored\n"))
+            self.assertEqual(child.line(), record(line))
+        self.assertEqual(child.line(), "UNLOADING")
+        self.assertEqual(child.line(), "END")
+        child.exited()
+        self.assertFalse(child.proc.stdin.closed)
+
+    def test_inkling_quit_survives_parent_closing_stdin_during_teardown(self):
+        for _ in range(6):
+            child = Child(self, "inkling")
+            child.send(b"QUIT\n")
+            self.assertEqual(child.line(), record(b"QUIT"))
+            self.assertEqual(child.line(), "UNLOADING")
+            child.close_input()
+            self.assertEqual(child.line(), "END")
+            child.exited()
+
+    def test_inkling_early_return_joins_reader_with_stdin_open(self):
+        child = Child(self, "inkling")
+        child.send(b"RETURN\npartial command")
+        self.assertEqual(child.line(), "UNLOADING")
+        self.assertEqual(child.line(), "END")
+        child.exited()
+        self.assertFalse(child.proc.stdin.closed)
+
     def test_eof_delivers_partial_line_exactly_once(self):
         child = Child(self, "echo")
         child.send(b"GEN complete\r\nGEN partial\r")
