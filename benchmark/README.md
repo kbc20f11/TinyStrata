@@ -56,6 +56,8 @@ Run Qwen4 35B-A3B on a supported CUDA GPU or a Windows HIP RDNA 4 GPU (`gfx1200`
 
 [Radeon RX 9060 XT 16 GB Qwen4 and Qwen3.6 measurements](results/qwen4-rx9060-xt-20261204.md)
 
+[Qwen4 managed-model integration validation](results/qwen4-merge-validation-20261204.md)
+
 [Qwen4 embedded MTP depth comparison on Blackwell](results/qwen4-mtp-rtx-pro-4000-blackwell-20261204.md)
 
 Download the models to be measured using the normal installer/API first, then stop the regular TinyStrata API. In 64-bit PowerShell:
@@ -288,6 +290,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 [RTX 3060 12GBでのQwen4とQwen3.6の測定結果](results/qwen4-rtx3060-12gb-20261204.md)
 
 [Radeon RX 9060 XT 16GBでのQwen4とQwen3.6の測定結果](results/qwen4-rx9060-xt-20261204.md)
+
+[Qwen4のモデル追加に伴う検証記録](results/qwen4-merge-validation-20261204.md)
 
 [BlackwellでのQwen4 MTP候補数別の比較](results/qwen4-mtp-rtx-pro-4000-blackwell-20261204.md)
 

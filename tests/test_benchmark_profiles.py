@@ -172,6 +172,14 @@ class BenchmarkProfileMigration(unittest.TestCase):
             self.assertEqual(bench.qwen4_runtime.mtp_depth(text_only), 0)
             self.assertIsNone(bench.qwen4_runtime.mtp_pack(text_only))
 
+    def test_qwen4_v3_renders_its_own_settings_in_the_report(self):
+        report = {'protocol': 'tinystrata-bench-v3-qwen4', 'complete': False, 'runs': 4,
+                  'standard': True, 'qwen4_extension': True,
+                  'models': {'qwen4': {'vision_mode': 'gpu', 'resolved_mtp': 1, 'runs': []}}}
+        text = bench.render_report(report)
+        self.assertIn('Short generation uses MTP1.', text)
+        self.assertIn('GPU Vision encoder stays resident', text)
+
     def test_qwen4_v3_keeps_the_installed_vision_mode_and_image_defaults(self):
         for mode in ('gpu', 'cpu'):
             with self.subTest(mode=mode):

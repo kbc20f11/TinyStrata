@@ -1235,13 +1235,13 @@ def render_report(report):
         lines[4:4] = ['Inkling extension: canonical v2 workloads, backend-selected KV, drafting off and in-process Vision. '
                       'Image timings include the in-process encoder. CPU fallback is possible.', '']
     if report.get('qwen4_extension'):
-        profile = report.get('models', {}).get('qwen4', {})
-        mode = profile.get('vision_mode')
+        qwen4_profile = report.get('models', {}).get('qwen4', {})
+        mode = qwen4_profile.get('vision_mode')
         path = ({'no': 'The installed profile is text-only.',
                  'gpu': 'The GPU Vision encoder stays resident throughout the text tests and the canonical image case.',
                  'cpu': 'The CPU Vision encoder stays resident throughout the text tests and the canonical image case.'}
                 .get(mode, ''))
-        depth = profile.get('resolved_mtp')
+        depth = qwen4_profile.get('resolved_mtp')
         draft = f' Short generation uses MTP{depth}.' if depth else ' Drafting is off.'
         lines[4:4] = [('Qwen4 uses the managed GPU profile and canonical v3 workloads.' + draft + ' ' + path).rstrip(), '']
     if profile:
