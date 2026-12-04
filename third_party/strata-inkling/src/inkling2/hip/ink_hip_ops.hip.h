@@ -3138,6 +3138,7 @@ __global__ void __launch_bounds__(256) k_relpos_bias_proj(
 
 constexpr int kHipEmbeddingQ8Rows = 110;
 constexpr int kHipUnembedQ6K = 111;
+constexpr int kHipUnembedQ5K = 112;
 
 // Multi-format embedding lookup + embed_norm (with image embedding bypass!)
 // fmt: 102=BF16, 101=F32, 100=Q8_ROW, 0..8=S_K
@@ -3150,7 +3151,7 @@ __global__ void __launch_bounds__(256) k_embed_lookup(
     const int32_t* __restrict__ img_idx,
     const float* __restrict__ img_embeds,
     float* __restrict__ out,
-    int B, int D, float eps) {
+    int B, int D, float eps, bool staged_bf16_rows) {
     const int b = blockIdx.x;
     if (b >= B) return;
     const int tid = threadIdx.x;
@@ -3181,7 +3182,8 @@ __global__ void __launch_bounds__(256) k_embed_lookup(
             ss = fmaf(v, v, ss);
         }
     } else if (fmt == 102) {
-        const uint16_t* row = reinterpret_cast<const uint16_t*>(emb_raw) + static_cast<size_t>(tok) * D;
+        const int row_index = staged_bf16_rows ? b : tok;
+        const uint16_t* row = reinterpret_cast<const uint16_t*>(emb_raw) + static_cast<size_t>(row_index) * D;
         for (int d = tid; d < D; d += 256) {
             const float v = bf16_to_f32(row[d]);
             dst[d] = v;
@@ -3255,14 +3257,21 @@ __global__ void __launch_bounds__(256) k_unembed_softcap(
 
     float acc[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-    if (fmt == 102 || fmt == kHipUnembedQ6K) {
+    const int packed_type = fmt == kHipUnembedQ5K ? 13 : (fmt == kHipUnembedQ6K ? 14 : 0);
+    if (fmt == 102 || packed_type) {
         if (v < V) {
-            const size_t row_bytes = fmt == kHipUnembedQ6K ? hip_gguf_row_bytes(14, D) : static_cast<size_t>(D) * 2;
+            const size_t row_bytes = packed_type ? hip_gguf_row_bytes(packed_type, D) : static_cast<size_t>(D) * 2;
             const uint8_t* row = unemb_raw + static_cast<size_t>(v) * row_bytes;
             for (int k = lane * 8; k < D; k += 256) {
-                const uint4 w8 = fmt == kHipUnembedQ6K
-                    ? hip_gguf_decode_8<true>(14, row, k, 1.0f)
-                    : *reinterpret_cast<const uint4*>(row + static_cast<size_t>(k) * 2);
+                // Keep the same BF16 rounding as the materialized GGUF weights.
+                uint4 w8;
+                if (fmt == kHipUnembedQ5K) {
+                    w8 = hip_gguf_decode_8<true>(13, row, k, 1.0f);
+                } else if (fmt == kHipUnembedQ6K) {
+                    w8 = hip_gguf_decode_8<true>(14, row, k, 1.0f);
+                } else {
+                    w8 = *reinterpret_cast<const uint4*>(row + static_cast<size_t>(k) * 2);
+                }
                 const float f0 = bf16_to_f32(w8.x & 0xFFFFu), f1 = bf16_to_f32(w8.x >> 16);
                 const float f2 = bf16_to_f32(w8.y & 0xFFFFu), f3 = bf16_to_f32(w8.y >> 16);
                 const float f4 = bf16_to_f32(w8.z & 0xFFFFu), f5 = bf16_to_f32(w8.z >> 16);

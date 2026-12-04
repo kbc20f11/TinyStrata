@@ -999,9 +999,20 @@ public:
         const char* compact_dense = std::getenv("STRATA_INK_HIP_COMPACT_DENSE");
         // Draft graphs still use the expanded embedding and output layouts.
         const bool compact_allowed = !mem_info_.is_uma && !(opts.enable_dspark && dspark_cfg_.present);
-        const bool compact_both = compact_allowed && (compact_dense ? std::strcmp(compact_dense, "1") == 0 : tuned_placement);
-        const bool compact_embedding = compact_both || (compact_allowed && compact_dense && std::strcmp(compact_dense, "embed") == 0);
-        const bool compact_output = compact_both || (compact_allowed && compact_dense && std::strcmp(compact_dense, "head") == 0);
+        const bool request_both = compact_dense && std::strcmp(compact_dense, "1") == 0;
+        const bool request_embedding = compact_dense && std::strcmp(compact_dense, "embed") == 0;
+        const bool request_output = compact_dense && std::strcmp(compact_dense, "head") == 0;
+        const bool compact_both = compact_allowed && (compact_dense ? request_both : tuned_placement);
+        const bool compact_embedding = compact_both || (compact_allowed && request_embedding);
+        const bool compact_output = compact_both || (compact_allowed && request_output);
+        // The IQ3 bundle's dense tensors use the same kernels throughout Windows RDNA 4.
+        bool compact_iq3_dense = false;
+#ifdef _WIN32
+        compact_iq3_dense = rdna4 && dev_count == 1 && !mem_info_.is_uma && adaptive_placement;
+#endif
+        const bool compact_q4_k_embedding = compact_iq3_dense && (!compact_dense || request_both || request_embedding);
+        const bool compact_q5_output = compact_iq3_dense && (!compact_dense || request_both || request_output) &&
+                                       c_.hidden == 2304 && c_.vocab_padded == 201024;
         const char* compact_wo = std::getenv("STRATA_INK_HIP_COMPACT_WO");
         const bool use_compact_wo = compact_wo ? std::strcmp(compact_wo, "1") == 0 : tuned_placement;
         if (use_compact_wo && !mem_info_.is_uma && !init_compact_wo(model, err)) return false;
@@ -1013,22 +1024,29 @@ public:
             if (name == embed_k || name == unemb_k) {
                 GpuPackedTensor pt;
                 pt.info = ti;
-                if (name == embed_k && compact_embedding && init_compact_embedding(ti)) continue;
+                if (name == embed_k && (compact_embedding || compact_q4_k_embedding) &&
+                    init_compact_embedding(ti, compact_embedding, compact_q4_k_embedding)) continue;
                 const uint8_t* data = sec1.data() + ti.off;
                 size_t bytes = ti.bytes;
-                if (name == unemb_k && compact_output) {
-                    const size_t row_bytes = c_.hidden % 256 == 0 ? gguf_detail::gguf_row_bytes(14, c_.hidden) : 0;
-                    if (const uint8_t* packed = dense_gguf_tensor("output.weight", ti, 14, row_bytes)) {
-                        pt.info.fmt = kHipUnembedQ6K;
-                        data = packed;
-                        bytes = row_bytes * static_cast<size_t>(ti.rows());
-                    }
+                if (name == unemb_k && (compact_output || compact_q5_output)) {
+                    const auto use_compact_output = [&](uint32_t ggml_type, int format) {
+                        const size_t row_bytes = c_.hidden % 256 == 0
+                            ? gguf_detail::gguf_row_bytes(ggml_type, c_.hidden) : 0;
+                        if (const uint8_t* packed = dense_gguf_tensor("output.weight", ti, ggml_type, row_bytes)) {
+                            pt.info.fmt = format;
+                            data = packed;
+                            bytes = row_bytes * static_cast<size_t>(ti.rows());
+                        }
+                    };
+                    if (compact_q5_output) use_compact_output(13, kHipUnembedQ5K);
+                    if (compact_output && pt.info.fmt == ti.fmt) use_compact_output(14, kHipUnembedQ6K);
                 }
                 if (!upload_raw(pt.buf, data, bytes, err)) return false;
                 packed_trunk_[name] = pt;
-                if (pt.info.fmt == kHipUnembedQ6K) {
-                    std::fprintf(stderr, "[ink-hip] Q6_K output head: %.1f MiB in VRAM (was %.1f MiB BF16)\n",
-                                 bytes / 1048576.0, ti.bytes / 1048576.0);
+                if (pt.info.fmt == kHipUnembedQ6K || pt.info.fmt == kHipUnembedQ5K) {
+                    const char* quant = pt.info.fmt == kHipUnembedQ5K ? "Q5_K" : "Q6_K";
+                    std::fprintf(stderr, "[ink-hip] %s output head: %.1f MiB in VRAM (was %.1f MiB BF16)\n",
+                                 quant, bytes / 1048576.0, ti.bytes / 1048576.0);
                 }
             } else if (is_large_2d_matmul(name, ti)) {
                 auto f32 = decode_sec1_f32(sec1.data(), ti);
@@ -2312,7 +2330,7 @@ public:
             emb_pk.buf.dev_ptr, emb_pk.info.fmt, static_cast<int>(emb_pk.info.rows()),
             f32_ptr("model.llm.embed_norm.weight"),
             d_toks + 1, nullptr, nullptr,
-            reinterpret_cast<float*>(ds_cur_.dev_ptr), 1, D, c_.rms_eps);
+            reinterpret_cast<float*>(ds_cur_.dev_ptr), 1, D, c_.rms_eps, false);
         const float* mask_e = reinterpret_cast<const float*>(dspark_f32_.at("mask_embed").dev_ptr);
         k_fill_dspark_masks<<<((B - 1) * D + 255) / 256, 256, 0, stream_>>>(
             mask_e, reinterpret_cast<float*>(ds_cur_.dev_ptr) + D, B - 1, D);
@@ -2582,7 +2600,7 @@ public:
                     emb_pk.buf.dev_ptr, emb_pk.info.fmt, static_cast<int>(emb_pk.info.rows()),
                     f32_ptr("model.llm.embed_norm.weight"),
                     d_hdr + 1, nullptr, nullptr,
-                    reinterpret_cast<float*>(ds_cur_.dev_ptr), 1, D, c_.rms_eps);
+                    reinterpret_cast<float*>(ds_cur_.dev_ptr), 1, D, c_.rms_eps, false);
                 k_fill_dspark_masks<<<((B_ds - 1) * D + 255) / 256, 256, 0, stream_>>>(
                     reinterpret_cast<const float*>(dspark_f32_.at("mask_embed").dev_ptr),
                     reinterpret_cast<float*>(ds_cur_.dev_ptr) + D, B_ds - 1, D);
@@ -3284,10 +3302,28 @@ private:
         return true;
     }
 
-    bool init_compact_embedding(const TInfo& canonical) {
-        const size_t row_bytes = c_.hidden % 32 == 0 ? gguf_detail::gguf_row_bytes(8, c_.hidden) : 0;
-        const uint8_t* original = dense_gguf_tensor("token_embd.weight", canonical, 8, row_bytes);
-        if (!original) return false;
+    bool init_compact_embedding(const TInfo& canonical, bool allow_q8, bool allow_q4_k) {
+        const uint8_t* table = nullptr;
+        size_t row_bytes = 0;
+        bool bf16_rows = false;
+        if (allow_q8 && c_.hidden % 32 == 0) {
+            row_bytes = gguf_detail::gguf_row_bytes(8, c_.hidden);
+            table = dense_gguf_tensor("token_embd.weight", canonical, 8, row_bytes);
+        }
+        if (!table && allow_q4_k && c_.hidden == 2304 && canonical.rows() == 201024 &&
+            dense_gguf_tensor("token_embd.weight", canonical, 12, gguf_detail::gguf_row_bytes(12, c_.hidden))) {
+            // The adapter already owns the reference BF16 table for the model lifetime.
+            // Stage its selected rows without introducing a second dequantization implementation.
+            const auto& arena = model_->gguf_adapter->sec1_arena;
+            const size_t bf16_row_bytes = static_cast<size_t>(c_.hidden) * sizeof(uint16_t);
+            if (canonical.cols() == c_.hidden && canonical.bytes == bf16_row_bytes * canonical.rows() &&
+                canonical.off <= arena.size() && canonical.bytes <= arena.size() - canonical.off) {
+                table = arena.data() + canonical.off;
+                row_bytes = bf16_row_bytes;
+                bf16_rows = true;
+            }
+        }
+        if (!table) return false;
         embed_row_bytes_ = row_bytes;
         std::string err;
         if (!hip_ok(hipEventCreateWithFlags(&embed_copy_done_, hipEventDisableTiming), "embedding copy marker", err) ||
@@ -3297,9 +3333,11 @@ private:
             std::fprintf(stderr, "[ink-hip] Original embedding rows unavailable; using BF16 table: %s\n", err.c_str());
             return false;
         }
-        embed_gguf_ = original;
+        embed_host_table_ = table;
+        embed_bf16_rows_ = bf16_rows;
         embed_vocab_ = static_cast<int>(canonical.rows());
-        std::fprintf(stderr, "[ink-hip] Q8_0 embedding table mapped in host memory; %.1f MiB GPU staging (was %.1f MiB BF16)\n",
+        std::fprintf(stderr, "[ink-hip] %s embedding table in host memory; %.1f MiB GPU staging (was %.1f MiB BF16)\n",
+                     bf16_rows ? "Q4_K using canonical BF16 rows" : "Q8_0",
                      d_embed_rows_.bytes / 1048576.0, canonical.bytes / 1048576.0);
         return true;
     }
@@ -3316,7 +3354,7 @@ private:
                 return false;
             }
             std::memcpy(h_embed_rows_ + static_cast<size_t>(row) * embed_row_bytes_,
-                        embed_gguf_ + static_cast<size_t>(token) * embed_row_bytes_, embed_row_bytes_);
+                        embed_host_table_ + static_cast<size_t>(token) * embed_row_bytes_, embed_row_bytes_);
         }
         const size_t bytes = static_cast<size_t>(batch.n_tokens) * embed_row_bytes_;
         if (!hip_ok(hipMemcpyAsync(d_embed_rows_.dev_ptr, h_embed_rows_, bytes, hipMemcpyHostToDevice, stream_),
@@ -4209,7 +4247,7 @@ private:
         if (max_img_row >= 0 && batch.img_embeds != nullptr) {
             if (!upload_raw(d_img_emb, batch.img_embeds, static_cast<size_t>(max_img_row + 1) * D * 4, err)) return false;
         }
-        if (embed_gguf_ && !stage_embedding_rows(batch, d_img_emb.dev_ptr != nullptr, err)) {
+        if (embed_host_table_ && !stage_embedding_rows(batch, d_img_emb.dev_ptr != nullptr, err)) {
             free_gpu_buffer(d_img_emb);
             return false;
         }
@@ -4355,16 +4393,17 @@ private:
 
         // 1. Embeddings
         float* cur = reinterpret_cast<float*>(sc_cur_.dev_ptr);
-        const GpuPackedTensor* emb_pk = embed_gguf_ ? nullptr : &packed_trunk_.at("model.llm.embed.weight");
+        const GpuPackedTensor* emb_pk = embed_host_table_ ? nullptr : &packed_trunk_.at("model.llm.embed.weight");
+        const int staged_fmt = embed_bf16_rows_ ? 102 : kHipEmbeddingQ8Rows;
         k_embed_lookup<<<B, 256, 0, stream_>>>(
             emb_pk ? emb_pk->buf.dev_ptr : d_embed_rows_.dev_ptr,
-            emb_pk ? emb_pk->info.fmt : kHipEmbeddingQ8Rows,
+            emb_pk ? emb_pk->info.fmt : staged_fmt,
             emb_pk ? static_cast<int>(emb_pk->info.rows()) : embed_vocab_,
             f32_ptr("model.llm.embed_norm.weight"),
             reinterpret_cast<const int32_t*>(sc_tok_ids_.dev_ptr),
             reinterpret_cast<const int32_t*>(sc_img_idx_.dev_ptr),
             reinterpret_cast<const float*>(d_img_emb.dev_ptr),
-            cur, B, D, c_.rms_eps);
+            cur, B, D, c_.rms_eps, embed_bf16_rows_);
 
         auto maybe_tap = [&](int visit_id, const float* vec) {
             if (!need_taps) return;
@@ -5863,7 +5902,7 @@ private:
             f32_ptr("model.llm.embed_norm.weight"),
             reinterpret_cast<const int32_t*>(sc_tok_ids_.dev_ptr),
             reinterpret_cast<const int32_t*>(sc_img_idx_.dev_ptr),
-            nullptr, cur, B, D, c_.rms_eps);
+            nullptr, cur, B, D, c_.rms_eps, false);
 
         auto maybe_tap = [&](int visit_id, const float* vec) {
             for (int k = 0; k < 4 && k < static_cast<int>(dspark_cfg_.target_visits.size()); ++k) {
@@ -6488,7 +6527,8 @@ private:
         free_gpu_buffer(d_embed_rows_);
         embed_copy_done_ = nullptr;
         h_embed_rows_ = nullptr;
-        embed_gguf_ = nullptr;
+        embed_host_table_ = nullptr;
+        embed_bf16_rows_ = false;
         embed_rows_capacity_ = 0;
         embed_copy_pending_ = false;
         for (auto& sl : slots_) sl.release();
@@ -6659,7 +6699,8 @@ private:
     std::unordered_map<std::string, GpuBuffer> trunk_bf16_;
     std::unordered_map<std::string, GpuBuffer> trunk_f32_;
     std::unordered_map<std::string, GpuPackedTensor> packed_trunk_;
-    const uint8_t* embed_gguf_ = nullptr;
+    const uint8_t* embed_host_table_ = nullptr;
+    bool embed_bf16_rows_ = false;
     size_t embed_row_bytes_ = 0;
     int embed_vocab_ = 0;
     int embed_rows_capacity_ = 0;
