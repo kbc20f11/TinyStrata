@@ -88,6 +88,31 @@ The screening trials below used fresh starts within each comparison. Their run r
 
 The cooperative trials combined TinyStrata's current arithmetic in one CUDA Graph node. Basalt's separate kernel also uses its own HC8 layout and tensor memory access. The compact lists were generated from independent multilingual text and public code. The 106,299-ID control accepted 318 of 444 drafts (71.6%) in those starts. Fixed-seed target output matched in every screening arm above. [Basalt HC source](https://github.com/jesdga95/basalt/commit/14ce5c122cceed1240c31c38df6b945422909bf0) · [Basalt draft shortlist](https://github.com/jesdga95/basalt/pull/1271)
 
+## GDN verifier follow-up
+
+These development screens use the interleaved target head, INT8 KV, MTP depth 1, and the six canonical v3 generation requests at seed 1234. The GPU image encoder and all 10,240 Expert slots remained resident. Each candidate was timed against the same executable with its switch disabled or absent. The control range shows the medians of the first and last fresh starts in each screen.
+
+| Candidate | Control tok/s | Trial tok/s | Fixed-seed token and stop-reason matches |
+|---|---:|---:|---:|
+| Q6_K GDN QKV and z projections in one launch | 133.85–135.05 | 133.15 | 6/6 |
+| GDN convolution, gate and recurrence in one launch | 133.75–136.05 | 133.95 | 6/6 |
+| Q8_0 output projection, two or four weight rows per block | 133.60–134.25 | 133.70 / 132.15 | 12/12 |
+| Q6_K GDN z or QKV, two rows per warp | 134.80–138.00 | 136.50 / 136.15 | 12/12 |
+| Q6_K GDN z or QKV, four rows per warp | 134.80–138.00 | 133.30 / 133.15 | 12/12 |
+| Launch z before QKV | 132.50–133.85 | 134.75 | 6/6 |
+| Run z inline, combine convolution with the gates, or do both | 132.50–133.85 | 132.65 / 133.75 / 131.25 | 18/18 |
+| Programmatic dependent launch, one-stream variant | 132.50–133.85 | 132.65 | 6/6 |
+| CUDA Expert mode 0, two starts | 132.70–133.40 | 124.30 / 123.45 | 12/12 |
+| Launch z first, two repeat starts | 132.40–133.75 | 132.70 / 131.80 | 12/12 |
+| Two rows per warp for both Q6_K GDN projections | 132.40–133.75 | 131.95 | 6/6 |
+| QSA score kernel with one cell per lane | 132.40–133.75 | 131.30 | 6/6 |
+
+Dispatch recorded the fused Q6_K launch for all 30 GDN layers and the fused convolution/recurrence for all 30 layers in their separate arms. It also recorded each Q8_0 variant in 40 verifier outputs, 30 GDN and 10 QSA. The two projection groups contain 976 MB of stored weights per verification window. Reading each weight once at the card's published 432 GB/s takes about 2.26 ms, close to their combined approximately 2.4 ms in the stage profile. This estimate uses the GGUF block sizes and the published bandwidth. [RTX PRO 4000 Blackwell SFF specifications](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-4000-sff/)
+
+Both mode-0 starts ran separate Expert gate/up and SwiGLU launches across all 40 layers. The second requested the alternate fusion, which requires hidden width 2,560 and declined the 2,048-wide Qwen4. The default mode 8 ran its fused Expert path and kept its advantage throughout the screen.
+
+The small initial gain from launching z first did not reproduce in either repeat. Across 33 fresh starts, all 114 candidate requests matched their controls' token IDs and stop reasons. Every start accepted 318 of 444 drafts. The comparison supports the previously validated 134.27 tok/s route. The 140 tok/s target remains open.
+
 ## Reproduction
 
 Run the staged `qwen4-tools/prepare_qwen4_mtp.py` with `--gguf` pointing to the first managed shard and `--out` naming a new output directory. The helper uses the packaged Python and NumPy. Then start the ordinary Qwen4 API with a separate managed configuration and the CUDA build above. Set `TINYSTRATA_QWEN4_MTP_SAMPLE` to `1`, `STRATA_SPEC_COUPLED` to `1`, and `STRATA_SPEC_PROB` to `0` in the profile's `env` object for the sampled diagnostic, and pass `--mtp 1 --draft-model DIRECTORY`. Depths 2 and 3 use the same pack, and `--mtp 0` runs the comparison profile with drafting disabled.
