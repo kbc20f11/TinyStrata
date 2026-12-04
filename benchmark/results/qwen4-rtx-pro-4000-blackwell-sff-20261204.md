@@ -21,6 +21,25 @@ The earlier GPU Vision profile below used MTP0. Generation is 47.5% higher than 
 | `tinystrata-qwen4.exe` | `af91ce55925af0d80798bc29082afcf59d644766d9be3263c056610a9767b31d` |
 | `tinystrata-vision.exe` | `054a8f9e56239d80f6e306b260ed8e848a5dd09a814b841aa6526f2e89c80113` |
 
+## INT8 and FP8 KV on Blackwell (2026-12-05)
+
+On the same physical 24 GB Blackwell card, four paired comparisons ran the canonical v3 requests from eight fresh API starts. Pair order alternated INT8/FP8 and FP8/INT8. The same candidate executable, model, seed 1234, MTP1, 256K context, automatic chunking and GPU Vision were used in each arm. The explicit KV choice makes this a diagnostic comparison. The candidate uses CUDA E4M3 conversions and tiled FP16 Tensor Core computation for eligible sparse prefill. It is based on `fe818d6` and the earlier FP8 experiment. [FP8 experiment](https://github.com/kbc20f11/TinyStrata/commit/97d8550)
+
+| Metric | INT8 | FP8 | FP8 change |
+|---|---:|---:|---:|
+| Generation (tok/s) | 136.60 | 129.84 | -4.9% |
+| 4K input (tok/s) | 2,757.92 | 2,734.13 | -0.9% |
+| 16K input (tok/s) | 3,173.44 | 3,112.39 | -1.9% |
+| Image first output (s) | 1.047 | 1.031 | -1.5% |
+| Image complete (s) | 3.019 | 3.091 | +2.4% |
+| MTP draft acceptance | 1,272/1,776 (71.6%) | 1,184/1,864 (63.5%) | -8.1 pp |
+
+Text rates pool tokens and time from all four starts per format. Image times are medians. FP8 was slower in all four generation pairs (4.2% to 5.7%). Both formats kept all 10,240 Experts and used the same KV allocation. KV grew from 16,384 to 24,576 rows after 16K input in all starts.
+
+In the first pair, both formats recovered all required facts from the short record, 16K dossier and image. Both rejected a malformed image, succeeded on the retry and reused the conversation prefix. The 16K INT8 answer added a note after the correct JSON and reached the output limit. FP8 returned the required fields and reached a normal stop. These quality observations cover the representative first pair. [Earlier RX 9060 XT FP8 comparison](https://github.com/kbc20f11/TinyStrata/blob/4c2bdbde1ed66a430ee68435bcdf641e94bd1f4e/benchmark/results/qwen4-fp8-kv-rx9060-xt-20261204.md)
+
+Qwen4 keeps INT8 as the application default. This CUDA comparison covers SM120 on the RTX PRO 4000 Blackwell SFF. The candidate revision was `4f5ab4583d4f` with executable SHA-256 `faacc2306f0a3ddea3811b726c3b48d41d184af8210a816fb54c263fc7f153d0`.
+
 ## V3 measurements
 
 The two earlier MTP0 profiles ran the standard workload from four fresh API starts each. Both resolved to INT8 with a 262,144-token capacity and zero draft tokens. The GPU vision profile kept its encoder resident during the text cases.
