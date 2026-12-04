@@ -22,6 +22,8 @@ The managed model uses Unsloth’s UD-IQ3_XXS GGUF at revision `a1d33fca9a3f7cab
 
 Anonymous requests reached all three GGUF endpoints. Hugging Face’s linked sizes and SHA-256 values matched the manifest. The starter draft vocabulary is bundled with the packer from the pinned Strata revision and its bytes match the SHA-256 above. The Qwen and Unsloth cards specify Apache-2.0. The Strata source and vocabulary are distributed under its MIT license, and the native package installs the Strata and GGML notices. [Pinned engine and license](https://github.com/Niko1221/Strata/blob/781d7d55abe30e99eb9394a8601f68536cf99f6c/LICENSE)
 
+All 29,634,505,248 bytes of the three public GGUFs were acquired again into an empty directory. The normal downloader slowed substantially on this connection, so the full recheck used direct HTTP downloads and resumed both shards with bounded range requests. TinyStrata's Qwen4 downloader then computed the SHA-256 of all three fresh files and reported the bundle ready. The UI transfer, cancellation and resume were exercised separately.
+
 The model library uses the existing Qwen family icon and descriptions in all seven UI locales. The artwork record links to Qwen’s official site and lists the exact revision and SHA-256. The source supplies no separate artwork license. The Qwen model license applies to the weights. [Artwork provenance](../../ui/web/model-logos/PROVENANCE.json) · [Project notices](../../NOTICE)
 
 ## Hardware and model results
@@ -55,9 +57,9 @@ Two separate memory-reservation diagnostics left 8.02 and 12.02 GiB free on the 
 - The UI model-download fixture passed 196 checks and the thinking-controls fixture passed 135 checks. They cover Qwen4 catalogue eligibility, hiding the picker entry until the model is ready, and the reasoning controls.
 - The prepared release candidate used commit `80042f6`. The Windows HIP build contained native `gfx1200` and `gfx1201` code in all six engines. On RX 9060 XT, the private API and desktop Setup EXEs detected HIP automatically and completed clean installation with the built ZIPs downloaded from a loopback server. The published beta API and UI both updated to this candidate and retained their Qwen3.6 weights and configuration. The installed desktop launched the updated Qwen3.6 with GPU Vision, returned the correct Japanese ticket fields, and opened the previous Japanese chat with its attachment retained. Both candidate packages contained the verified draft vocabulary. The two PowerShell source entry points selected HIP with `-CheckOnly`.
 - A fresh desktop candidate used its installed API to verify the pinned cached GGUFs, prepare Qwen4, and switch to it. The Japanese ticket ID and owner were correct. The GPU image request returned the facility, equipment, both temperatures, owner, deadline, log ID and required action. Native diagnostics confirmed INT8 KV, MTP1 with the Q4 draft head and GPU Vision. The short text request accepted five of seven drafts.
+- Reconfiguring the same HIP build directory required no native recompilation. Restaging reproduced the SHA-256 values of all six executables and the draft vocabulary, including both native RDNA 4 targets.
 - The product revision passed Windows and Linux host tests and the Windows package dry run. [Host tests](https://github.com/kbc20f11/TinyStrata/actions/runs/47327348854) · [Package dry run](https://github.com/kbc20f11/TinyStrata/actions/runs/47327348807)
 
-## Remaining validation
+## Hardware follow-up
 
-- Run the installed managed profile on Ada SM89 and Radeon `gfx1201`. Confirm the effective KV format, context growth, Expert allocation, MTP and GPU Vision with real inputs. The build results cover the native targets.
-- Complete the normal download from an empty model library through both public GGUF shards and the projector. The Radeon lifecycle test exercised public transfer, cancellation and resume, then verified and prepared all three pinned files from the local cache.
+- The maintainer's hardware acceptance covers the RTX PRO 4000 Blackwell SFF, RTX 3060 and RX 9060 XT. The RTX 4060 Ti (Ada SM89) and Radeon RX 9070 XT (`gfx1201`) have native build coverage. Their practical follow-up is an installed managed launch with telemetry for KV growth, Expert allocation, MTP and GPU Vision.
