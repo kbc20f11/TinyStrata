@@ -15,6 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  model-addition-evidence:
+    name: Model addition evidence
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # PR merge commit and its base parent
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check new managed-model evidence
+        env:
+          MODEL_REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check-model-addition.py "$MODEL_REVIEW_BASE"
+
   native-cpu:
     name: Native CPU tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
