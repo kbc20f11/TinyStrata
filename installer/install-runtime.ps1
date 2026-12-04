@@ -133,8 +133,12 @@ function Confirm-Payload {
             -not $receipt.qwen4_tools.'prepare_qwen4.py' -or -not $receipt.qwen4_tools.'iq_pack.py') {
             throw 'The CUDA release lacks the required Qwen4 engine architectures or packer.'
         }
+        $vocab = $receipt.qwen4_tools.PSObject.Properties['draft_vocab.bin']
+        if ($vocab -and $vocab.Value -ne 'b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91') {
+            throw 'The Qwen4 draft vocabulary does not match the pinned source.'
+        }
         foreach ($tool in $receipt.qwen4_tools.PSObject.Properties) {
-            if ($tool.Name -notmatch '^[a-z_0-9]+\.py$' -or $tool.Value -notmatch '^[a-fA-F0-9]{64}$') {
+            if ($tool.Name -notmatch '^(?:[a-z_0-9]+\.py|draft_vocab\.bin)$' -or $tool.Value -notmatch '^[a-fA-F0-9]{64}$') {
                 throw 'The CUDA release contains an invalid Qwen4 packer receipt.'
             }
             $path = Join-Path $Root "TinyStrata-work\build\qwen4-tools\$($tool.Name)"

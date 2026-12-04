@@ -17,6 +17,7 @@ from serve.tinyconfig import validate
 class Qwen4RuntimeTest(unittest.TestCase):
     def config(self):
         cfg = fresh_profile_defaults(qwen4_runtime.MODEL, qwen4_runtime.ARCH)
+        cfg.pop("model_source")
         cfg.update(backend="cuda", qwen4_pack="pack", qwen4_engram="engram.gguf")
         cfg["args"] += ["--model", "main.gguf"]
         return cfg
@@ -33,7 +34,7 @@ class Qwen4RuntimeTest(unittest.TestCase):
             executable.touch()
             tools = executable.parent / "qwen4-tools"
             tools.mkdir()
-            for name in ("prepare_qwen4.py", "iq_pack.py"):
+            for name in ("prepare_qwen4.py", "iq_pack.py", *qwen4_runtime.MTP_TOOLS):
                 (tools / name).touch()
             with patch("serve.qwen4_runtime.find_spec", return_value=object()):
                 for capability in ((7, 5), (8, 0), (8, 6), (8, 9), (12, 0)):
@@ -69,7 +70,7 @@ class Qwen4RuntimeTest(unittest.TestCase):
             executable.write_bytes(b"amdhip64_7.dll")
             tools = executable.parent / "qwen4-tools"
             tools.mkdir()
-            for name in ("prepare_qwen4.py", "iq_pack.py"):
+            for name in ("prepare_qwen4.py", "iq_pack.py", *qwen4_runtime.MTP_TOOLS):
                 (tools / name).touch()
             cfg = {**self.config(), "backend": "hip", "exe": str(executable), "hip_ordinal": 1}
 
@@ -101,7 +102,7 @@ class Qwen4RuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
             configure_backend(cfg, "hip", explicit_kv="fp8")
 
-    def test_optional_mtp_uses_qwen4_pack_and_keeps_the_no_draft_default(self):
+    def test_explicit_mtp_depth_and_custom_pack(self):
         cfg = self.config()
         with tempfile.TemporaryDirectory(prefix="Qwen4 検証-") as folder:
             pack = Path(folder) / "ドラフト"
@@ -153,6 +154,26 @@ class Qwen4RuntimeTest(unittest.TestCase):
             (pack / "experts.bin").unlink()
             with self.assertRaisesRegex(ValueError, "pack is incomplete"):
                 validate(cfg, allow_uninstalled=True)
+
+    def test_fresh_managed_defaults_choose_gpu_vision_and_shortlisted_mtp1(self):
+        cfg = fresh_profile_defaults(qwen4_runtime.MODEL, qwen4_runtime.ARCH)
+        self.assertEqual(cfg["vision_mode"], "gpu")
+        cfg["args"] += ["--model", "main.gguf"]
+        self.assertEqual(qwen4_runtime.mtp_depth(cfg), 1)
+        self.assertTrue(qwen4_runtime.managed_mtp(cfg))
+        self.assertTrue(qwen4_runtime.mtp_q4_head(cfg))
+        validate(cfg, allow_uninstalled=True)
+        with self.assertRaisesRegex(ValueError, "managed Qwen4 MTP pack is missing"):
+            qwen4_runtime.mtp_pack(cfg)
+        with tempfile.TemporaryDirectory() as folder, patch("serve.qwen4_runtime._device", return_value=None):
+            cfg["qwen4_mtp_pack"] = folder
+            for name in (*qwen4_runtime.MTP_PACK_FILES, qwen4_runtime.MTP_SHORTLIST):
+                (Path(folder) / name).touch()
+            args = engine_args(cfg)
+            self.assertEqual(args[args.index("--mtp") + 1], str(Path(folder).resolve()))
+            self.assertEqual(args[args.index("--mtp-q4") + 1], "head")
+            cfg["args"] += ["--mtp", "0"]
+            self.assertNotIn("--mtp", engine_args(cfg))
 
     def test_native_high_is_not_translated_to_xhigh(self):
         svc = object.__new__(Service)

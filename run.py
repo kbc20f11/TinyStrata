@@ -287,7 +287,13 @@ def prepare(a) -> tuple[dict, Path]:
                     {"lfm2moe": "engine-lfm2.log", "gemma4": "engine-gemma4.log", "clover_moe": "engine-clover.log",
                      "inkling2_loop": "engine-inkling2.log", qwen4.ARCH: "engine-qwen4.log"}
                     .get(cfg.get("arch"), "engine.log")))
-    if (a.model and cfg.get("arch") == qwen4.ARCH) or installed_model_path(cfg, path) is not None:
+    qwen4_can_prepare = False
+    if cfg.get("arch") == qwen4.ARCH:
+        from serve.model_setup import qwen4_can_prepare_from_disk
+        qwen4_can_prepare = bool(a.model) or qwen4_can_prepare_from_disk(cfg, path)
+    if qwen4_can_prepare or installed_model_path(cfg, path) is not None:
+        if cfg.get("arch") == qwen4.ARCH:
+            cfg.pop("model_bootstrap", None)
         cfg = prepare_installed_model(cfg, path, model)
     else:
         cfg["model_bootstrap"] = True

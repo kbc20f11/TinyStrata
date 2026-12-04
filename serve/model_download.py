@@ -54,8 +54,8 @@ FIXED_MMPROJ = _Manifest(
 QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 QWEN4_REVISION = "a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3"
 QWEN4_UPSTREAM_STEM = "Qwen4-35B-A3B-UD-IQ3_XXS"
-# Leave room for the canonical dense pack and tokenizer after downloading the shards.
-QWEN4_PACK_RESERVE_BYTES = 1024**3
+# Leave room for the canonical dense pack, tokenizer and embedded drafter.
+QWEN4_PACK_RESERVE_BYTES = 1536 * 1024**2
 
 
 def _qwen4_shard(index: int, size: int, sha256: str) -> _Manifest:

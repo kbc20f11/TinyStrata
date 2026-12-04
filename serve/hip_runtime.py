@@ -487,7 +487,7 @@ def migrate_installed_runtime(cfg: dict, config_path: str | Path | None) -> dict
             target = stage / tools.name
             target.mkdir()
             for tool in tools.iterdir():
-                if re.fullmatch(r"[a-z_0-9]+\.py", tool.name) and tool.is_file() and tool.resolve() == tool:
+                if re.fullmatch(r"[a-z_0-9]+\.py|draft_vocab\.bin", tool.name) and tool.is_file() and tool.resolve() == tool:
                     shutil.copy2(tool, target / tool.name)
         if not (stage / executable.name).is_file():
             raise HipRuntimeError("The selected TinyStrata executable could not be copied.")

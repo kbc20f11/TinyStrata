@@ -62,8 +62,10 @@ def verify_package(backend: str, expected: str | None) -> None:
             if (tuple(report["binaries"][qwen4].get("architectures", ())) != targets
                     or not isinstance(tools, dict) or set(tools) != set(promised)
                     or not required <= tools.keys()
-                    or any(not re.fullmatch(r"[a-z_0-9]+\.py", name) for name in tools)):
+                    or any(not re.fullmatch(r"[a-z_0-9]+\.py|draft_vocab\.bin", name) for name in tools)):
                 raise ValueError("The AMD build receipt does not cover the Qwen4 RDNA 4 engine and packers")
+            if tools.get("draft_vocab.bin") != plan.get("qwen4_draft_vocab_sha256"):
+                raise ValueError("The Qwen4 draft vocabulary does not match the pinned source")
             for name, expected_hash in tools.items():
                 verify_file(HIP_BUILD / "qwen4-tools" / name, expected_hash)
         elif (HIP_BUILD / qwen4).exists():

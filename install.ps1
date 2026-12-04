@@ -336,6 +336,9 @@ function Write-TinyStrataNativeBuildStamp {
         foreach ($name in $plan.qwen4_tools) {
             $stamp.qwen4_tools[$name] = (Get-FileHash -LiteralPath (Join-Path $Directory "qwen4-tools\$name") -Algorithm SHA256).Hash.ToLowerInvariant()
         }
+        if ($stamp.qwen4_tools.'draft_vocab.bin' -ne $plan.qwen4_draft_vocab_sha256) {
+            throw 'The Qwen4 draft vocabulary does not match the pinned source.'
+        }
     }
     $path = Join-Path $Directory '.tinystrata-native-build.json'
     [IO.File]::WriteAllText($path, ($stamp | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
@@ -365,9 +368,10 @@ function Test-TinyStrataNativeBuildStamp {
             if ($stamp.files.$name -ne (Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()) { return $false }
         }
         if ($Qwen4 -or $stamp.files.'tinystrata-qwen4.exe') {
-            if (-not $stamp.files.'tinystrata-qwen4.exe' -or -not $stamp.qwen4_tools.'prepare_qwen4.py' -or -not $stamp.qwen4_tools.'iq_pack.py') { return $false }
+            if (-not $stamp.files.'tinystrata-qwen4.exe' -or -not $stamp.qwen4_tools.'prepare_qwen4.py' -or
+                -not $stamp.qwen4_tools.'iq_pack.py' -or -not $stamp.qwen4_tools.'draft_vocab.bin') { return $false }
             foreach ($file in $stamp.qwen4_tools.PSObject.Properties) {
-                if ($file.Name -notmatch '^[a-z_0-9]+\.py$' -or $file.Value -notmatch '^[a-f0-9]{64}$' -or
+                if ($file.Name -notmatch '^(?:[a-z_0-9]+\.py|draft_vocab\.bin)$' -or $file.Value -notmatch '^[a-f0-9]{64}$' -or
                     (Get-FileHash -LiteralPath (Join-Path $Directory "qwen4-tools\$($file.Name)") -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -ne $file.Value) { return $false }
             }
         }
@@ -1062,6 +1066,7 @@ function Invoke-TinyStrataPortableBuild {
             if (-not (Test-TinyStrataEngineBackend -ExecutablePath $engine -Backend $Backend)) { throw "The engine was not built with $Backend support: $engine" }
         }
         if ($qwen4 -and (-not (Test-Path -LiteralPath (Join-Path $buildRoot 'qwen4-tools\prepare_qwen4.py') -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $buildRoot 'qwen4-tools\draft_vocab.bin') -PathType Leaf) -or
                 -not (Test-Path -LiteralPath (Join-Path $buildRoot 'tinystrata-qwen4.exe') -PathType Leaf))) {
             throw 'The selected GPU build did not produce the Qwen4 engine and packer.'
         }

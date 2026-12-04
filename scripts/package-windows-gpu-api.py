@@ -35,12 +35,7 @@ def verify_hip(native: Path, receipt: dict, revision: str) -> None:
             raise ValueError(f"HIP build receipt lacks both RDNA 4 targets for {name}")
         if sha256(native / "bin" / name) != binary["sha256"]:
             raise ValueError(f"HIP build receipt SHA-256 mismatch for {name}")
-    tools = receipt.get("qwen4_tools")
-    if not isinstance(tools, dict) or set(tools) != set(HIP_PLAN["qwen4_tools"]):
-        raise ValueError("HIP build receipt does not cover the Qwen4 packer files")
-    for name, expected in tools.items():
-        if sha256(native / "bin" / "qwen4-tools" / name) != expected:
-            raise ValueError(f"HIP build receipt SHA-256 mismatch for Qwen4 tool {name}")
+    base.verify_qwen4_tools(native / "bin" / "qwen4-tools", receipt.get("qwen4_tools"), HIP_PLAN, "HIP")
 
 
 def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) -> None:

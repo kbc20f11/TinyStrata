@@ -3385,6 +3385,10 @@ def child_env(cfg: dict) -> dict:
         env["STRATA_KV_GROW"] = "0" if {"--kv-whole", "--no-kv-grow"}.intersection(cfg["args"]) else "1"
         env["TINYSTRATA_Q4_KV_FREE_FIRST"] = "1"
         depth = qwen4.mtp_depth(cfg)
+        if qwen4.managed_mtp(cfg):
+            env.setdefault("TINYSTRATA_QWEN4_MTP_SAMPLE", "1")
+            env.setdefault("STRATA_SPEC_COUPLED", "1")
+            env.setdefault("STRATA_SPEC_PROB", "0")
         if cfg.get("backend", "cuda") == "cuda" and depth == 1:
             # Qwen4 depth one verifies two rows. Use the exact CUDA router
             # and group the routing work across those rows.
@@ -8008,6 +8012,10 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         if engram is not None:
             extra.update(engram=engram, engram_verified=True)
         updated = prepare_installed_model(latest, config_path, path, projector=projector, projector_verified=True, **extra)
+        if updated.get("arch") == qwen4.ARCH:
+            from serve.model_setup import installed_model_path
+            if installed_model_path(updated, config_path) is None:
+                raise ValueError("the Qwen4 model bundle is incomplete; retry model preparation")
         exe = resolve_executable(updated)
         if exe is None or not Path(exe).is_file():
             raise ValueError("the model is downloaded, but the native executable is missing; build TinyStrata "
@@ -8252,6 +8260,23 @@ def main() -> int:
         if migrated_runtime is not cfg:
             cfg = migrated_runtime
             runtime_config_changed = True
+
+    if (a.engine == "strata" and a.config and cfg.get("arch") == qwen4.ARCH and
+            qwen4.managed_mtp(cfg) and
+            qwen4.mtp_pack(cfg, allow_uninstalled=True) is None):
+        from serve.model_setup import (installed_model_path, model_path, prepare_installed_model,
+                                       qwen4_can_prepare_from_disk)
+        if qwen4_can_prepare_from_disk(cfg, a.config):
+            try:
+                candidate = {**cfg}
+                candidate.pop("model_bootstrap", None)
+                cfg = prepare_installed_model(candidate, a.config, model_path(cfg))
+            except (OSError, ValueError) as error:
+                print(f"[strata] Qwen4 preparation can be retried from Model Management: {error}", flush=True)
+        if installed_model_path(cfg, a.config) is None:
+            cfg = {**cfg, "model_bootstrap": True}
+            cfg.pop("tokenizer", None)
+        runtime_config_changed = True
 
     if a.engine == "strata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config

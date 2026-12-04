@@ -61,6 +61,10 @@ class ApiPackageTest(unittest.TestCase):
                             for name in packager.QWEN4_TOOLS},
         }
         self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        self.enterContext(mock.patch.dict(
+            packager.CUDA_BUILD_PLAN,
+            qwen4_draft_vocab_sha256=self.receipt["qwen4_tools"]["draft_vocab.bin"],
+        ))
         self.embedded = self.root / "python.zip"
         with zipfile.ZipFile(self.embedded, "w") as archive:
             archive.writestr("python.exe", "fixture")
@@ -140,6 +144,14 @@ class ApiPackageTest(unittest.TestCase):
         (self.bin / "qwen4-tools" / "iq_pack.py").write_bytes(b"modified packer")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for Qwen4 tool iq_pack.py"):
             self.build()
+
+    def test_rejects_unpinned_draft_vocabulary_even_with_a_matching_receipt(self):
+        altered = b"another vocabulary"
+        (self.bin / "qwen4-tools" / "draft_vocab.bin").write_bytes(altered)
+        self.receipt["qwen4_tools"]["draft_vocab.bin"] = hashlib.sha256(altered).hexdigest()
+        self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
+            self.build()
         self.assertFalse(self.output.exists())
 
 
@@ -151,7 +163,7 @@ class HipApiPackageTest(unittest.TestCase):
         self.native = self.root / "native"
         self.output = self.root / "tinystrata-hip.zip"
         self.version = {"revision": "a" * 40}
-        self.plan = gpu_packager.HIP_PLAN
+        self.plan = dict(gpu_packager.HIP_PLAN)
         for relative in (
             *[f"bin/{name}" for name in self.plan["binaries"]],
             *[f"bin/qwen4-tools/{name}" for name in self.plan["qwen4_tools"]],
@@ -171,6 +183,11 @@ class HipApiPackageTest(unittest.TestCase):
             qwen4_tools={name: gpu_packager.sha256(self.native / "bin" / "qwen4-tools" / name)
                          for name in self.plan["qwen4_tools"]},
         )
+        self.plan["qwen4_draft_vocab_sha256"] = self.report["qwen4_tools"]["draft_vocab.bin"]
+        plan_file = self.root / "windows-api-hip.json"
+        plan_file.write_text(json.dumps(self.plan), encoding="utf-8")
+        self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN", self.plan))
+        self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN_FILE", plan_file))
 
     def stage(self, root):
         (self.native / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
@@ -212,6 +229,14 @@ class HipApiPackageTest(unittest.TestCase):
             gpu_packager.base.write_package(self.output, self.stage)
         self.assertFalse(self.output.exists())
 
+    def test_rejects_unpinned_hip_draft_vocabulary_even_with_a_matching_receipt(self):
+        changed = self.native / "bin" / "qwen4-tools" / "draft_vocab.bin"
+        changed.write_bytes(b"another vocabulary")
+        self.report["qwen4_tools"]["draft_vocab.bin"] = gpu_packager.sha256(changed)
+        with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
+            gpu_packager.base.write_package(self.output, self.stage)
+        self.assertFalse(self.output.exists())
+
     def test_installer_checks_qwen4_tools_and_accepts_a_legacy_hip_package(self):
         target = self.root / "staged"
         target.mkdir()
@@ -222,11 +247,27 @@ class HipApiPackageTest(unittest.TestCase):
               mock.patch.object(portable_api, "HIP_BUILD", engines),
               mock.patch.dict(sys.modules, portable_hip=portable_hip)):
             portable_api.verify_package("hip", "hip")
-            (engines / "qwen4-tools" / "iq_pack.py").write_bytes(b"modified packer")
+            packer = engines / "qwen4-tools" / "iq_pack.py"
+            original_packer = packer.read_bytes()
+            packer.write_bytes(b"modified packer")
             with self.assertRaisesRegex(ValueError, "Invalid SHA-256 for iq_pack.py"):
+                portable_api.verify_package("hip", "hip")
+            packer.write_bytes(original_packer)
+            vocab = engines / "qwen4-tools" / "draft_vocab.bin"
+            vocab.write_bytes(b"another vocabulary")
+            self.report["qwen4_tools"]["draft_vocab.bin"] = gpu_packager.sha256(vocab)
+            (app / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
                 portable_api.verify_package("hip", "hip")
             recipe = app / "hip-runtime-assets.json"
             plan = json.loads(recipe.read_text(encoding="utf-8"))
+            plan["qwen4_tools"].remove("draft_vocab.bin")
+            plan.pop("qwen4_draft_vocab_sha256")
+            self.report["qwen4_tools"].pop("draft_vocab.bin")
+            recipe.write_text(json.dumps(plan), encoding="utf-8")
+            (app / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+            (engines / "qwen4-tools" / "draft_vocab.bin").unlink()
+            portable_api.verify_package("hip", "hip")
             plan["binaries"].remove("tinystrata-qwen4.exe")
             plan.pop("qwen4_tools")
             recipe.write_text(json.dumps(plan), encoding="utf-8")

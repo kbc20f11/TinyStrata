@@ -97,6 +97,7 @@ class BenchmarkProfileMigration(unittest.TestCase):
         source = original('qwen4')
         source.update(backend='cuda', qwen4_engram='engram.gguf', qwen4_pack='pack',
                       reasoning_effort='xhigh', tokenizer='pack/tokenizer')
+        source['args'] += ['--mtp', '0']
         with self.assertRaisesRegex(ValueError, 'managed CUDA or Windows HIP profile'):
             bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES)
         cfg = bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES,
@@ -123,7 +124,7 @@ class BenchmarkProfileMigration(unittest.TestCase):
         info = {'arch': 'qwen4exp', 'kv': 'int8', 'mtp': 0, 'mtp_max': 0, 'spec': 2,
                 'drafting': 'off', 'lookup_draft': 0, 'max_context': 32768, 'images': False}
         health = {'model': 'qwen4-35b-a3b', 'loaded': True, 'images': False, 'max_context': 32768}
-        cfg = {'arch': 'qwen4exp', 'vision_mode': 'no'}
+        cfg = {'arch': 'qwen4exp', 'vision_mode': 'no', 'args': []}
         self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot(info), health, cfg), 32768)
         for change in ({'kv': 'fp16'}, {'mtp_max': 2}, {'lookup_draft': 1}, {'arch': 'qwen35moe'}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'managed Vision mode'):
@@ -133,12 +134,50 @@ class BenchmarkProfileMigration(unittest.TestCase):
             bench.validate_qwen4_engine(bench.engine_snapshot(info), health, cfg)
         self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot({**info, 'vision': 1, 'images': True}),
                                                     {**health, 'images': True}, cfg), 32768)
+        cfg['model_source'] = 'managed'
+        info.update(vision=1, images=True, mtp=1, mtp_max=2, drafting='mtp')
+        self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot(info),
+                                                    {**health, 'images': True}, cfg), 32768)
+        with self.assertRaisesRegex(ValueError, 'MTP1'):
+            bench.validate_qwen4_engine(bench.engine_snapshot({**info, 'mtp': 0}),
+                                        {**health, 'images': True}, cfg)
+        bench.validate_qwen4_drafts({'drafts_offered': 7, 'drafts_accepted': 5}, allow_drafts=True)
+        bench.validate_qwen4_drafts({'drafts_offered': 0, 'drafts_accepted': 0}, allow_drafts=False)
+        for offered, accepted, allow in ((1, 0, False), (0, 1, True), (True, 0, True), (None, 0, True)):
+            with self.subTest(offered=offered, accepted=accepted, allow=allow), self.assertRaises(ValueError):
+                bench.validate_qwen4_drafts({'drafts_offered': offered, 'drafts_accepted': accepted}, allow_drafts=allow)
+
+    def test_qwen4_v3_uses_the_managed_draft_and_records_its_files(self):
+        from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            draft = root / 'pack' / 'mtp'
+            draft.mkdir(parents=True)
+            for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST):
+                (draft / name).write_text('sample', encoding='utf-8')
+            source = original('qwen4')
+            source.update(backend='hip', model_source='managed', cwd=str(root),
+                          qwen4_engram='engram.gguf', qwen4_pack='pack', qwen4_mtp_pack='pack/mtp',
+                          vision_mode='gpu')
+            cfg = bench.controlled_config(source, 'qwen4', root / 'out', 18019, CASES,
+                                          application_defaults=True)
+            self.assertEqual(bench.qwen4_runtime.mtp_depth(cfg), 1)
+            self.assertTrue(bench.qwen4_runtime.mtp_q4_head(cfg))
+            self.assertEqual(bench.qwen4_runtime.mtp_pack(cfg), draft)
+            self.assertEqual({p.name for p in bench.assets(cfg) if p.parent == draft},
+                             {*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST})
+            source['args'] += ['--mtp', '0']
+            text_only = bench.controlled_config(source, 'qwen4', root / 'out', 18019, CASES,
+                                                application_defaults=True)
+            self.assertEqual(bench.qwen4_runtime.mtp_depth(text_only), 0)
+            self.assertIsNone(bench.qwen4_runtime.mtp_pack(text_only))
 
     def test_qwen4_v3_keeps_the_installed_vision_mode_and_image_defaults(self):
         for mode in ('gpu', 'cpu'):
             with self.subTest(mode=mode):
                 source = original('qwen4')
                 source.update(backend='cuda', qwen4_engram='engram.gguf', qwen4_pack='pack', vision_mode=mode)
+                source['args'] += ['--mtp', '0']
                 cfg = bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES,
                                               application_defaults=True)
                 self.assertEqual(cfg['vision_mode'], mode)

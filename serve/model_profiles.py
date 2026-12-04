@@ -24,7 +24,7 @@ def fresh_profile_defaults(name: str, arch: str) -> dict:
     result = {"arch": arch, "model_name": name, "cwd": str(model_setup.ROOT),
               "args": args, "memory_policy_version": tinyconfig.MEMORY_POLICY_VERSION}
     if arch == qwen4.ARCH:
-        result["vision_mode"] = "no"
+        result.update(vision_mode="gpu", model_source="managed")
     thinking = capabilities(name)
     if thinking and thinking["mode"] in ("effort", "effort_always"):
         result["reasoning_effort"] = thinking["default"]
@@ -369,6 +369,10 @@ class ModelProfiles:
         if local_model:
             # A missing custom model must not silently become the fixed model.
             candidates = [selected]
+        elif profile.arch == qwen4.ARCH and result.get("model_source") == "managed":
+            # Its verified Engram, Vision and prepared packs belong to this
+            # profile's model directory. Do not borrow another bundle's trunk.
+            candidates = [managed]
         existing = next((path for path in candidates if path is not None and path.is_file()), None)
         if existing is not None:
             index = result["args"].index("--model") + 1

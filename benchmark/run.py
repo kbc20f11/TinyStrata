@@ -633,10 +633,16 @@ def controlled_config(original, model, folder, port, cases, *, clover_mode='caus
     cfg = {**managed, **{key: copy.deepcopy(original[key]) for key in
            ('exe', 'tokenizer', 'backend', 'lib_dirs', 'gpu', 'hip_ordinal', 'cuda_device') if key in original}}
     if model == 'qwen4':
+        if 'model_source' in original:
+            cfg['model_source'] = original['model_source']
         for key in ('qwen4_engram', 'qwen4_pack'):
             if not original.get(key):
                 raise ValueError(f'{file} is missing the prepared {key}')
             cfg[key] = resolved(original[key])
+        if original.get('qwen4_mtp_pack'):
+            cfg['qwen4_mtp_pack'] = resolved(original['qwen4_mtp_pack'])
+        if config.value_of(original, 'mtp') == 0:
+            native += ['--mtp', '0']
     cfg.update(arch=arch, model_name=name, args=native, cwd=str(ROOT),
                host='127.0.0.1', port=port, log=str(Path(folder) / 'engine.log'),
                parallel=1, vision_mode=vision_mode,
@@ -897,16 +903,26 @@ def validate_inkling_engine(info, cfg, output_limit, *, controlled=False):
 
 def validate_qwen4_engine(info, health, cfg):
     has_images = bool(image_encoder(cfg))
+    depth = qwen4_runtime.mtp_depth(cfg)
     if (health.get('model') != qwen4_runtime.MODEL or health.get('loaded') is not True or
             health.get('images') is not has_images or info.get('images') is not has_images or
             bool(info.get('vision')) != has_images or info.get('arch') != qwen4_runtime.ARCH or
-            info.get('kv') != 'int8' or info.get('mtp') != 0 or info.get('mtp_max') != 0 or
-            info.get('drafting') != 'off' or info.get('lookup_draft') != 0):
-        raise ValueError(f'Native Qwen4 did not start with the managed Vision mode, INT8 KV and no-draft profile: {info}')
+            info.get('kv') != 'int8' or info.get('mtp') != depth or
+            info.get('mtp_max') != (depth + 1 if depth else 0) or
+            info.get('drafting') != ('mtp' if depth else 'off') or info.get('lookup_draft') != 0):
+        raise ValueError(f'Native Qwen4 did not match the managed Vision mode, INT8 KV and MTP{depth}: {info}')
     capacity = info.get('max_context')
     if type(capacity) is not int or not 0 < capacity <= qwen4_runtime.CONTEXT_LIMIT or health.get('max_context') != capacity:
         raise ValueError(f'Unexpected Qwen4 READY context: {capacity!r}')
     return capacity
+
+
+def validate_qwen4_drafts(native, *, allow_drafts):
+    offered = native.get('drafts_offered')
+    accepted = native.get('drafts_accepted')
+    if (type(offered) is not int or type(accepted) is not int or not 0 <= accepted <= offered or
+            (not allow_drafts and offered)):
+        raise ValueError(f'Qwen4 reported unexpected or unavailable native draft counts: {offered=}, {accepted=}')
 
 
 class ContextCapacityError(RuntimeError):
@@ -1164,15 +1180,24 @@ def assets(cfg):
     base = Path(cfg.get('cwd') or ROOT)
     args = cfg['args']
     names = [cfg['exe']]
-    names += [args[args.index(flag) + 1] for flag in ('--model', '--draft-model') if flag in args]
+    names += [args[args.index('--model') + 1]] if '--model' in args else []
+    if cfg.get('arch') != qwen4_runtime.ARCH and '--draft-model' in args:
+        names.append(args[args.index('--draft-model') + 1])
     if cfg.get('vision'):
         names += [cfg['vision']['exe'], cfg['vision']['mmproj']]
     if image_encoder(cfg) == 'native':
         names.append(cfg['inkling_vision'])
     if cfg.get('arch') == qwen4_runtime.ARCH:
-        from serve.model_setup import QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST
+        from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST
         pack = base / cfg['qwen4_pack']
         names += [cfg['qwen4_engram'], *(pack / name for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST))]
+        if draft := qwen4_runtime.mtp_pack(cfg):
+            if qwen4_runtime.managed_mtp(cfg):
+                names.extend(draft / name for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST))
+            else:
+                names.extend(draft / name for name in qwen4_runtime.MTP_PACK_FILES)
+                if qwen4_runtime.mtp_q4_head(cfg):
+                    names.append(draft / 'draft_vocab.bin')
     return list(dict.fromkeys(base / name for name in names))
 
 
@@ -1210,12 +1235,15 @@ def render_report(report):
         lines[4:4] = ['Inkling extension: canonical v2 workloads, backend-selected KV, drafting off and in-process Vision. '
                       'Image timings include the in-process encoder. CPU fallback is possible.', '']
     if report.get('qwen4_extension'):
-        mode = report.get('models', {}).get('qwen4', {}).get('vision_mode')
+        profile = report.get('models', {}).get('qwen4', {})
+        mode = profile.get('vision_mode')
         path = ({'no': 'The installed profile is text-only.',
                  'gpu': 'The GPU Vision encoder stays resident throughout the text tests and the canonical image case.',
                  'cpu': 'The CPU Vision encoder stays resident throughout the text tests and the canonical image case.'}
                 .get(mode, ''))
-        lines[4:4] = [('Qwen4 uses the managed GPU profile and canonical v3 workloads. ' + path).rstrip(), '']
+        depth = profile.get('resolved_mtp')
+        draft = f' Short generation uses MTP{depth}.' if depth else ' Drafting is off.'
+        lines[4:4] = [('Qwen4 uses the managed GPU profile and canonical v3 workloads.' + draft + ' ' + path).rstrip(), '']
     if profile:
         details = (f'Clover profile: {profile["mode"]}, KV {profile["kv"]}, '
                    f'workers {profile["cpu_workers"]}, chunk {profile["chunk"]}, '
@@ -1548,7 +1576,8 @@ def main():
             if model == 'qwen4':
                 data.update(resolved_native_arguments=qwen4_runtime.engine_args(prepared),
                             source_config_sha256=sha256(profile_path),
-                            vision_mode=prepared['vision_mode'], vision_encoder=image_encoder(prepared))
+                            vision_mode=prepared['vision_mode'], vision_encoder=image_encoder(prepared),
+                            resolved_mtp=qwen4_runtime.mtp_depth(prepared))
                 if not data['image_supported']:
                     data['unsupported_cases'] = [{'category': 'image', 'status': 'unsupported',
                                                   'reason': 'Vision is off in the installed Qwen4 profile'}]
@@ -1685,9 +1714,9 @@ def main():
                             skip_capacity(category, name, str(error))
                             return
                         validate_native(record['native'], target)
-                        if model == 'qwen4' and any(record['native'].get(key) != 0
-                                                    for key in ('drafts_offered', 'drafts_accepted')):
-                            raise ValueError('Qwen4 reported unexpected or unavailable native draft counts')
+                        if model == 'qwen4':
+                            validate_qwen4_drafts(record['native'], allow_drafts=bool(
+                                qwen4_runtime.mtp_depth(cfg) and category == 'generation'))
                         if model == 'clover' and self_spec_variant:
                             validate_clover_self_spec(record['engine_after'], clover_profile, after_request=True)
                             native = record['native']
@@ -1716,6 +1745,9 @@ def main():
                         for prompt in cases['generation']:
                             measure('generation', f'{prompt["name"]}-{repeat}',
                                     body(prompt['text'], cases['generation_max_tokens']))
+                    if (model == 'qwen4' and qwen4_runtime.mtp_depth(cfg) and not run.get('skipped_cases') and
+                            not any(record['native']['drafts_offered'] for record in run['records'])):
+                        raise ValueError('Qwen4 MTP loaded but offered no drafts over the generation cases')
                     for length, category in ((4096, 'input_4k'), (16384, 'input_16k')):
                         if options.intel or model == 'qwen4':
                             output_tokens = cases['prefill_max_tokens']

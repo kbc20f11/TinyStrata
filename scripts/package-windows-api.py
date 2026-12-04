@@ -102,6 +102,16 @@ def stage_api_source(target: Path) -> tuple[Path, dict[str, str]]:
     return source, version
 
 
+def verify_qwen4_tools(directory: Path, tools, plan: dict, backend: str) -> None:
+    if not isinstance(tools, dict) or set(tools) != set(plan["qwen4_tools"]):
+        raise ValueError(f"{backend} build receipt does not cover the Qwen4 packer files")
+    if tools["draft_vocab.bin"] != plan["qwen4_draft_vocab_sha256"]:
+        raise ValueError("The Qwen4 draft vocabulary does not match the pinned source")
+    for name, expected in tools.items():
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"{backend} build receipt SHA-256 mismatch for Qwen4 tool {name}")
+
+
 def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -> None:
     receipt = json.loads(receipt_bytes.decode("utf-8-sig"))
     if not isinstance(receipt, dict) or receipt.get("revision") != revision:
@@ -124,12 +134,7 @@ def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -
                 digest.update(block)
         if digest.hexdigest() != entry.get("sha256"):
             raise ValueError(f"CUDA build receipt SHA-256 mismatch for {name}")
-    tools = receipt.get("qwen4_tools")
-    if not isinstance(tools, dict) or set(tools) != set(QWEN4_TOOLS):
-        raise ValueError("CUDA build receipt does not cover the Qwen4 packer files")
-    for name, expected in tools.items():
-        if hashlib.sha256((binaries / "qwen4-tools" / name).read_bytes()).hexdigest() != expected:
-            raise ValueError(f"CUDA build receipt SHA-256 mismatch for Qwen4 tool {name}")
+    verify_qwen4_tools(binaries / "qwen4-tools", receipt.get("qwen4_tools"), CUDA_BUILD_PLAN, "CUDA")
 
 
 def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,

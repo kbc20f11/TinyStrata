@@ -16,6 +16,8 @@ BACKENDS = ("cuda", "hip")
 CONTEXT_LIMIT = 262144
 MTP_MAX_DEPTH = 3
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
+MTP_SHORTLIST = "draft_vocab.bin"
+MTP_TOOLS = ("prepare_qwen4_mtp.py", MTP_SHORTLIST)
 THINKING_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
                      "presence_penalty": 0.0, "repetition_penalty": 1.0}
 DIRECT_SAMPLING = {**THINKING_SAMPLING, "temperature": 0.7, "top_p": 0.80, "presence_penalty": 1.5}
@@ -68,7 +70,7 @@ def runtime_available(cfg: dict, exe: Path | None) -> bool:
     if exe is None or not exe.is_file():
         return False
     tools = exe.parent / "qwen4-tools"
-    if not all((tools / name).is_file() for name in ("prepare_qwen4.py", "iq_pack.py")) or find_spec("numpy") is None:
+    if not all((tools / name).is_file() for name in ("prepare_qwen4.py", "iq_pack.py", *MTP_TOOLS)) or find_spec("numpy") is None:
         return False
     if cfg.get("backend") == "hip":
         from serve.backend import executable_backend
@@ -100,28 +102,48 @@ def auto_context(total_vram: int | None) -> int:
 
 
 def mtp_depth(cfg: dict) -> int:
-    depth = config.value_of(cfg, "mtp") or 0
+    depth = config.value_of(cfg, "mtp")
+    if depth is None:
+        depth = 1 if cfg.get("model_source") == "managed" and "--draft-model" not in cfg["args"] else 0
     if not 0 <= depth <= MTP_MAX_DEPTH:
         raise ValueError("Qwen4 supports --mtp 0 through 3")
     return depth
 
 
 def mtp_q4_head(cfg: dict) -> bool:
-    return (cfg.get("env") or {}).get("TINYSTRATA_QWEN4_MTP_HEAD_Q4") == "1"
+    default = "1" if managed_mtp(cfg) else "0"
+    return (cfg.get("env") or {}).get("TINYSTRATA_QWEN4_MTP_HEAD_Q4", default) == "1"
 
 
-def mtp_pack(cfg: dict) -> Path | None:
+def managed_mtp(cfg: dict) -> bool:
+    return cfg.get("model_source") == "managed" and "--draft-model" not in cfg["args"] and mtp_depth(cfg) > 0
+
+
+def mtp_pack(cfg: dict, *, allow_uninstalled: bool = False) -> Path | None:
     if mtp_depth(cfg) == 0:
         return None
-    args = cfg["args"]
-    if "--draft-model" not in args[:-1]:
-        raise ValueError("Qwen4 MTP requires --draft-model DIRECTORY with a prepared Qwen4 MTP pack")
-    pack = Path(args[args.index("--draft-model") + 1]).expanduser()
+    managed = managed_mtp(cfg)
+    if managed:
+        location = cfg.get("qwen4_mtp_pack")
+        if not location:
+            if allow_uninstalled:
+                return None
+            raise ValueError("The managed Qwen4 MTP pack is missing; prepare the model bundle")
+    else:
+        args = cfg["args"]
+        if "--draft-model" not in args[:-1]:
+            raise ValueError("Qwen4 MTP requires --draft-model DIRECTORY with a prepared Qwen4 MTP pack")
+        location = args[args.index("--draft-model") + 1]
+    pack = Path(location).expanduser()
     if not pack.is_absolute():
         pack = Path(cfg.get("cwd") or ".") / pack
     if not all((pack / name).is_file() for name in MTP_PACK_FILES):
+        if managed and allow_uninstalled:
+            return None
         raise ValueError(f"The Qwen4 MTP pack is incomplete: {pack}")
-    if mtp_q4_head(cfg) and not (pack / "draft_vocab.bin").is_file():
+    if mtp_q4_head(cfg) and not (pack / MTP_SHORTLIST).is_file():
+        if managed and allow_uninstalled:
+            return None
         raise ValueError("The Q4 draft head requires draft_vocab.bin in the Qwen4 MTP pack")
     return pack.resolve()
 

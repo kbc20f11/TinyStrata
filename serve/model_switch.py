@@ -713,8 +713,8 @@ class ModelSwitcher:
         exe = resolve_executable(cfg)
         if exe is None:
             raise ValueError('the selected model engine has not been built')
-        want_vision = profile.arch in ('qwen35moe', 'gemma4', 'clover_moe') and cfg.get('vision_mode', 'gpu') != 'no'
-        if profile.arch != 'qwen4exp' and (cfg.get('vision_download_required') or (want_vision and not cfg.get('vision'))):
+        want_vision = profile.arch in ('qwen35moe', 'gemma4', 'clover_moe', 'qwen4exp') and cfg.get('vision_mode', 'gpu') != 'no'
+        if cfg.get('vision_download_required') or (want_vision and not cfg.get('vision')):
             raise ValueError('the image projector or vision executable is missing; download or build image support first')
         from serve.intel_gemma_mtp import configured as gemma_mtp_configured
         if cfg.get('assistant_download_required') and not gemma_mtp_configured(cfg):
@@ -1007,7 +1007,7 @@ class ModelSwitcher:
         current = self._downloads.get(model)
         if current is not None and not isinstance(current, FixedQwen4BundleDownloader):
             return current
-        from serve.model_setup import model_path, prepare_qwen4_pack
+        from serve.model_setup import model_path, prepare_qwen4_artifacts
         profile = self.profiles.get(model)
         cfg = profile.config
         qwen4_vision = cfg.get('vision_mode') in ('cpu', 'gpu')
@@ -1029,7 +1029,7 @@ class ModelSwitcher:
         def prepared_qwen4(path, engram, projector=None):
             # The conversion runs without the controller lock. Only publishing
             # its completed profile needs serialization with other model operations.
-            prepare_qwen4_pack(cfg, profile.path, path, engram, verified=True)
+            prepare_qwen4_artifacts(cfg, profile.path, path, engram, verified=True)
             if projector is not None:
                 self.prepare_download(model, path, projector=projector, engram=engram)
             else:

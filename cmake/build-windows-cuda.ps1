@@ -136,6 +136,9 @@ foreach ($name in $plan.qwen4_tools) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required Qwen4 packer file missing: $name" }
     $qwen4Tools[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
+if ($qwen4Tools.'draft_vocab.bin' -ne $plan.qwen4_draft_vocab_sha256) {
+    throw 'The Qwen4 draft vocabulary does not match the pinned source.'
+}
 
 if ($SkipBuild) { return }
 $revision = & git -C $repository rev-parse HEAD

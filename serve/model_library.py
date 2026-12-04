@@ -94,7 +94,7 @@ def _references(profile):
     else:
         paths = set()
         values.extend((_argument(cfg, '--draft-model'), cfg.get('draft_model'), cfg.get('vision_mmproj'),
-                       cfg.get('inkling_vision'), cfg.get('qwen4_engram'), cfg.get('qwen4_pack'),
+                       cfg.get('inkling_vision'), cfg.get('qwen4_engram'), cfg.get('qwen4_pack'), cfg.get('qwen4_mtp_pack'),
                        vision.get('mmproj'), vision.get('model')))
     return paths | {_key(path) for value in values if (path := _configured(cfg, value)) is not None}
 
@@ -216,10 +216,14 @@ def inventory(profile, peers):
         # prepare_installed_model(). Unknown or stale cache folders stay put.
         primary_info = _checked(primary, directory)
         if profile.arch == 'qwen4exp':
+            from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, qwen4_mtp_pack_path
             pack = qwen4_pack_path(profile.path)
             shared = _key(pack) in references or _key(pack / 'tokenizer') in references
             for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST):
                 add(pack / name, pack.parent, shared)
+            draft = qwen4_mtp_pack_path(profile.path)
+            for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST):
+                add(draft / name, pack.parent, shared or _key(draft) in references)
         elif primary_info is not None:
             identity = f'{primary.resolve()}\n{primary_info.st_size}\n{primary_info.st_mtime_ns}'
             cache_root = _absolute(profile.path.parent / 'models')

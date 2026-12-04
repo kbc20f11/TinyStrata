@@ -4,13 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
 
-from serve import config
+from serve import config, qwen4_runtime as qwen4
 from serve.model_download import reject_retired_model
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,11 @@ QWEN4_PACK_FILES = ("dense.bin", "index.txt", "native_experts.txt", "conversions
                     *(f"tokenizer/{name}" for name in TOKENIZER_FILES))
 QWEN4_PACK_MANIFEST = "ready.json"
 _QWEN4_PACK_FORMAT = 1
+QWEN4_MTP_FILES = (*qwen4.MTP_PACK_FILES, qwen4.MTP_SHORTLIST)
+QWEN4_MTP_MANIFEST = "ready.json"
+_QWEN4_MTP_FORMAT = 1
+_QWEN4_MTP_SHORTLIST_SIZE = 425196
+_QWEN4_MTP_SHORTLIST_SHA256 = "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
 
 
 def model_architecture(path: str | Path) -> str:
@@ -118,7 +124,9 @@ def installed_model_path(cfg: dict, config_path: str | Path | None = None) -> Pa
     if path is None or not path.is_file():
         return None
     if cfg.get("arch") == "qwen4exp":
-        return path if qwen4_artifacts_ready(cfg, config_path) else None
+        if not qwen4_artifacts_ready(cfg, config_path):
+            return None
+        return path if cfg.get("vision_mode", "no") == "no" or qwen4_projector_ready(cfg, config_path) else None
     artifact = intel_managed_primary(cfg, config_path)
     if cfg.get("arch") == "inkling2_loop" and cfg.get("model_source") == "managed":
         from serve.model_download import FIXED_INKLING_MODEL
@@ -317,6 +325,10 @@ def qwen4_pack_path(config_path: str | Path) -> Path:
     return Path(config_path).expanduser().resolve().parent / "models" / f"qwen4-{FIXED_QWEN4_MODEL.revision[:7]}"
 
 
+def qwen4_mtp_pack_path(config_path: str | Path) -> Path:
+    return qwen4_pack_path(config_path) / "mtp"
+
+
 def _qwen4_shards(config_path):
     from serve.model_download import FIXED_QWEN4_MODEL, FIXED_QWEN4_ENGRAM
     directory = Path(config_path).expanduser().resolve().parent / "model-files"
@@ -339,9 +351,9 @@ def _qwen4_source_stamps(shards):
     return stamps
 
 
-def _qwen4_pack_stamps(pack):
+def _qwen4_pack_stamps(pack, names=QWEN4_PACK_FILES):
     files = {}
-    for name in QWEN4_PACK_FILES:
+    for name in names:
         stamp = _qwen4_file_stamp(pack / name, pack.parent)
         if stamp is None or not stamp[2]:
             raise ValueError(f"Qwen4 preparation did not produce {name}")
@@ -349,20 +361,21 @@ def _qwen4_pack_stamps(pack):
     return files
 
 
-def _qwen4_pack_ready(pack, sources):
-    marker = pack / QWEN4_PACK_MANIFEST
+def _qwen4_pack_ready(pack, sources, names=QWEN4_PACK_FILES, manifest=QWEN4_PACK_MANIFEST, version=None):
+    marker = pack / manifest
     try:
         info = _qwen4_file_stamp(marker, pack.parent)
         if info is None or not 0 < info[2] <= 16 * 1024:
             return False
         record = json.loads(marker.read_text(encoding="utf-8"))
-        return record == {"format": _QWEN4_PACK_FORMAT, "sources": sources, "files": _qwen4_pack_stamps(pack)}
+        return record == {"format": _QWEN4_PACK_FORMAT if version is None else version,
+                          "sources": sources, "files": _qwen4_pack_stamps(pack, names)}
     except (OSError, ValueError):
         return False
 
 
-def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
-    """Check both verified shards and their prepared pack without hashing on catalog requests."""
+def qwen4_trunk_ready(cfg: dict, config_path: str | Path | None) -> bool:
+    """Check the verified GGUFs and their trunk pack without hashing."""
     if config_path is None or cfg.get("model_source") == "local":
         return False
     shards = _qwen4_shards(config_path)
@@ -372,6 +385,30 @@ def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
         return False
     try:
         return _qwen4_pack_ready(pack, _qwen4_source_stamps(shards))
+    except (OSError, ValueError):
+        return False
+
+
+def _qwen4_mtp_sources(shards):
+    first = _qwen4_source_stamps(shards)[shards[0][0].name]
+    return {"model": first, "shortlist_sha256": _QWEN4_MTP_SHORTLIST_SHA256}
+
+
+def _qwen4_mtp_ready(pack, sources):
+    return _qwen4_pack_ready(pack, sources, QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, _QWEN4_MTP_FORMAT)
+
+
+def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
+    """A managed model must have its required derived packs before it can run."""
+    if not qwen4_trunk_ready(cfg, config_path):
+        return False
+    try:
+        if not qwen4.managed_mtp(cfg):
+            qwen4.mtp_pack(cfg)
+            return True
+        pack = qwen4_mtp_pack_path(config_path)
+        return cfg.get("qwen4_mtp_pack") == str(pack) and _qwen4_mtp_ready(
+            pack, _qwen4_mtp_sources(_qwen4_shards(config_path)))
     except (OSError, ValueError):
         return False
 
@@ -390,6 +427,22 @@ def qwen4_projector_ready(cfg: dict, config_path: str | Path) -> bool:
         stamp = _qwen4_file_stamp(path, path.parent)
         return (stamp is not None and stamp[2] == FIXED_QWEN4_PROJECTOR.size
                 and stamp == cfg.get("qwen4_vision_stamp") and Path(vision["exe"]).is_file())
+    except (OSError, ValueError):
+        return False
+
+
+def qwen4_can_prepare_from_disk(cfg: dict, config_path: str | Path) -> bool:
+    """Repair a verified saved bundle locally, including a cached projector."""
+    if not qwen4_trunk_ready(cfg, config_path):
+        return False
+    if cfg.get("vision_mode", "no") == "no":
+        return True
+    from serve.model_download import FIXED_QWEN4_PROJECTOR
+    path = _qwen4_shards(config_path)[0][0].with_name(FIXED_QWEN4_PROJECTOR.filename)
+    try:
+        stamp = _qwen4_file_stamp(path, path.parent)
+        return (stamp is not None and stamp[2] == FIXED_QWEN4_PROJECTOR.size and
+                resolve_vision_executable(cfg) is not None)
     except (OSError, ValueError):
         return False
 
@@ -461,6 +514,51 @@ def prepare_qwen4_pack(cfg: dict, config_path: str | Path, model: Path, engram: 
     return pack
 
 
+def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, engram: Path | None = None,
+                            *, verified: bool = False) -> tuple[Path, Path | None]:
+    """Prepare trunk and managed drafter, preserving user-provided draft packs."""
+    trunk = prepare_qwen4_pack(cfg, config_path, model, engram, verified=verified)
+    if not qwen4.managed_mtp(cfg):
+        return trunk, None
+    pack = qwen4_mtp_pack_path(config_path)
+    shards = _qwen4_shards(config_path)
+    sources = _qwen4_mtp_sources(shards)
+    if _qwen4_mtp_ready(pack, sources):
+        return trunk, pack
+    exe = resolve_executable(cfg)
+    tools = exe.parent / "qwen4-tools" if exe is not None else None
+    if tools is None or not all((tools / name).is_file() for name in qwen4.MTP_TOOLS):
+        raise ValueError("The installed runtime lacks the Qwen4 MTP preparation files")
+    helper, shortlist = (tools / name for name in qwen4.MTP_TOOLS)
+    if not _matches_identity(shortlist, _QWEN4_MTP_SHORTLIST_SIZE, _QWEN4_MTP_SHORTLIST_SHA256):
+        raise ValueError("The packaged Qwen4 MTP shortlist failed verification; reinstall TinyStrata")
+    with tempfile.TemporaryDirectory(prefix="qwen4-mtp-", dir=trunk) as temporary:
+        staging = Path(temporary) / "pack"
+        result = subprocess.run([sys.executable, str(helper), "--gguf", str(model), "--out", str(staging)],
+                                cwd=tools, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            detail = result.stdout.strip().splitlines()
+            raise ValueError(f"Qwen4 MTP preparation failed: {detail[-1] if detail else result.returncode}")
+        shutil.copyfile(shortlist, staging / qwen4.MTP_SHORTLIST)
+        if not _matches_identity(staging / qwen4.MTP_SHORTLIST, _QWEN4_MTP_SHORTLIST_SIZE, _QWEN4_MTP_SHORTLIST_SHA256):
+            raise ValueError("The packaged Qwen4 MTP shortlist changed during preparation")
+        _qwen4_pack_stamps(staging, QWEN4_MTP_FILES)
+        if _qwen4_mtp_sources(shards) != sources:
+            raise ValueError("The Qwen4 model changed during MTP preparation; retry the download")
+        for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST):
+            _qwen4_file_stamp(pack / name, trunk)
+        pack.mkdir(parents=True, exist_ok=True)
+        for name in QWEN4_MTP_FILES:
+            os.replace(staging / name, pack / name)
+        record = {"format": _QWEN4_MTP_FORMAT, "sources": sources, "files": _qwen4_pack_stamps(pack, QWEN4_MTP_FILES)}
+        marker = staging / QWEN4_MTP_MANIFEST
+        marker.write_text(json.dumps(record), encoding="utf-8")
+        os.replace(marker, pack / QWEN4_MTP_MANIFEST)
+    return trunk, pack
+
+
 def _migrate_managed_artifact(cfg: dict, config_path: str | Path, legacy: tuple[str, int, str], filename: str) -> dict:
     """Advance only the former, verified managed default; retain every local selection.
 
@@ -505,6 +603,9 @@ def configure_download(cfg: dict, config_path: str | Path) -> dict:
         artifact = manifest_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name"))
         new["args"].extend(("--model", str(directory / artifact.filename)))
         if cfg.get("arch") in ("clover_moe", "inkling2_loop", "qwen4exp"):
+            new["model_source"] = "managed"
+    elif cfg.get("arch") == qwen4.ARCH and "model_source" not in new:
+        if model_path(new) == directory / manifest_for_arch(qwen4.ARCH).filename:
             new["model_source"] = "managed"
     return new
 
@@ -731,12 +832,16 @@ def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str 
     if actual_arch != cfg.get("arch", "qwen35moe"):
         raise ValueError("The GGUF architecture differs from this configuration; use --model-family with a separate config")
     if actual_arch == "qwen4exp":
-        pack = prepare_qwen4_pack(cfg, path, model, engram, verified=engram_verified)
         new = shared_library_dirs(configure_download(cfg, path))
+        pack, draft = prepare_qwen4_artifacts(new, path, model, engram, verified=engram_verified)
         new["args"][new["args"].index("--model") + 1] = str(model)
         new.update(qwen4_pack=str(pack), qwen4_engram=str(_qwen4_shards(path)[1][0]),
                    tokenizer=str(pack / "tokenizer"), model_source="managed", vision_mode=cfg.get("vision_mode", "no"),
                    log=str(path.parent / "engine-qwen4.log"))
+        if draft is not None:
+            new["qwen4_mtp_pack"] = str(draft)
+        else:
+            new.pop("qwen4_mtp_pack", None)
         exe = resolve_executable(new)
         if exe is not None:
             new["exe"] = str(exe)
@@ -745,6 +850,8 @@ def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str 
         else:
             new["model_bootstrap"] = True
         new = _configure_qwen4_vision(new, path, model, projector, projector_verified)
+        if new.get("vision_download_required"):
+            new["model_bootstrap"] = True
         save_settings(path, new)
         return new
     if cfg.get("backend") == "sycl":
