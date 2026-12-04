@@ -767,3 +767,26 @@ diff --git a/engine/src/kernels/cuda/router_top10.cu b/engine/src/kernels/cuda/r
  #endif
      if (n_tokens <= 0 || n_expert <= 0 || k <= 0) return;
      if (k > 64) {
+diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/native_mmvq.cu
+--- a/engine/src/kernels/cuda/native_mmvq.cu
++++ b/engine/src/kernels/cuda/native_mmvq.cu
+@@ -24,6 +24,7 @@
+ // SOFTWARE.
+
+ #include "strata/kernels/native_mmvq.hpp"
++#include "strata/core/geometry.hpp"
+ #include "strata/kernels/dense_i8_tc.hpp"
+ #include "strata/kernels/dp4a.hpp"
+ #include "strata/kernels/q8_1_finite.hpp"
+@@ -4124,6 +4125,11 @@
+     }
+     for (const IlEnvRow& e : il_env_rows())
+         if (e.type == type && e.ncols == ncols) return e.r[cls];
++    // Use the measured interleaved layout for Qwen4's two-row Q6_K head on small Blackwell GPUs.
++    if (cc == 120 && type == 14 && ncols == 2 && n_out == 248320 &&
++        std::strcmp(strata::core::kGeometryName, "q4_lite") == 0 &&
++        !strata::qwen_defaults_026() && il_env_on("STRATA_Q4_HEAD_INTERLEAVED"))
++        return 1;
+     if (ncols == 1) {   // 143-dense: one column (the plain q8_1 blocks, no interleaved copy); STRATA_MMVQ_IL_T1=0 turns it off
+         if (!il_t1_on()) return 0;
+         for (const Il1Arch& a : kIl1Arch)

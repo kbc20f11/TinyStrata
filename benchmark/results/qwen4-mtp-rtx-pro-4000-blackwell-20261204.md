@@ -63,6 +63,31 @@ Four matched pairs of fresh starts used the same native binary, `1223ed5f1ff0fb7
 
 Generation increased by **10.9%**. The four paired gains ranged from 10.3% to 11.4%, with equal token IDs and stop reasons on all 24 matched requests. The Japanese recovery-ticket exchange reused the expected cached prefix. The greedy 16K extraction matched the source values, and the handover-form response matched the original location, temperature, threshold, owner, time, log ID, and required action. All four workflow outputs matched both the previous depth-1 routing path and the causal path. The long and image requests offered no draft tokens.
 
+## Q6_K output head follow-up
+
+The installed RTX PRO 4000 Blackwell SFF had 70 streaming multiprocessors. Its Qwen4 Q6_K output head uses the existing one-output-row-per-warp interleaved layout when the verifier evaluates two rows. The specialization covers the native Qwen4 Lite head with 248,320 vocabulary rows and the Blackwell dispatch class below 80 SMs. The GGUF head and the existing activation scratch allocation are used as supplied.
+
+Four fresh matched pairs used the same binary, `560a7717120b012659f0c1dc9d31bac1b9f6484c654ca047ff994fd6a08ec250`, and six canonical sampled generation workloads per start. Seed, model, INT8 KV, GPU image encoder, Q4 draft head and all 10,240 resident Experts matched. The control set `STRATA_Q4_HEAD_INTERLEAVED` to `"0"` in the profile, and the optimized arm used the runtime default. Dispatch logs confirmed the ordinary and interleaved paths reached the real 2,048 by 248,320 Q6_K head.
+
+| MTP depth 1 | Generation tok/s | Verify ms/window | Drafts accepted |
+|---|---:|---:|---:|
+| Existing Q6_K head layout | 131.65 | 11.80 | 1,272 / 1,776 |
+| Interleaved Q6_K head | 134.27 | 11.56 | 1,272 / 1,776 |
+
+The median of the per-start medians increased by **1.99%**. The matched increases ranged from 1.43% to 2.48%. All 24 token sequences and stop reasons matched. The Japanese follow-up reused the prefix, and the 16K extraction and handover-form image matched their source values. All four workflows matched the prior MTP path and the causal path token for token. The long text and image used causal generation.
+
+The screening trials below used fresh starts within each comparison. Their run rates are diagnostics.
+
+| Candidate | Control tok/s | Trial tok/s | Observation |
+|---|---:|---:|---|
+| Single-kernel Q8_0 HC, 70 cooperating blocks | 132.20 | 120.85 | CUDA Graph probe passed and the width-two path ran |
+| Single-kernel Q8_0 HC, 140 cooperating blocks | 131.45 | 126.05 | Increased occupancy recovered part of the cost |
+| Q8_0 HC intermediates prepared once per up stage | 134.20–134.80 | 134.70 | Within the bracket with the interleaved head enabled |
+| Qwen4 shortlist with 65,536 draft IDs | 132.95–133.80 | 129.75 | 302/460 drafts accepted (65.7%) |
+| Qwen4 shortlist with 32,768 draft IDs | 132.95–133.80 | 128.15 | 288/474 drafts accepted (60.8%) |
+
+The cooperative trials combined TinyStrata's current arithmetic in one CUDA Graph node. Basalt's separate kernel also uses its own HC8 layout and tensor memory access. The compact lists were generated from independent multilingual text and public code. The 106,299-ID control accepted 318 of 444 drafts (71.6%) in those starts. Fixed-seed target output matched in every screening arm above. [Basalt HC source](https://github.com/jesdga95/basalt/commit/14ce5c122cceed1240c31c38df6b945422909bf0) · [Basalt draft shortlist](https://github.com/jesdga95/basalt/pull/1271)
+
 ## Reproduction
 
 Run the staged `qwen4-tools/prepare_qwen4_mtp.py` with `--gguf` pointing to the first managed shard and `--out` naming a new output directory. The helper uses the packaged Python and NumPy. Then start the ordinary Qwen4 API with a separate managed configuration and the CUDA build above. Set `TINYSTRATA_QWEN4_MTP_SAMPLE` to `1`, `STRATA_SPEC_COUPLED` to `1`, and `STRATA_SPEC_PROB` to `0` in the profile's `env` object for the sampled diagnostic, and pass `--mtp 1 --draft-model DIRECTORY`. Depths 2 and 3 use the same pack, and `--mtp 0` runs the comparison profile with drafting disabled.
