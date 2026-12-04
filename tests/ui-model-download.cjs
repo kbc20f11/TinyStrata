@@ -10,6 +10,7 @@ assert(sectionStart>=0&&sectionEnd>sectionStart,'Model controls section not foun
 const snippet=source.slice(sectionStart,sectionEnd);
 const healthFunction=source.slice(source.indexOf('async function loadHealth()'),source.indexOf('// ------------------------------------------------------------------ Monitor'));
 const IDS=['qwen3.6-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview','tiel-coder-35b-a3b','inkling-2-mini'];
+const QWEN4='qwen4-35b-a3b';
 let checks=0;
 function ok(value,label){assert(value,label);checks++;}
 function fixture(saved=[]){
@@ -380,6 +381,18 @@ async function transferPermissionRefreshRegressions(){
  ok(!retiredInkling.element('composer-model').options.some(option=>option.value===inkling.id),'retained Inkling weights never substitute for the current package in the picker');
  ok(inklingRow.size.textContent==='12.30 GB'&&inklingRow.download.textContent==='Download'&&!inklingRow.download.disabled,'Model Management offers the current package with its own size');
 
+ const qwen4=fixture(),qwen4Rows=qwen4.element('model-library-list');
+ qwen4.t.library();
+ ok(!qwen4Rows._modelRows.has(QWEN4),'Qwen4 stays hidden on backends that omit it');
+ qwen4.t.catalog().push({id:QWEN4,installed:false,
+  management:{source:'managed',complete:false,can_download:true,download_bytes:28735222048}});
+ qwen4.t.library();qwen4.t.controls();
+ const qwen4Row=qwen4Rows._modelRows.get(QWEN4);
+ ok(qwen4Row.name.textContent==='Qwen4 35B-A3B'&&qwen4Row.image.getAttribute('src')==='web/model-logos/qwen.png'&&!qwen4Row.download.disabled,'Qwen4 has its own entry with the existing Qwen icon');
+ ok(!qwen4.element('composer-model').options.some(option=>option.value===QWEN4),'Qwen4 cannot be picked until its managed files are complete');
+ qwen4.t.install(QWEN4);qwen4.t.library();qwen4.t.controls();
+ ok(qwen4.element('composer-model').options.some(option=>option.value===QWEN4&&option.textContent==='Qwen4'),'Qwen4 appears in the picker when complete');
+
  f=fixture();await f.t.open(IDS[1]);
  ok(f.element('model-download-dialog').open&&f.element('model-download-description').textContent.includes('0.00 GB'),'management confirmation includes reported size');
  ok(posts(f,'v1/model/download').length===0,'opening confirmation starts no transfer');
@@ -482,6 +495,7 @@ async function transferPermissionRefreshRegressions(){
    if(!name.endsWith('.json'))continue;
    const locale=JSON.parse(fs.readFileSync(path.join(localeDirectory,name),'utf8'));
    ok(required.every(key=>typeof locale[key]==='string'),'all dynamic labels localized '+name);
+   ok(typeof locale['models.description.qwen4']==='string'&&locale['models.description.qwen4'].length>0,'Qwen4 description localized '+name);
  }
  console.log(JSON.stringify({checks,passed:true,api_started:false,download_started:false,gpu_started:false}));
 })().catch(error=>{console.error(error);process.exitCode=1;});

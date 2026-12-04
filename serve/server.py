@@ -68,6 +68,7 @@ from serve.winjob import start_contained  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json  # noqa: E402
 from serve import responses as responses_api  # noqa: E402
 from serve import thinking as thinking_api  # noqa: E402
+from serve import qwen4_runtime as qwen4  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve.model_switch import ModelControlError, ModelSwitcher  # noqa: E402
 
@@ -3119,6 +3120,8 @@ def engine_args(cfg: dict) -> list[str]:
         return intel_engine_args(cfg)
     if cfg.get("arch") == "inkling2_loop":
         return inkling_engine_args(cfg)
+    if cfg.get("arch") == qwen4.ARCH:
+        return qwen4.engine_args(cfg)
     args = list(cfg["args"])
     if cfg.get("arch") == "lfm2moe" and "--mtp" in args:
         index = args.index("--mtp")
@@ -3378,6 +3381,11 @@ def child_env(cfg: dict) -> dict:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
+    if cfg.get("arch") == qwen4.ARCH:
+        env["STRATA_KV_GROW"] = "0" if {"--kv-whole", "--no-kv-grow"}.intersection(cfg["args"]) else "1"
+        env["TINYSTRATA_Q4_KV_FREE_FIRST"] = "1"
+        if os.name == "nt":
+            env.setdefault("STRATA_VRAM_FREE", "device")
     dirs = [d for d in cfg.get("lib_dirs") or [] if Path(d).is_dir()]
     if dirs:
         var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
@@ -4360,6 +4368,7 @@ class Service:
                              value.strip().lower() in off_values
                              for value in (req.get("reasoning_effort"), reasoning.get("effort"),
                                            output_config.get("effort"))) or thinking.get("type") == "disabled")
+        policy = thinking_api.capabilities(self.model)
         # Responses and Anthropic also accept the native-template override. A
         # translator's explicit OFF keeps its precedence over an effort alias.
         if (isinstance(ctk, dict) and ctk.get("reasoning_effort") not in (None, "") and
@@ -4368,6 +4377,18 @@ class Service:
             if "reasoning_effort" in override:
                 kwargs.pop("enable_thinking", None)  # e.g. Anthropic's implicit on_request OFF
             kwargs.update(override)
+        if policy and policy.get("dialect") == "qwen4":
+            # These requests share the Qwen-family protocol, whose generic
+            # translator sends "high" to xhigh. Restore Qwen4's own High.
+            explicit = (ctk.get("reasoning_effort") if isinstance(ctk, dict) else None,
+                        req.get("reasoning_effort"), reasoning.get("effort"), output_config.get("effort"))
+            selected = next((value for value in explicit if value not in (None, "")), None)
+            if requested_off:
+                kwargs["enable_thinking"] = False
+            elif selected is not None:
+                effort = thinking_api.normalize_effort(selected, policy)
+                kwargs["enable_thinking"] = effort != "none"
+                kwargs["reasoning_effort"] = effort
         choice = ctk.get("enable_thinking") if isinstance(ctk, dict) else None
         if choice is None:
             choice = req.get("enable_thinking")
@@ -4384,8 +4405,7 @@ class Service:
                 kwargs["enable_thinking"] = self.default_enable_thinking
         if self.call_format == "lfm2" and kwargs.get("enable_thinking") is False:
             raise ValueError("LFM2.5-24B-A2B always uses thinking; disabling it is not supported")
-        return thinking_api.template_kwargs(kwargs, thinking_api.capabilities(self.model),
-                                            self.default_enable_thinking)
+        return thinking_api.template_kwargs(kwargs, policy, self.default_enable_thinking)
 
     def start_telemetry(self):
         """The hardware sampler behind GET /metrics (serve/telemetry.py), recording this server's tok/s too."""
@@ -4483,6 +4503,9 @@ class Service:
             live["replicas"] = self.engine.replica_view()
         engine = {"model": self.model, "max_context": self.reported_ctx(),
                   **dict(getattr(self.engine, "info", {}) or {})}
+        if self.model == qwen4.MODEL and engine.get("experts") is not None:
+            engine.update(arch=qwen4.ARCH, expert_total=engine["experts"], mtp=0,
+                          lookup_draft=0, drafting="off")
         if self.intel_context():
             # A retained INFO/known_ctx belongs to the released allocation.
             # READY of the currently loaded engine is the sole capacity source.
@@ -5214,7 +5237,11 @@ class Service:
     def _run(self, ids, thinking, tools, max_new, sampling, cancel, force=None) -> Iterator[tuple[str, object]]:
         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).
         `force` (forced_call): the opening of the call the reply must make - see prepare()."""
-        defaults = {**self.sampling_defaults, **self.shared}   # the config's, then the shared inference defaults shared with apps
+        defaults = dict(self.sampling_defaults)
+        if self.model == qwen4.MODEL and not thinking:
+            defaults = {**qwen4.DIRECT_SAMPLING, **{k: v for k, v in defaults.items()
+                                                   if v != qwen4.THINKING_SAMPLING.get(k)}}
+        defaults.update(self.shared)
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**defaults, **req_values}
@@ -5237,6 +5264,9 @@ class Service:
             from serve import inkling_dialect
             think_end = reasoning_close = inkling_dialect.END_MSG
             reasoning_wrap = inkling_dialect.REASONING_WRAP_UP
+        elif self.model == qwen4.MODEL:
+            # Qwen4 places the answer immediately after the closing thought tag.
+            reasoning_close = THINK_END
         if budget and max_new and max_new > 0:
             # #984: a budget at or near max_tokens never fires before the reply is cut off while still thinking, so
             # it has no answer.  Close the thinking early enough to leave room for one.
@@ -7714,7 +7744,8 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
                                  f"setting, keep one")
             block[canon] = block.pop(alias)
     defaults = {"lfm2moe": LFM2_SAMPLING, "gemma4": GEMMA4_SAMPLING,
-                "clover_moe": CLOVER_SAMPLING, "inkling2_loop": INKLING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING)
+                "clover_moe": CLOVER_SAMPLING, "inkling2_loop": INKLING_SAMPLING,
+                qwen4.ARCH: qwen4.THINKING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING)
     if is_tiel_model(cfg.get("model_name")):
         defaults = TIEL_SAMPLING
     block = {**defaults, **{key: value for key, value in block.items() if value is not None}}
@@ -7911,7 +7942,8 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         directory = Path(cfg.get("cwd") or ROOT) / directory
     owned_download = None
 
-    def activate(path: Path, projector: Path | None = None, assistant: Path | None = None):
+    def activate(path: Path, projector: Path | None = None, assistant: Path | None = None, *,
+                 engram: Path | None = None):
         if svc.stopping.is_set() or getattr(owned_download, "closed", False):
             raise RuntimeError("the API is stopping")
         if svc.models is not None:
@@ -7920,12 +7952,13 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                 if not live:
                     # A selected or already admitted switch owns the runtime.
                     # Completion of the old download must never steal it back.
-                    svc.models.prepare_download(original, path, projector, assistant)
+                    svc.models.prepare_download(original, path, projector, assistant, engram=engram)
                     return
-                return activate_current(path, projector, assistant)
-        return activate_current(path, projector, assistant)
+                return activate_current(path, projector, assistant, engram=engram)
+        return activate_current(path, projector, assistant, engram=engram)
 
-    def activate_current(path: Path, projector: Path | None = None, assistant: Path | None = None):
+    def activate_current(path: Path, projector: Path | None = None, assistant: Path | None = None, *,
+                         engram: Path | None = None):
         # Reuse an already complete installation, without another resident model.
         # A text-only installation is upgraded only when images are requested.
         if not isinstance(svc.engine, UnavailableEngine):
@@ -7953,9 +7986,12 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         # Retain the installer/control API if either native startup fails. Only
         # the successful publication below clears this pending activation flag.
         latest = {**latest, "model_bootstrap": True}
-        updated = prepare_installed_model(latest, config_path, path, projector=projector, projector_verified=True,
-                                          **({"assistant": assistant, "assistant_verified": True}
-                                             if assistant is not None else {}))
+        extra = {}
+        if assistant is not None:
+            extra.update(assistant=assistant, assistant_verified=True)
+        if engram is not None:
+            extra.update(engram=engram, engram_verified=True)
+        updated = prepare_installed_model(latest, config_path, path, projector=projector, projector_verified=True, **extra)
         exe = resolve_executable(updated)
         if exe is None or not Path(exe).is_file():
             raise ValueError("the model is downloaded, but the native executable is missing; build TinyStrata "
@@ -8057,7 +8093,16 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
               " loaded; inference API ready", flush=True)
 
     from serve.intel_gemma_mtp import wants_assistant
-    if cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and cfg.get("vision_mode", "no") != "no":
+    if cfg.get("arch") == qwen4.ARCH:
+        from serve.model_download import FixedQwen4BundleDownloader
+        from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready
+        images = cfg.get("vision_mode", "no") != "no"
+        svc.downloads = FixedQwen4BundleDownloader(directory,
+                    on_ready=lambda model, engram, projector=None: activate(model, projector, engram=engram),
+                    vision=images, existing_paths=(existing,) if existing is not None else ())
+        complete = qwen4_artifacts_ready(cfg, config_path) and (not images or qwen4_projector_ready(cfg, config_path))
+        svc.downloads.configure_managed_repair(directory, incomplete=not complete)
+    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and cfg.get("vision_mode", "no") != "no":
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         assistant = cfg.get("draft_model")
         svc.downloads = FixedGemma4BundleDownloader(directory, on_ready=activate,

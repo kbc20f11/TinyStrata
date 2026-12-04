@@ -934,6 +934,7 @@ function cloverGenerationText(eng) {
 }
 function renderAbout(eng, hw, st) {
   const kv = {int8: "INT8", k8v8: "INT8", q4_0: "Q4_0", fp16: "FP16", fp8: "FP8"}[eng.kv] || eng.kv;
+  const mtpDrafts = Math.max(0, (eng.mtp_max ?? eng.spec ?? 0) - 1);
   const cacheBytes = eng.expert_cache_bytes ?? (eng.expert_cache_mib || 0) * 1048576;
   const model = runtimeModelId() || eng.model;
   const uma = umaMemory(eng, st);
@@ -945,7 +946,7 @@ function renderAbout(eng, hw, st) {
     [tr("about.kvCache", "KV cache"), kv ? `${kv} · ${uma ? tr("about.umaKv", "shared system RAM") : eng.kv_resident ? tr("about.streamedKv", "{n} positions per layer in VRAM; the rest in RAM", {n: fmt(eng.kv_resident)}) : tr("about.residentKv", "all in VRAM")}` : null],
     [tr("monitor.expertsVram", "Experts in VRAM"), !uma && eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb(cacheBytes)} GB)` : null],
     [tr("about.speculation", "Speculation"), eng.clover_draft ? tr("about.selfDraft", "Self-speculative drafts up to {n} tokens", {n: fmt(eng.clover_draft)})
-      : eng.spec ? tr("about.mtp", "MTP drafts up to {n} tokens", {n: fmt(Math.max(0, (eng.mtp_max || eng.spec) - 1))}) + (eng.lookup ? tr("about.lookupOn", " · prompt lookup on") : "") : null],
+      : mtpDrafts ? tr("about.mtp", "MTP drafts up to {n} tokens", {n: fmt(mtpDrafts)}) + (eng.lookup ? tr("about.lookupOn", " · prompt lookup on") : "") : null],
     [tr("about.imageInput", "Image input"), eng.images ? tr("common.on", "on") : tr("common.off", "off")],
     [tr("about.projectionLabel", "Experimental speed projection"), projectionText(eng.cvec)],
   ]);
@@ -1224,7 +1225,7 @@ let modelSwitchTarget = null, modelSwitchDownload = null;
 let modelSelectionSerial = 0;
 const modelDownloads = new Map();
 let modelDownloadDialogTarget = null, modelDownloadsRecovered = false;
-const modelNames = {"qwen3.6-35b-a3b": "Qwen3.6", "gemma-4-26b-a4b-it": "Gemma 4", "lfm2.5-24b-a2b": "LFM2.5", "clover-35b-a3b-preview": "Clover", "tiel-coder-35b-a3b": "Tiel Coder", "inkling-2-mini": "Inkling 2 Mini", "gpt-oss-20b": "gpt-oss"};
+const modelNames = {"qwen3.6-35b-a3b": "Qwen3.6", "qwen4-35b-a3b": "Qwen4", "gemma-4-26b-a4b-it": "Gemma 4", "lfm2.5-24b-a2b": "LFM2.5", "clover-35b-a3b-preview": "Clover", "tiel-coder-35b-a3b": "Tiel Coder", "inkling-2-mini": "Inkling 2 Mini", "gpt-oss-20b": "gpt-oss"};
 let modelDeleteTarget = null, modelDeleting = null, modelDeleteError = "";
 function modelIsSelectable(row) {
   return row.installed === true && row.management?.complete !== false;
@@ -1351,7 +1352,8 @@ function renderModelLibrary() {
   const list = $("model-library-list");
   if (!list) return;
   const metadata = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.MODELS : [];
-  const ids = [...new Set([...metadata.map((item) => item.id), ...modelCatalog.map((item) => item.id)])];
+  const catalogIds = new Set(modelCatalog.map((item) => item.id));
+  const ids = [...new Set([...metadata.filter((item) => !item.catalogOnly || catalogIds.has(item.id)).map((item) => item.id), ...catalogIds])];
   for (const id of ids) {
     const item = modelCatalog.find((value) => value.id === id), management = item?.management;
     const info = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.describe(id, StrataI18n.lang) : null;

@@ -89,6 +89,64 @@ class BenchmarkProfileMigration(unittest.TestCase):
         self.assertEqual(bench.generation_passes(False), (1, 2))
         self.assertEqual(bench.generation_passes(True), (1,))
 
+    def test_qwen4_v3_preserves_both_shards_and_uses_application_settings(self):
+        self.assertEqual(bench.benchmark_models('qwen4', v3=True), ['qwen4'])
+        self.assertNotIn('qwen4', bench.benchmark_models('all', v3=True))
+        with self.assertRaisesRegex(ValueError, 'application-default v3'):
+            bench.benchmark_models('qwen4', v2=True)
+        source = original('qwen4')
+        source.update(backend='cuda', qwen4_engram='engram.gguf', qwen4_pack='pack',
+                      reasoning_effort='xhigh', tokenizer='pack/tokenizer')
+        with self.assertRaisesRegex(ValueError, 'managed CUDA profile'):
+            bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES)
+        cfg = bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES,
+                                      application_defaults=True)
+        self.assertEqual((cfg['reasoning_effort'], cfg['enable_thinking'], cfg['vision_mode']), ('high', True, 'no'))
+        self.assertNotIn('vision', cfg)
+        self.assertEqual(config.value_of(cfg, 'kv_type'), 'auto')
+        paths = bench.assets(cfg)
+        for expected in ('model.gguf', 'engram.gguf', 'dense.bin', 'expert-profile-40x256.bin', 'ready.json'):
+            self.assertIn(expected, [path.name for path in paths])
+        self.assertEqual(cfg['qwen4_pack'], str(ROOT / 'pack'))
+        request = bench.request_body('qwen4', 'text', 32, CASES, thinking=None, sampling=cfg['sampling'])
+        self.assertNotIn('enable_thinking', request)
+        self.assertNotIn('reasoning_effort', request)
+        self.assertEqual(request['model'], 'qwen4-35b-a3b')
+        self.assertEqual(source['reasoning_effort'], 'xhigh')
+
+    def test_qwen4_v3_checks_effective_kv_and_drafting(self):
+        info = {'arch': 'qwen4exp', 'kv': 'int8', 'mtp': 0, 'mtp_max': 0, 'spec': 2,
+                'drafting': 'off', 'lookup_draft': 0, 'max_context': 32768, 'images': False}
+        health = {'model': 'qwen4-35b-a3b', 'loaded': True, 'images': False, 'max_context': 32768}
+        cfg = {'arch': 'qwen4exp', 'vision_mode': 'no'}
+        self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot(info), health, cfg), 32768)
+        for change in ({'kv': 'fp16'}, {'mtp_max': 2}, {'lookup_draft': 1}, {'arch': 'qwen35moe'}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'managed Vision mode'):
+                bench.validate_qwen4_engine(bench.engine_snapshot({**info, **change}), health, cfg)
+        cfg.update(vision_mode='gpu', vision={'gpu': True})
+        with self.assertRaisesRegex(ValueError, 'managed Vision mode'):
+            bench.validate_qwen4_engine(bench.engine_snapshot(info), health, cfg)
+        self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot({**info, 'vision': 1, 'images': True}),
+                                                    {**health, 'images': True}, cfg), 32768)
+
+    def test_qwen4_v3_keeps_the_installed_vision_mode_and_image_defaults(self):
+        for mode in ('gpu', 'cpu'):
+            with self.subTest(mode=mode):
+                source = original('qwen4')
+                source.update(backend='cuda', qwen4_engram='engram.gguf', qwen4_pack='pack', vision_mode=mode)
+                cfg = bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES,
+                                              application_defaults=True)
+                self.assertEqual(cfg['vision_mode'], mode)
+                self.assertIs(cfg['vision']['gpu'], mode == 'gpu')
+                self.assertIn('--vision', cfg['args'])
+                self.assertEqual(bench.image_encoder(cfg), 'external')
+                self.assertIn(ROOT / 'projector.gguf', bench.assets(cfg))
+                request = bench.request_body('qwen4', [{'type': 'text', 'text': CASES['image_prompt']}], None,
+                                             CASES, thinking=None, sampling=cfg['sampling'])
+                self.assertNotIn('max_tokens', request)
+                self.assertNotIn('enable_thinking', request)
+                self.assertNotIn('reasoning_effort', request)
+
     def test_saved_sampler_overrides_clover_protocol_without_replacing_workload_controls(self):
         sampling = {'temperature': .37, 'top_k': 17, 'penalty_last_n': 128,
                     'seed': 9, 'max_tokens': 99999, 'strata_checkpoint': True}

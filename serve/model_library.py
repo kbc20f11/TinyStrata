@@ -13,9 +13,11 @@ from pathlib import Path
 import stat
 import uuid
 
-from serve.model_download import FIXED_GEMMA4_ASSISTANT, manifest_for_arch, projector_for_arch
+from serve.model_download import (FIXED_GEMMA4_ASSISTANT, FIXED_QWEN4_ENGRAM, FIXED_QWEN4_PROJECTOR,
+                                 manifest_for_arch, projector_for_arch)
 from serve.intel_gemma_mtp import assistant_path, wants_assistant
-from serve.model_setup import TOKENIZER_FILES
+from serve.model_setup import (QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST, TOKENIZER_FILES,
+                               qwen4_artifacts_ready, qwen4_pack_path, qwen4_projector_ready)
 
 
 class UnsafeModelPath(ValueError):
@@ -44,6 +46,10 @@ def _argument(cfg, flag):
 
 def artifacts(profile):
     result = [manifest_for_arch(profile.arch, profile.id)]
+    if profile.arch == 'qwen4exp':
+        if profile.config.get('vision_mode') in ('cpu', 'gpu'):
+            return (*result, FIXED_QWEN4_ENGRAM, FIXED_QWEN4_PROJECTOR)
+        return (*result, FIXED_QWEN4_ENGRAM)
     projector = projector_for_arch(profile.arch, profile.id)
     include_projector = (profile.config.get('vision_mode', 'no') != 'no' if profile.config.get('backend') == 'sycl' else
                          not (profile.arch in ('clover_moe', 'inkling2_loop') and profile.config.get('vision_mode') == 'no'))
@@ -56,6 +62,8 @@ def artifacts(profile):
 
 def _artifact_path(profile, directory, artifact):
     cfg = profile.config
+    if artifact in (FIXED_QWEN4_ENGRAM, FIXED_QWEN4_PROJECTOR):
+        return directory / artifact.filename
     if artifact == FIXED_GEMMA4_ASSISTANT:
         if cfg.get('backend') == 'sycl':
             return assistant_path({**cfg, 'download_dir': str(directory)})
@@ -86,7 +94,8 @@ def _references(profile):
     else:
         paths = set()
         values.extend((_argument(cfg, '--draft-model'), cfg.get('draft_model'), cfg.get('vision_mmproj'),
-                       cfg.get('inkling_vision'), vision.get('mmproj'), vision.get('model')))
+                       cfg.get('inkling_vision'), cfg.get('qwen4_engram'), cfg.get('qwen4_pack'),
+                       vision.get('mmproj'), vision.get('model')))
     return paths | {_key(path) for value in values if (path := _configured(cfg, value)) is not None}
 
 
@@ -160,13 +169,18 @@ def inventory(profile, peers):
         try:
             present = path.is_file()
             size = path.stat().st_size if present else 0
-            check_size = managed and (index == 0 and profile.arch == 'inkling2_loop' or intel and _key(path) == _key(fixed_path))
+            check_size = managed and (profile.arch == 'qwen4exp' or index == 0 and profile.arch == 'inkling2_loop'
+                                      or intel and _key(path) == _key(fixed_path))
             required_size = artifact.size if check_size else None
-            availability.append(present and (required_size is None or required_size == size))
+            valid = present and (required_size is None or required_size == size)
+            if artifact == FIXED_QWEN4_PROJECTOR:
+                valid = valid and qwen4_projector_ready(profile.config, profile.path)
+            availability.append(valid)
             metadata['disk_bytes'] += size
         except OSError:
             availability.append(False)
-    metadata['complete'] = all(availability)
+    metadata['complete'] = all(availability) and (profile.arch != 'qwen4exp' or
+                                                qwen4_artifacts_ready(profile.config, profile.path))
     metadata['can_download'] = not metadata['complete'] and managed
     if not managed:
         # No fixed-bundle readiness assertion for arbitrary user model setups;
@@ -176,7 +190,7 @@ def inventory(profile, peers):
         return Inventory(metadata, ())
     references = set().union(*(_references(peer) for peer in peers if peer.id != profile.id))
     owned_artifacts = list(manifests)
-    if intel or profile.arch == 'inkling2_loop':
+    if intel or profile.arch in ('inkling2_loop', 'qwen4exp'):
         # Optional managed assets remain owned after disabling their capability.
         projector = projector_for_arch(profile.arch, profile.id)
         if projector is not None and projector not in owned_artifacts:
@@ -201,7 +215,12 @@ def inventory(profile, peers):
         # Tokenizer ownership is the same path/size/mtime identity used by
         # prepare_installed_model(). Unknown or stale cache folders stay put.
         primary_info = _checked(primary, directory)
-        if primary_info is not None:
+        if profile.arch == 'qwen4exp':
+            pack = qwen4_pack_path(profile.path)
+            shared = _key(pack) in references or _key(pack / 'tokenizer') in references
+            for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST):
+                add(pack / name, pack.parent, shared)
+        elif primary_info is not None:
             identity = f'{primary.resolve()}\n{primary_info.st_size}\n{primary_info.st_mtime_ns}'
             cache_root = _absolute(profile.path.parent / 'models')
             cache = cache_root / hashlib.sha256(identity.encode()).hexdigest()[:16] / 'tokenizer'

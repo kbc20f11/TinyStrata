@@ -202,6 +202,129 @@ index 2479c2179..033b9d982 100644
                      // S25: the F32 inject rows hold BF16-exact values: the read takes the pack's BF16 rows unless
                      // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
                      const bool f32_inject = hc_q8_inject_env() && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index cb4752323..7f5baaca1 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -11660,6 +11660,16 @@ int main(int argc, char** argv) {
+         std::vector<strata::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
+         int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
+     } kvg;
++    const char* q4_free_first = std::getenv("TINYSTRATA_Q4_KV_FREE_FIRST");
++    const bool q4_managed = q4_free_first != nullptr && q4_free_first[0] == '1';
++    auto kvg_info = [&] {
++        if (!q4_managed || !o.serve || !kvg.on) return;
++        std::printf("INFO kv_grow=1 kv_committed_rows=%lld kv_mapped_bytes=%llu kv_logical_bytes=%llu expert_slots=%lld\n",
++                    (long long) kvg.cells, (unsigned long long) strata::core::qsa_kv_elastic_mapped_bytes(),
++                    (unsigned long long) strata::core::qsa_kv_elastic_full_bytes(),
++                    (long long) (kvg.lo + xcache.slots() - kvg.top));
++        std::fflush(stdout);
++    };
+     // Pools made elastic at session init map only their first cells, so they grow whenever the session is elastic: a
+     // cache that cannot give slots (no VMM range, residency table or expert source, or a top at or under the floor)
+     // only means the K/V grows from new VRAM (kv_grow_rules.hpp).  Before, such a start left the pools at their first
+@@ -11673,6 +11683,8 @@ int main(int argc, char** argv) {
+         if (!kvg.on) return;
+         kvg.top = kvg.lo = top;
+         kvg.cells = strata::core::qsa_kv_elastic_cells();
++        if (q4_managed && o.serve) std::printf("INFO kv_used_tokens=0\n");
++        kvg_info();
+         if (const char* v = std::getenv("STRATA_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
+         if (!kvg.from_cache) return;
+         // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
+@@ -11689,13 +11701,35 @@ int main(int argc, char** argv) {
+     auto kvg_ensure = [&](int64_t cells, const std::function<void()>& quiesce) -> bool {
+         if (!kvg.on || cells <= kvg.cells) return true;
+         const int64_t target = strata::core::kv_grow_target(cells, kvg.step, o.max_context);
+-        const int64_t need = strata::core::qsa_kv_elastic_need(target);
++        int64_t need = strata::core::qsa_kv_elastic_need(target);
+         if (need == 0) { kvg.cells = strata::core::qsa_kv_elastic_cells(); return true; }
+         quiesce();
+         int64_t gave = 0, moved = 0;
++        int64_t fresh = 0;
++        auto grow_take = [&]() -> strata::core::VmmChunk {
++            if (kvg.spare.empty()) { ++fresh; return 0; }
++            const strata::core::VmmChunk h = kvg.spare.back();
++            kvg.spare.pop_back();
++            return h;
++        };
++        bool used_free_first = false;
++        if (kvg.from_cache && q4_managed) {
++            const size_t free_b = strata::core::device_free_bytes();
++            const uint64_t reserve = (uint64_t) std::max(0, o.vram_reserve_mib) << 20;
++            const uint64_t granularity = strata::core::vmm_granularity();
++            if (free_b >= reserve && granularity > 0 &&
++                (uint64_t) need <= (free_b - reserve) / granularity) {
++                used_free_first = strata::core::qsa_kv_elastic_grow(target, grow_take);
++                if (!used_free_first) {
++                    // The budget can change after the query. Recover using the remaining unmapped cells.
++                    (void) cudaGetLastError();
++                    need = strata::core::qsa_kv_elastic_need(target);
++                }
++            }
++        }
+         // the expert cache gives the K/V slots only when kvg_start found it able to (kvg.from_cache); otherwise the
+         // K/V grows from new VRAM alone (grow_take below), as it does when the cache is at its floor
+-        if (kvg.from_cache) {
++        if (kvg.from_cache && !used_free_first) {
+             strata::core::VmmRange& r = *xcache.vmm_range();
+             const uint64_t G = strata::core::vmm_granularity();
+             std::vector<int32_t> owner;   // slot -> residency index
+@@ -11772,14 +11806,7 @@ int main(int argc, char** argv) {
+                 return false;
+             }
+         }
+-        int64_t fresh = 0;
+-        auto grow_take = [&]() -> strata::core::VmmChunk {
+-            if (kvg.spare.empty()) { ++fresh; return 0; }   // the cache is at its floor: new memory
+-            const strata::core::VmmChunk h = kvg.spare.back();
+-            kvg.spare.pop_back();
+-            return h;
+-        };
+-        bool ok = strata::core::qsa_kv_elastic_grow(target, grow_take);
++        bool ok = used_free_first || strata::core::qsa_kv_elastic_grow(target, grow_take);
+         // STRATA_PARK_VRAM_MIB: the parked conversations' VRAM copies of their K/V give way to the K/V itself
+         if (!ok && strata::core::conversation_park_vram_release_all() > 0) {
+             (void) cudaGetLastError();
+@@ -11793,10 +11820,12 @@ int main(int argc, char** argv) {
+                      (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
+                      (long long) gave, (long long) moved, (long long) (kvg.lo + (xcache.slots() - kvg.top)),
+                      (long long) xcache.slots(),
+-                     fresh > 0 ? " - and new VRAM, the cache being at its floor" : "");
++                     used_free_first ? " - from free VRAM, experts retained" :
++                     (fresh > 0 ? " - and new VRAM" : ""));
+         if (!ok)
+             std::fprintf(stderr, "strata: the K/V could not grow to %lld cells (%s)\n", (long long) target,
+                          cudaGetErrorString(cudaGetLastError()));
++        if (ok) kvg_info();
+         return ok;
+     };
+     // A request that needs far fewer cells than the K/V holds gives the rest back: the slots refill with the
+@@ -11868,6 +11897,7 @@ int main(int argc, char** argv) {
+         ++kvg.trims;
+         std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
+                              "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
++        kvg_info();
+         return true;
+     };
+     // ---- the resident RAM mode (--resident-experts / --resident-cpu-experts): the experts the GPU cache does not
+@@ -16362,6 +16392,7 @@ int main(int argc, char** argv) {
+                                        " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
+                                        " batch_groups=" + std::to_string(o.batch_groups) +
+                                        " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
++            if (q4_managed) std::printf("INFO vision=%d\n", o.vision ? 1 : 0);
+             if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
+                 auto& M = strata::core::manifest::instance();
+                 M.engine("version", STRATA_VERSION);
+@@ -23710,6 +23741,8 @@ int main(int argc, char** argv) {
+                 std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
+                              (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
+             if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
++            if (q4_managed && o.batch == 0)
++                std::printf("INFO kv_used_tokens=%lld\n", (long long) (live_ok ? live.size() : 0));
+             std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
+                         "experts_streamed=%lld\n",
+                         (long long) produced_n,
 diff --git a/terminal/tools/iq_pack.py b/terminal/tools/iq_pack.py
 index 18a1983cf..05d72e439 100644
 --- a/terminal/tools/iq_pack.py

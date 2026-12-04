@@ -28,6 +28,7 @@ class ApiPackageTest(unittest.TestCase):
         self.version = {"revision": "a" * 40, "date": "2026-12-03T10:00:00+09:00", "subject": "Pack the API"}
         for folder, names in (
             (self.bin, packager.NATIVE_FILES),
+            (self.bin / "qwen4-tools", packager.QWEN4_TOOLS),
             (self.cuda / "x64", packager.CUDA_DLLS),
             (self.crt / "x64" / "Microsoft.VC145.CRT", packager.CRT_REQUIRED[:-1]),
             (self.crt / "x64" / "Microsoft.VC145.OpenMP", packager.CRT_REQUIRED[-1:]),
@@ -49,6 +50,8 @@ class ApiPackageTest(unittest.TestCase):
             "binaries": {name: {"sass": packager.CUDA_BUILD_PLAN["binaries"][name].copy(),
                                 "sha256": hashlib.sha256((self.bin / name).read_bytes()).hexdigest()}
                          for name in packager.NATIVE_FILES},
+            "qwen4_tools": {name: hashlib.sha256((self.bin / "qwen4-tools" / name).read_bytes()).hexdigest()
+                            for name in packager.QWEN4_TOOLS},
         }
         self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
         self.embedded = self.root / "python.zip"
@@ -72,12 +75,15 @@ class ApiPackageTest(unittest.TestCase):
         self.assertIn("win_amd64", guest_dependencies)
         self.assertIn("cp312", guest_dependencies)
         self.assertIn(str(packager.ROOT / "requirements.txt"), guest_dependencies)
+        self.assertIn(str(packager.ROOT / "cmake" / "qwen4-requirements.txt"), guest_dependencies)
         with zipfile.ZipFile(self.output) as archive:
             names = set(archive.namelist())
             for filename in packager.NATIVE_FILES + packager.CRT_REQUIRED:
                 self.assertIn(f"TinyStrata-work/build/{filename}", names)
             for filename in packager.CUDA_DLLS:
                 self.assertIn(f"TinyStrata-work/runtime/{filename}", names)
+            for filename in packager.QWEN4_TOOLS:
+                self.assertIn(f"TinyStrata-work/build/qwen4-tools/{filename}", names)
             self.assertIn("TinyStrata/serve/server.py", names)
             self.assertIn("TinyStrata/cuda-build.json", names)
             self.assertIn("TinyStrata/licenses/TinyStrata/ggml/LICENSE", names)
@@ -120,6 +126,12 @@ class ApiPackageTest(unittest.TestCase):
         self.receipt["binaries"]["tinystrata-vision.exe"]["sass"] = ["86", "89", "120"]
         self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "missing native machine code for tinystrata-vision.exe"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_modified_qwen4_packer(self):
+        (self.bin / "qwen4-tools" / "iq_pack.py").write_bytes(b"modified packer")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for Qwen4 tool iq_pack.py"):
             self.build()
         self.assertFalse(self.output.exists())
 

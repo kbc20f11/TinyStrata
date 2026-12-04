@@ -5,11 +5,12 @@
     toggle: {mode: "toggle", default: "on", options: ["none", "on"]},
     always: {mode: "always", default: "on", options: ["on"]},
     effort: {mode: "effort", default: "medium", options: ["none", "low", "medium", "xhigh"]},
-    inkling: {mode: "effort", default: "medium", options: ["none", "minimal", "low", "medium", "high", "xhigh"]}
+    inkling: {mode: "effort", default: "medium", options: ["none", "minimal", "low", "medium", "high", "xhigh"]},
+    qwen4: {mode: "effort", default: "high", options: ["none", "low", "high", "xhigh"]}
   };
   const modes = {"qwen3.6-35b-a3b": "toggle", "clover-35b-a3b-preview": "toggle",
     "gemma-4-26b-a4b-it": "toggle", "lfm2.5-24b-a2b": "always", "tiel-coder-35b-a3b": "effort",
-    "inkling-2-mini": "inkling"};
+    "inkling-2-mini": "inkling", "qwen4-35b-a3b": "qwen4"};
   function contract(model, metadata) {
     const candidate = Object.values(definitions).find((spec) => metadata?.mode === spec.mode
       && metadata.default === spec.default && Array.isArray(metadata.options)

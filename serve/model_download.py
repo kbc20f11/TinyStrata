@@ -51,6 +51,31 @@ FIXED_MMPROJ = _Manifest(
     f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REVISION}/{MMPROJ_FILENAME}?download=true",
 )
 
+QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+QWEN4_REVISION = "a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3"
+QWEN4_UPSTREAM_STEM = "Qwen4-35B-A3B-UD-IQ3_XXS"
+# Leave room for the canonical dense pack and tokenizer after downloading the shards.
+QWEN4_PACK_RESERVE_BYTES = 1024**3
+
+
+def _qwen4_shard(index: int, size: int, sha256: str) -> _Manifest:
+    suffix = f"-{index:05d}-of-00002.gguf"
+    return _Manifest(
+        QWEN4_REPO, QWEN4_REVISION, f"{QWEN4_UPSTREAM_STEM}-{QWEN4_REVISION[:7]}{suffix}", size, sha256,
+        f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_REVISION}/UD-IQ3_XXS/{QWEN4_UPSTREAM_STEM}{suffix}?download=true",
+    )
+
+
+FIXED_QWEN4_MODEL = _qwen4_shard(1, 17_214_963_808,
+    "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb")
+FIXED_QWEN4_ENGRAM = _qwen4_shard(2, 11_520_258_240,
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
+FIXED_QWEN4_PROJECTOR = _Manifest(
+    QWEN4_REPO, QWEN4_REVISION, f"Qwen4-35B-A3B-mmproj-F16-{QWEN4_REVISION[:7]}.gguf", 899_283_200,
+    "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+    f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_REVISION}/mmproj-F16.gguf?download=true",
+)
+
 # Tiel uses the qwen35moe engine, but its own trained Ornith MTP head,
 # Sharp template/tokenizer and Ornith vision projector. Model identity must
 # stay separate from architecture; do not substitute Qwen's managed files.
@@ -186,6 +211,8 @@ def manifest_for_arch(arch: str = "qwen35moe", model_name: str | None = None) ->
         return FIXED_TIEL_MODEL
     if arch == "qwen35moe":
         return FIXED_MODEL
+    if arch == "qwen4exp":
+        return FIXED_QWEN4_MODEL
     if arch == "lfm2moe":
         return FIXED_LFM2_MODEL
     if arch == "inkling2_loop":
@@ -209,6 +236,8 @@ def projector_for_arch(arch: str = "qwen35moe", model_name: str | None = None) -
         return FIXED_MMPROJ
     if arch == "inkling2_loop":
         return FIXED_INKLING_VISION
+    if arch == "qwen4exp":
+        return FIXED_QWEN4_PROJECTOR
     if arch == "lfm2moe":
         return None
     raise ValueError(f"Unsupported TinyStrata model architecture: {arch}")
@@ -220,6 +249,10 @@ class _Cancelled(Exception):
 
 class _RangeUnsupported(Exception):
     pass
+
+
+def _file_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 class FixedModelDownloader:
@@ -351,7 +384,10 @@ class FixedModelDownloader:
             raise _Cancelled()
 
     def _matches(self, path: Path) -> bool:
-        if not path.is_file() or path.stat().st_size != self.manifest.size:
+        if not path.is_file():
+            return False
+        before = _file_stamp(path.stat())
+        if before[2] != self.manifest.size:
             return False
         self._update(state="verifying", count=self.manifest.size)
         digest = hashlib.sha256()
@@ -363,7 +399,7 @@ class FixedModelDownloader:
                     break
                 digest.update(block)
         self._check_cancelled()
-        return digest.hexdigest() == self.manifest.sha256
+        return before == _file_stamp(path.stat()) and digest.hexdigest() == self.manifest.sha256
 
     def _open_response(self, offset: int, end: int | None = None):
         headers = {"User-Agent": "TinyStrata-model-download/1", "Accept-Encoding": "identity"}
@@ -647,7 +683,7 @@ class FixedModelDownloader:
 
 
 class FixedModelBundleDownloader(FixedModelDownloader):
-    """Install the pinned language model and projector as one cancellable job.
+    """Install the pinned language model and companion asset as one cancellable job.
 
     Each file uses the same resumable, size-checked and SHA-256-checked transfer.
     Activation happens only after both files have passed verification. The API
@@ -727,7 +763,7 @@ class FixedModelBundleDownloader(FixedModelDownloader):
 
     def _run(self) -> None:
         try:
-            paths = []
+            verified = []
             for asset in self._assets:
                 self._check_cancelled()
                 with self._lock:
@@ -737,7 +773,11 @@ class FixedModelBundleDownloader(FixedModelDownloader):
                 status = asset.status()
                 if status["state"] != "ready":
                     raise ValueError(f'{asset.manifest.filename}: {status["error"] or status["state"]}')
-                paths.append(Path(status["path"]))
+                path = Path(status["path"])
+                verified.append((path, _file_stamp(path.stat())))
+            if any(_file_stamp(path.stat()) != stamp for path, stamp in verified):
+                raise ValueError("A verified model file changed during the bundle download; retry the download.")
+            paths = [path for path, _ in verified]
             with self._lock:
                 self._check_cancelled()
                 self._state = "loading"
@@ -753,6 +793,19 @@ class FixedModelBundleDownloader(FixedModelDownloader):
             with self._lock:
                 self._state = "error"
                 self._error = str(exc) or type(exc).__name__
+
+
+class FixedQwen4BundleDownloader(FixedModelBundleDownloader):
+    """Verify the trunk and Engram, and the matching projector when enabled."""
+
+    def __init__(self, directory: Path, on_ready=None, existing_paths: Iterable[Path] = (), *,
+                 vision: bool = False, **transfer_options):
+        transfer_options.setdefault("_reserve_bytes", QWEN4_PACK_RESERVE_BYTES)
+        super().__init__(directory, on_ready=on_ready, existing_paths=existing_paths,
+                         _manifests=(FIXED_QWEN4_MODEL, FIXED_QWEN4_ENGRAM), **transfer_options)
+        self.vision = vision
+        if vision:
+            self._assets += (FixedModelDownloader(directory, _manifest=FIXED_QWEN4_PROJECTOR, **transfer_options),)
 
 
 class FixedGemma4BundleDownloader(FixedModelBundleDownloader):

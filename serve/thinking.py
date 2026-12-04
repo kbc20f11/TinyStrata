@@ -9,6 +9,7 @@ _MODELS = {
     "gemma-4-26b-a4b-it": "toggle", "lfm2.5-24b-a2b": "always",
     "tiel-coder-35b-a3b": "effort",
     "inkling-2-mini": "effort",
+    "qwen4-35b-a3b": "effort",
 }
 _ALIASES = {
     "qwen36": "qwen3.6-35b-a3b", "qwen3.6": "qwen3.6-35b-a3b", "qwen35moe": "qwen3.6-35b-a3b",
@@ -18,6 +19,7 @@ _ALIASES = {
     "lfm2": "lfm2.5-24b-a2b", "lfm2.5": "lfm2.5-24b-a2b", "lfm2moe": "lfm2.5-24b-a2b",
     "tiel": "tiel-coder-35b-a3b", "tiel-coder": "tiel-coder-35b-a3b",
     "inkling2": "inkling-2-mini", "inkling2_loop": "inkling-2-mini",
+    "qwen4": "qwen4-35b-a3b", "qwen4exp": "qwen4-35b-a3b",
 }
 
 
@@ -34,6 +36,8 @@ def capabilities(model: str, arch: str | None = None) -> dict | None:
         return None
     if name == "inkling-2-mini":
         return {"mode": "effort", "default": "medium", "options": ["none", "minimal", "low", "medium", "high", "xhigh"]}
+    if name == "qwen4-35b-a3b":
+        return {"mode": "effort", "default": "high", "options": ["none", "low", "high", "xhigh"], "dialect": "qwen4"}
     return {"mode": mode, "default": "medium" if _is_effort(mode) else "on",
             "options": ["none", "low", "medium", "xhigh"] if mode == "effort" else
                        ["on"] if mode == "always" else ["none", "on"]}
@@ -52,11 +56,11 @@ def normalize_effort(value, policy: dict) -> str | float:
     if key in ("none", "off", "disabled", "false") or (key == "minimal" and not effort):
         result = "none"
     elif key in ("on", "enabled", "true", "default", "auto"):
-        result = "medium" if effort else "high"
+        result = policy["default"] if effort else "high"
     elif key in ("minimal", "low"):
         result = "low" if effort else "high"
     elif key == "medium":
-        result = "medium" if effort else "high"
+        result = "medium" if effort and "medium" in policy["options"] else "high"
     elif key in ("high", "xhigh", "max", "maximum"):
         result = "xhigh" if policy["mode"] == "effort" else "high"
     else:

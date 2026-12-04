@@ -74,6 +74,8 @@ def check(key: str, value, cfg: dict):
             if cfg.get("arch") != "clover_moe" or cfg.get("backend") == "sycl":
                 raise ValueError("clover-auto requires Clover on CUDA or HIP")
             return value
+        if key == "kv_type" and cfg.get("arch") == "qwen4exp" and value not in ("auto", "int8", "fp16"):
+            raise ValueError("Qwen4 supports auto, int8 or fp16 KV")
         if key == "kv_type" and cfg.get("backend") == "hip":
             if cfg.get("arch") == "inkling2_loop" and value not in ("auto", "fp16", "fp8"):
                 raise ValueError("The Inkling 2 Mini AMD HIP route supports auto, fp16 or fp8")
@@ -87,6 +89,9 @@ def check(key: str, value, cfg: dict):
     _, lo, hi, whole = spec
     if key == "max_context" and cfg.get("arch") == "inkling2_loop":
         lo, hi = 256, 1048576
+    elif key == "max_context" and cfg.get("arch") == "qwen4exp":
+        from serve.qwen4_runtime import CONTEXT_LIMIT
+        hi = CONTEXT_LIMIT
     if isinstance(value, bool) or not isinstance(value, (int, float)) or \
             value < lo or (hi is not None and value > hi) or not math.isfinite(value) or \
             (whole and value != int(value)):

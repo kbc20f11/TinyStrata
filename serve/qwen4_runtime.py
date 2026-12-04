@@ -1,0 +1,81 @@
+"""Managed settings for the pinned Qwen4 engine and its native command line."""
+from __future__ import annotations
+
+from importlib.util import find_spec
+from pathlib import Path
+
+from serve import config
+
+
+ARCH = "qwen4exp"
+MODEL = "qwen4-35b-a3b"
+CUDA_CAPABILITIES = {(8, 9), (12, 0)}
+CONTEXT_LIMIT = 262144
+THINKING_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+                     "presence_penalty": 0.0, "repetition_penalty": 1.0}
+DIRECT_SAMPLING = {**THINKING_SAMPLING, "temperature": 0.7, "top_p": 0.80, "presence_penalty": 1.5}
+
+
+def _device(cfg: dict):
+    from serve.telemetry import gpu_reader
+
+    if cfg.get("backend", "cuda") != "cuda":
+        return None
+    gpu = cfg.get("gpu", 0)
+    if isinstance(gpu, (list, tuple)) and len(gpu) == 1:
+        gpu = gpu[0]
+    if not isinstance(gpu, int) or isinstance(gpu, bool):
+        return None
+    reader = gpu_reader(gpu)
+    return reader if reader.ok() else None
+
+
+def supported_device(cfg: dict) -> bool:
+    reader = _device(cfg)
+    return reader is not None and reader.compute_capability() in CUDA_CAPABILITIES
+
+
+def runtime_available(cfg: dict, exe: Path | None) -> bool:
+    if exe is None or not exe.is_file():
+        return False
+    tools = exe.parent / "qwen4-tools"
+    return all((tools / name).is_file() for name in ("prepare_qwen4.py", "iq_pack.py")) and \
+        find_spec("numpy") is not None and supported_device(cfg)
+
+
+def auto_context(total_vram: int | None) -> int:
+    # Same reported capacity classes as strata/common/context_policy.hpp.
+    gib = 1 << 30
+    if total_vram is None or total_vram <= 8 * gib + gib // 2:
+        return 65536
+    if total_vram <= 12 * gib + gib // 2:
+        return 131072
+    return CONTEXT_LIMIT
+
+
+def engine_args(cfg: dict) -> list[str]:
+    args = cfg["args"]
+    # These paths are populated after the model bundle and derived pack are verified.
+    model = args[args.index("--model") + 1]
+    kv = config.value_of(cfg, "kv_type")
+    context = config.value_of(cfg, "max_context")
+    if context in (None, "auto"):
+        reader = _device(cfg)
+        context = auto_context(reader.read().get("mem_total") if reader is not None else None)
+    chunk = config.value_of(cfg, "chunk")
+    command = ["--native", model, "--kv", "int8" if kv in (None, "auto") else kv,
+               "--max-context", str(context),
+               "--prefill", "auto:4096" if chunk in (None, "auto") else str(chunk),
+               "--expert-cache", "auto", "--spec", "2", "--suffix-draft", "0", "--lookup-chain", "0",
+               "--ple-io", "direct", "--eos-ids", "248044,248046"]
+    if pack := cfg.get("qwen4_pack"):
+        command += ["--pack", pack, "--expert-profile", str(Path(pack) / "expert-profile-40x256.bin")]
+    if engram := cfg.get("qwen4_engram"):
+        command += ["--ple-gguf", engram]
+    if cfg.get("vision") and cfg.get("vision_mode") != "no":
+        command.append("--vision")
+    command.append("--no-kv-grow" if {"--kv-whole", "--no-kv-grow"}.intersection(args) else "--kv-grow")
+    for flag in ("--vram-reserve-mib", "--cpu-threads"):
+        if flag in args:
+            command += ["--pool-workers" if flag == "--cpu-threads" else flag, args[args.index(flag) + 1]]
+    return command

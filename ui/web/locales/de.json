@@ -652,6 +652,7 @@
   "models.reconnecting": "Verbinden",
   "models.deleting": "Wird gelöscht…",
   "models.description.qwen": "Vielseitigstes Modell und Standardmodell von TinyStrata",
+  "models.description.qwen4": "Für Schlussfolgerungen und lange Dokumente",
   "models.description.gemma": "Herzliche Gespräche und natürliche Sprache",
   "models.description.lfm": "Am schnellsten und reaktionsfreudigsten, ohne Bildunterstützung",
   "models.description.clover": "Ausgewogene Gespräche und Schlussfolgerungen",

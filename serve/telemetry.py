@@ -60,6 +60,15 @@ class _Nvml:
     def ok(self):
         return self.lib is not None and self.dev is not None
 
+    def compute_capability(self):
+        major, minor = ctypes.c_int(), ctypes.c_int()
+        try:
+            if self.lib.nvmlDeviceGetCudaComputeCapability(self.dev, ctypes.byref(major), ctypes.byref(minor)) == 0:
+                return major.value, minor.value
+        except (AttributeError, OSError):
+            pass
+        return None
+
     def _uint(self, fn, *args):
         v = ctypes.c_uint()
         try:

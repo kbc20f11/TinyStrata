@@ -660,6 +660,7 @@
   "models.reconnecting": "再接続中",
   "models.deleting": "削除中…",
   "models.description.qwen": "一番汎用性が高い、TinyStrataのデフォルトモデル",
+  "models.description.qwen4": "推論や長文の読み取りに",
   "models.description.gemma": "温かみのある会話、自然な語の出力",
   "models.description.lfm": "最も軽快で高速に動作する、画像は非対応",
   "models.description.clover": "会話能力と知能のバランスがよい",

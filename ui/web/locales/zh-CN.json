@@ -646,6 +646,7 @@
   "models.reconnecting": "重新连接中",
   "models.deleting": "正在删除…",
   "models.description.qwen": "最通用，TinyStrata 的默认模型",
+  "models.description.qwen4": "适合推理和长文档阅读",
   "models.description.gemma": "温暖的对话与自然的语言表达",
   "models.description.lfm": "最轻快、速度最快，不支持图片",
   "models.description.clover": "对话与推理能力均衡",

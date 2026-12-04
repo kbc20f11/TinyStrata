@@ -666,6 +666,7 @@
   "models.reconnecting": "Reconnecting",
   "models.deleting": "Deleting…",
   "models.description.qwen": "Most versatile, TinyStrata's default model",
+  "models.description.qwen4": "For reasoning and long documents",
   "models.description.gemma": "Warm conversation and natural language",
   "models.description.lfm": "Fastest and most responsive, no image support",
   "models.description.clover": "Balanced conversation and reasoning",

@@ -102,6 +102,53 @@ class LauncherUpgradeTests(unittest.TestCase):
             launcher.save_settings()
             self.assertEqual(launch.read_json(launcher.state_dir / "settings.json")["model_family"], "tiel")
 
+    def test_qwen4_cli_standalone_profile_passes_vision_choice_and_records_its_own_process(self):
+        self.launcher.save_settings()  # Existing profile saves its own API port.
+        for selected in ("qwen4", "qwen4-35b-a3b"):
+            for mode in (None, "gpu", "cpu", "no"):
+                with self.subTest(selected=selected, vision=mode):
+                    args = argparse.Namespace(api_port=None, port=19191, model_family=selected,
+                                              backend="cuda", vision=mode)
+                    item = launch.Launcher(args, self.source, self.work)
+                    config = launch.profile_path(item.runtime, item.family, item.backend)
+                    self.assertEqual(item.family, "qwen4")
+                    self.assertEqual(item.api_port, 18087)
+                    self.assertEqual(config.name, "config-qwen4.json")
+                    child = mock.Mock()
+                    child.wait.return_value = 0
+                    with mock.patch.object(item, "spawn", return_value=child) as spawn:
+                        item.prepare_api(config)
+                    arguments = spawn.call_args.args[1]
+                    self.assertEqual(arguments[arguments.index("--port") + 1], "18087")
+                    if mode is None:
+                        self.assertNotIn("--vision", arguments)
+                    else:
+                        self.assertEqual(arguments[arguments.index("--vision") + 1], mode)
+        for name in ("requirements.txt", "run.py"):
+            (self.source / name).write_text("fixture", encoding="utf-8")
+        with mock.patch.object(launch, "process_started", return_value="created"):
+            item.save_api_process(argparse.Namespace(pid=123), config)
+        state = launch.read_json(item.runtime / "server-state-qwen4.json")
+        self.assertEqual((state["port"], state["config"]), (18087, str(config)))
+        self.assertFalse((item.runtime / "server-state.json").exists())
+
+    def test_qwen4_can_follow_an_explicit_or_saved_shared_api(self):
+        args = argparse.Namespace(api_port=18080, port=19191, model_family="qwen4", backend="cuda")
+        item = launch.Launcher(args, self.source, self.work)
+        item.save_settings()
+        restarted = launch.Launcher(argparse.Namespace(api_port=None, port=19191, model_family=None),
+                                    self.source, self.work)
+        self.assertEqual((restarted.family, restarted.api_port), ("qwen4", 18080))
+        health = {"status": "ok", "service": "tinystrata", "model": "qwen4-35b-a3b", "backend": "cuda"}
+        with mock.patch.object(launch, "port_occupied", return_value=True), \
+             mock.patch.object(launch, "request_json", return_value=health), \
+             mock.patch.object(restarted, "spawn") as spawn:
+            restarted.ensure_api(no_start=True)
+        spawn.assert_not_called()
+        for backend in ("hip", "sycl"):
+            with self.subTest(backend=backend), self.assertRaises(ValueError):
+                launch.Launcher(argparse.Namespace(**{**vars(args), "backend": backend}), self.source, self.work)
+
     def test_existing_tiel_api_is_followed_by_model_identity(self):
         health = {"status": "ok", "service": "strata", "model": "tiel-coder-35b-a3b", "loaded": True}
         with mock.patch.object(launch, "port_occupied", return_value=True), \

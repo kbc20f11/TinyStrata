@@ -652,6 +652,7 @@
   "models.reconnecting": "Reconnexion",
   "models.deleting": "Suppression…",
   "models.description.qwen": "Le plus polyvalent, modèle par défaut de TinyStrata",
+  "models.description.qwen4": "Pour le raisonnement et les documents longs",
   "models.description.gemma": "Conversation chaleureuse et langage naturel",
   "models.description.lfm": "Le plus rapide et réactif, sans prise en charge des images",
   "models.description.clover": "Équilibre entre conversation et raisonnement",

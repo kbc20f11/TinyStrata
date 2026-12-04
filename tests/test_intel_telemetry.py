@@ -311,6 +311,11 @@ assert.ok($("req-body").innerHTML.includes('colspan="9"'));
 renderMonitor({state: "idle"}, hw, {}, {}, history, null, [request], null, 1);
 assert.equal(($("req-body").innerHTML.match(/<td\b/g) || []).length, 9);
 assert.ok($("req-body").innerHTML.includes("50.0%"));
+renderAbout({kv: "int8", spec: 2, mtp_max: 0}, hw, {});
+assert.ok(output["facts-engine"].some(([name, value]) => name === "KV cache" && value.startsWith("INT8")));
+assert.ok(!output["facts-engine"].some(([name]) => name === "Speculation"));
+renderAbout({kv: "int8", spec: 4, mtp_max: 4}, hw, {});
+assert.ok(output["facts-engine"].some(([name]) => name === "Speculation"));
 '''
         # Keep the generated fixture off the Windows command line and allow
         # for slower process startup on hosted CI runners.

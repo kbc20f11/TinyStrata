@@ -15,19 +15,25 @@
       "Specialized in programming questions", "プログラミングの質問に特化"],
     ["inkling-2-mini", "Inkling 2 Mini", "Thinking Machines Lab", "inkling",
       "Strong at coding and tool use", "コーディングとツール利用に強い"],
+    ["qwen4-35b-a3b", "Qwen4 35B-A3B", "Qwen", "qwen4",
+      "For reasoning and long documents", "推論や長文の読み取りに", {icon: "qwen", catalogOnly: true}],
   ];
   const iconSources = {qwen: "web/model-logos/qwen.png", gemma: "web/model-logos/gemma.svg",
     lfm: "web/model-logos/liquid.png", clover: "web/model-logos/diffuspace.jpg", tiel: "web/model-icons.svg",
     inkling: "web/model-logos/thinking-machines.png"};
-  const MODELS = Object.freeze(definitions.map(([id, name, provider, mark, en, ja]) => Object.freeze({
-    id, name, provider,
-    descriptionKey: `models.description.${mark}`,
-    descriptionFallback: en,
-    summary: Object.freeze({en, ja}),
-    icon: mark,
-    iconSrc: iconSources[mark],
-    iconHref: iconSources[mark],
-  })));
+  const MODELS = Object.freeze(definitions.map(([id, name, provider, mark, en, ja, options = {}]) => {
+    const icon = options.icon || mark;
+    return Object.freeze({
+      id, name, provider,
+      descriptionKey: `models.description.${mark}`,
+      descriptionFallback: en,
+      summary: Object.freeze({en, ja}),
+      icon,
+      iconSrc: iconSources[icon],
+      iconHref: iconSources[icon],
+      catalogOnly: options.catalogOnly === true,
+    });
+  }));
   const byId = new Map(MODELS.map((model) => [model.id, model]));
   const get = (id) => byId.get(id) || null;
   function describe(id, language = "en") {

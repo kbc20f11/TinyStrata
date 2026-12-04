@@ -259,14 +259,18 @@ class ModelSwitcher:
                 return True
         return False
 
-    def prepare_download(self, model, path, projector=None, assistant=None):
+    def prepare_download(self, model, path, projector=None, assistant=None, *, engram=None):
         """Prepare files/profile only, serialized with switches and profile publication."""
         with self._lock:
             self._open(allow_update=True)  # Finish already accepted work during an update's drain.
             profile = self.profiles.get(model)
             if getattr(self, '_intel', False):
                 self._validate_intel_runtime(model)
-            extra = {'assistant': assistant, 'assistant_verified': True} if profile.arch == 'gemma4' else {}
+            extra = {}
+            if profile.arch == 'gemma4':
+                extra.update(assistant=assistant, assistant_verified=True)
+            if profile.arch == 'qwen4exp':
+                extra.update(engram=engram, engram_verified=True)
             return self.profiles.prepare(model, model_path=path, projector=projector,
                                          projector_verified=True, **extra)
 
@@ -710,7 +714,7 @@ class ModelSwitcher:
         if exe is None:
             raise ValueError('the selected model engine has not been built')
         want_vision = profile.arch in ('qwen35moe', 'gemma4', 'clover_moe') and cfg.get('vision_mode', 'gpu') != 'no'
-        if cfg.get('vision_download_required') or (want_vision and not cfg.get('vision')):
+        if profile.arch != 'qwen4exp' and (cfg.get('vision_download_required') or (want_vision and not cfg.get('vision'))):
             raise ValueError('the image projector or vision executable is missing; download or build image support first')
         from serve.intel_gemma_mtp import configured as gemma_mtp_configured
         if cfg.get('assistant_download_required') and not gemma_mtp_configured(cfg):
@@ -997,13 +1001,20 @@ class ModelSwitcher:
                     self._finished = time.time()
 
     def _downloader(self, model):
-        if model in self._downloads:
-            return self._downloads[model]
         from serve.model_download import (FixedGemma4BundleDownloader, FixedModelBundleDownloader, FixedModelDownloader,
+                                          FixedQwen4BundleDownloader,
                                           manifest_for_arch, projector_for_arch)
-        from serve.model_setup import model_path
+        current = self._downloads.get(model)
+        if current is not None and not isinstance(current, FixedQwen4BundleDownloader):
+            return current
+        from serve.model_setup import model_path, prepare_qwen4_pack
         profile = self.profiles.get(model)
         cfg = profile.config
+        qwen4_vision = cfg.get('vision_mode') in ('cpu', 'gpu')
+        if current is not None:
+            if current.running or current.vision == qwen4_vision:
+                return current
+            current.close()
         self._validate_intel_runtime(model)
         artifact = manifest_for_arch(profile.arch, profile.id)
         projector_artifact = projector_for_arch(profile.arch, profile.id)
@@ -1015,8 +1026,20 @@ class ModelSwitcher:
             # selected model and native processes are changed by start().
             self.prepare_download(model, path, projector, assistant)
 
+        def prepared_qwen4(path, engram, projector=None):
+            # The conversion runs without the controller lock. Only publishing
+            # its completed profile needs serialization with other model operations.
+            prepare_qwen4_pack(cfg, profile.path, path, engram, verified=True)
+            if projector is not None:
+                self.prepare_download(model, path, projector=projector, engram=engram)
+            else:
+                self.prepare_download(model, path, engram=engram)
+
         from serve.intel_gemma_mtp import wants_assistant
-        if cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and cfg.get('vision_mode', 'no') != 'no':
+        if profile.arch == 'qwen4exp':
+            manager = FixedQwen4BundleDownloader(directory, on_ready=prepared_qwen4, vision=qwen4_vision,
+                                                existing_paths=(existing,) if existing is not None else ())
+        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and cfg.get('vision_mode', 'no') != 'no':
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             assistant = cfg.get('draft_model')
             manager = FixedGemma4BundleDownloader(directory, on_ready=prepared,
@@ -1080,11 +1103,11 @@ class ModelSwitcher:
                 if any(name != target and self._download_active(name) for name in self._downloads):
                     raise ModelControlError(409, 'another model download is running; wait for it first')
             manager = self._downloader(target)
-            if self._intel and not manager.running:
+            profile = self.profiles.get(target)
+            if (self._intel or profile.arch == 'qwen4exp') and not manager.running:
                 from serve.model_download import FixedModelDownloader
                 from serve.model_library import inventory
                 if isinstance(manager, FixedModelDownloader):
-                    profile = self.profiles.get(target)
                     management = inventory(profile, ()).management
                     managed = management['source'] == 'managed' and management['delete_reason'] != 'unsafe_path'
                     directory = profile.path.parent.resolve() / 'model-files' if managed else None
