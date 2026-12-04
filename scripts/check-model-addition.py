@@ -3,6 +3,7 @@
 import argparse
 from io import BytesIO
 import json
+from math import isfinite
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -49,6 +50,33 @@ def check_report(root, value, field):
         raise ValueError(f"{field} points to a missing or uncommitted report: {path}")
 
 
+def check_kv_comparison(root, comparison):
+    if not isinstance(comparison, dict):
+        raise ValueError("kv_comparison must contain measured FP8 and INT8 results")
+    check_report(root, comparison.get("report"), "kv_comparison.report")
+    hardware = comparison.get("hardware")
+    if not isinstance(hardware, str) or not hardware.strip():
+        raise ValueError("kv_comparison.hardware must identify the GPU used for both runs")
+
+    for kv in ("fp8", "int8"):
+        result = comparison.get(kv)
+        if not isinstance(result, dict):
+            raise ValueError(f"kv_comparison.{kv} must contain measured throughput and a quality outcome")
+        for metric in ("generation_tok_s", "prefill_4k_tok_s", "prefill_16k_tok_s"):
+            value = result.get(metric)
+            finite = type(value) is int or (type(value) is float and isfinite(value))
+            if not finite or value <= 0:
+                raise ValueError(f"kv_comparison.{kv}.{metric} must be a finite positive number")
+        if result.get("quality") not in ("pass", "regression"):
+            raise ValueError(f"kv_comparison.{kv}.quality must be pass or regression")
+
+    selected = comparison.get("selected_default")
+    if selected not in ("fp8", "int8"):
+        raise ValueError("kv_comparison.selected_default must be fp8 or int8")
+    if comparison[selected]["quality"] != "pass":
+        raise ValueError("kv_comparison.selected_default must pass the quality checks")
+
+
 def check_evidence(root, model):
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", model):
         raise ValueError(f"unsupported managed model ID: {model!r}")
@@ -61,7 +89,7 @@ def check_evidence(root, model):
     for field in ("native_gpu", "output_quality", "benchmark"):
         check_report(root, data.get(field), field)
     if "kv_comparison" in data:
-        check_report(root, data["kv_comparison"], "kv_comparison")
+        check_kv_comparison(root, data["kv_comparison"])
     if "kv_deferral" in data:
         if not isinstance(data["kv_deferral"], str) or not DEFERRAL.fullmatch(data["kv_deferral"]):
             raise ValueError("kv_deferral must link directly to the TinyStrata maintainer's issue comment or PR review")

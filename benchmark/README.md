@@ -254,11 +254,17 @@ When a PR adds a model to the managed catalog, commit `benchmark/model-additions
   "native_gpu": "benchmark/results/example-model.md",
   "output_quality": "benchmark/results/example-model.md",
   "benchmark": "benchmark/results/example-model.md",
-  "kv_comparison": "benchmark/results/example-model.md"
+  "kv_comparison": {
+    "report": "benchmark/results/example-model.md",
+    "hardware": "RTX PRO 4000 Blackwell SFF 24 GB",
+    "fp8": {"generation_tok_s": 95, "prefill_4k_tok_s": 1200, "prefill_16k_tok_s": 900, "quality": "pass"},
+    "int8": {"generation_tok_s": 90, "prefill_4k_tok_s": 1120, "prefill_16k_tok_s": 825, "quality": "pass"},
+    "selected_default": "fp8"
+  }
 }
 ```
 
-Record the actual hardware, build and model revisions, native telemetry, checked outputs, and current benchmark results. Compare FP8 with INT8 on compatible hardware at matched settings and explain the selected default, including its speed, memory and output trade-offs. List any build-only coverage or outstanding checks. Add `kv_deferral` with a direct link to a TinyStrata maintainer's issue comment or PR review when the maintainer explicitly approves carrying some or all of the FP8 comparison forward. CI checks the presence and references of these records. The reviewer evaluates the results and the deferral.
+Replace the example figures with measured generation and 4K/16K prefill speeds in tokens per second for both KV formats. Set each quality outcome to `pass` or `regression`. The selected default must pass the quality checks. In the linked report, record the actual hardware, build and model revisions, native telemetry, checked outputs, and the speed, memory and output trade-offs under matched settings. List any build-only coverage or outstanding checks. Add `kv_deferral` with a direct link to a TinyStrata maintainer's issue comment or PR review when the maintainer explicitly approves carrying some or all of the FP8 comparison forward. CI checks the recorded values and references. The reviewer evaluates the results and the deferral.
 
 ## 日本語
 
@@ -288,7 +294,7 @@ $python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.
 
 ### 管理対象モデルの追加
 
-モデルを追加するPRには、正規のモデルIDを使った `benchmark/model-additions/<model-id>.json` を含めます。実GPUでの動作、出力品質、現行のベンチ結果、FP8とINT8の比較を記録してください。比較の一部または全部を延期する承認がある場合は、メンテナーのコメントやPRレビューの直接リンクを `kv_deferral` に指定します。CIは記録と参照先の有無を確認し、レビューで結果と延期の判断を確認します。[記録の書式](#new-managed-models) · [モデル追加チェックリスト](https://github.com/kbc20f11/TinyStrata/issues/30)
+モデルを追加するPRには、正規のモデルIDを使った `benchmark/model-additions/<model-id>.json` を含めます。実GPUでの動作、出力品質、現行のベンチ結果に加え、FP8とINT8それぞれの生成・4K入力・16K入力の実測速度、品質判定、採用する既定値を記録します。比較の一部または全部を延期する承認がある場合は、メンテナーのコメントやPRレビューの直接リンクを `kv_deferral` に指定します。CIは記録の値と参照先を確認し、レビューで測定結果と延期の判断を確認します。[記録の書式](#new-managed-models) · [モデル追加チェックリスト](https://github.com/kbc20f11/TinyStrata/issues/30)
 
 ### 実行方法
 
