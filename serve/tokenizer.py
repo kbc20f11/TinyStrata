@@ -111,7 +111,7 @@ INKLING_O200K_PATTERN = (
     r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
 SPACE = "\u2581"
-PRE_PATTERNS = {"qwen35": QWEN35_PATTERN, "qwen2": QWEN2_PATTERN,
+PRE_PATTERNS = {"qwen35": QWEN35_PATTERN, "qwen4": QWEN35_PATTERN, "qwen2": QWEN2_PATTERN,
                 "lfm2": LFM2_PATTERN, "gemma4": GEMMA4_PATTERN, "gpt-4o": GPT4O_PATTERN,
                 "o200k": INKLING_O200K_PATTERN}
 
@@ -133,7 +133,8 @@ class Tokenizer:
         self.eos_token_id = self.special_ids.get("tokenizer.ggml.eos_token_id")
         self.add_bos_token = pre == "lfm2" if add_bos_token is None else bool(add_bos_token)
         self.add_eos_token = bool(add_eos_token)
-        self.ignore_merges = pre in ("lfm2", "o200k") if ignore_merges is None else bool(ignore_merges)
+        # Qwen4's GGUF uses the Qwen3.5 split pattern and prefers whole vocab pieces.
+        self.ignore_merges = pre in ("lfm2", "o200k", "qwen4") if ignore_merges is None else bool(ignore_merges)
         self.pre_pattern = PRE_PATTERNS[pre]
         self.template_tokens = {name: tokens[index] for name, index in
                                 (("bos_token", self.bos_token_id), ("eos_token", self.eos_token_id))
