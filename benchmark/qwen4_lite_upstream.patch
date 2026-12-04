@@ -203,10 +203,48 @@ index 2479c2179..033b9d982 100644
                      // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
                      const bool f32_inject = hc_q8_inject_env() && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index cb4752323..7f5baaca1 100644
+index cb4752323..0a5a2462d 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
-@@ -11660,6 +11660,16 @@ int main(int argc, char** argv) {
+@@ -8285,7 +8285,23 @@ int main(int argc, char** argv) {
+ #endif
+     // the draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the batch
+     // slots' draft-KV copies use this one too
+-    static const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;
++    const bool q4_lite_mtp = !o.mtp.empty() && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0;
++    const char* q4_mtp_sample_env = std::getenv("TINYSTRATA_QWEN4_MTP_SAMPLE");
++    const bool q4_mtp_sample = q4_lite_mtp && q4_mtp_sample_env && q4_mtp_sample_env[0] == '1';
++    const bool q4_mtp_coupled = q4_mtp_sample && !strata::core::spec_prob_env();
++    if (q4_lite_mtp && (!native_pack || multi_gpu || !stages.empty() || o.batch > 0 ||
++                        o.pipeline_windows > 0 || o.suffix_draft > 0 || o.lookup_chain > 0 ||
++                        o.draft == "dflash2" || o.draft_auto)) {
++        std::fprintf(stderr, "strata generate: Qwen4 MTP currently requires one native GPU and the MTP drafter alone\n");
++        return 2;
++    }
++    static const strata::core::ModelGeometry draft_geometry = q4_lite_mtp ? g : strata::core::kCompiledGeometry;
++    const auto dense_draft_rows = [&](int64_t cell, int64_t rows) {
++        return q4_lite_mtp ? std::clamp<int64_t>(g.idx_top_k - cell, 0, rows) : rows;
++    };
++    const auto draft_prompt_cells = [&](int64_t cells) {
++        return q4_lite_mtp ? std::min(cells, g.idx_top_k) : cells;
++    };
+     std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;
+     // KVA (0.2.7: opt-in with STRATA_KVA=1; unset is the exact 0.2.6 path): what only the engine knows.  A layer split and
+     // the batch slots read their prompts in pieces and in stages, which the one-device, one-cold-read rule of the
+@@ -8371,9 +8387,10 @@ int main(int argc, char** argv) {
+             std::fprintf(stderr, "strata generate: --mtp is ignored without --spec T (T >= 2)\n");
+             o.mtp.clear();
+         }
+-        if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
++        if (!o.mtp.empty()) mtp.set_prompt_len(draft_prompt_cells((int64_t) o.tokens.size()));
+         if (!o.mtp.empty()) {
+-        mtp.set_hnorm_per_stream(o.mtp_hnorm_stream);   // --mtp-hnorm stream (opt-in), before any capture
++        // Qwen4's packed nextn.hnorm scales four separately normalized HC streams.
++        mtp.set_hnorm_per_stream(q4_lite_mtp || o.mtp_hnorm_stream);
+         mtp.set_q4(o.mtp_q4 == "all" || o.mtp_q4 == "proj", o.mtp_q4 == "all" || o.mtp_q4 == "head");   // before load
+         if (!o.mtp_draft_vocab.empty()) mtp.set_draft_vocab(o.mtp_draft_vocab);
+         }
+@@ -11660,6 +11677,16 @@ int main(int argc, char** argv) {
          std::vector<strata::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
          int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
      } kvg;
@@ -223,7 +261,7 @@ index cb4752323..7f5baaca1 100644
      // Pools made elastic at session init map only their first cells, so they grow whenever the session is elastic: a
      // cache that cannot give slots (no VMM range, residency table or expert source, or a top at or under the floor)
      // only means the K/V grows from new VRAM (kv_grow_rules.hpp).  Before, such a start left the pools at their first
-@@ -11673,6 +11683,8 @@ int main(int argc, char** argv) {
+@@ -11673,6 +11700,8 @@ int main(int argc, char** argv) {
          if (!kvg.on) return;
          kvg.top = kvg.lo = top;
          kvg.cells = strata::core::qsa_kv_elastic_cells();
@@ -232,7 +270,7 @@ index cb4752323..7f5baaca1 100644
          if (const char* v = std::getenv("STRATA_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
          if (!kvg.from_cache) return;
          // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
-@@ -11689,13 +11701,35 @@ int main(int argc, char** argv) {
+@@ -11689,13 +11718,35 @@ int main(int argc, char** argv) {
      auto kvg_ensure = [&](int64_t cells, const std::function<void()>& quiesce) -> bool {
          if (!kvg.on || cells <= kvg.cells) return true;
          const int64_t target = strata::core::kv_grow_target(cells, kvg.step, o.max_context);
@@ -270,7 +308,7 @@ index cb4752323..7f5baaca1 100644
              strata::core::VmmRange& r = *xcache.vmm_range();
              const uint64_t G = strata::core::vmm_granularity();
              std::vector<int32_t> owner;   // slot -> residency index
-@@ -11772,14 +11806,7 @@ int main(int argc, char** argv) {
+@@ -11772,14 +11823,7 @@ int main(int argc, char** argv) {
                  return false;
              }
          }
@@ -286,7 +324,7 @@ index cb4752323..7f5baaca1 100644
          // STRATA_PARK_VRAM_MIB: the parked conversations' VRAM copies of their K/V give way to the K/V itself
          if (!ok && strata::core::conversation_park_vram_release_all() > 0) {
              (void) cudaGetLastError();
-@@ -11793,10 +11820,12 @@ int main(int argc, char** argv) {
+@@ -11793,10 +11837,12 @@ int main(int argc, char** argv) {
                       (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
                       (long long) gave, (long long) moved, (long long) (kvg.lo + (xcache.slots() - kvg.top)),
                       (long long) xcache.slots(),
@@ -300,7 +338,7 @@ index cb4752323..7f5baaca1 100644
          return ok;
      };
      // A request that needs far fewer cells than the K/V holds gives the rest back: the slots refill with the
-@@ -11868,6 +11897,7 @@ int main(int argc, char** argv) {
+@@ -11868,6 +11914,7 @@ int main(int argc, char** argv) {
          ++kvg.trims;
          std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
                               "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
@@ -308,15 +346,140 @@ index cb4752323..7f5baaca1 100644
          return true;
      };
      // ---- the resident RAM mode (--resident-experts / --resident-cpu-experts): the experts the GPU cache does not
-@@ -16362,6 +16392,7 @@ int main(int argc, char** argv) {
+@@ -14913,12 +14960,13 @@ int main(int argc, char** argv) {
+             for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
+             // E-9: batched through the prompt path when it can (a layer split: only with STRATA_SPLIT_MTP_BATCH=1)
+             bool batched = false;
++            const int64_t draft_rows = dense_draft_rows(p0, T);
+             const strata::program::draft_kv::Plan dkv = strata::program::draft_kv::plan(
+-                use_mtp, multi_gpu, split_mtp_batch && !mtp_first, strata::core::native_embed() != nullptr);
++                use_mtp && draft_rows > 0, multi_gpu, split_mtp_batch && !mtp_first, strata::core::native_embed() != nullptr);
+             if (dkv.try_batched || dkv.why != nullptr) {
+                 strata::prefill::Prefill& dsp = multi_gpu ? stages.back()->sp : sp;   // the drafter's stage
+                 const char* why = dkv.why;
+-                if (dkv.try_batched) batched = dsp.draft_kv(mtp, R_rows, nxt.data(), T, p0, e, &why);
++                if (dkv.try_batched) batched = dsp.draft_kv(mtp, R_rows, nxt.data(), draft_rows, p0, e, &why);
+                 if (multi_gpu) {   // once per process: what this env did
+                     static bool said = false;
+                     if (!said && (batched || (e.empty() && why != nullptr))) {
+@@ -14932,7 +14980,8 @@ int main(int argc, char** argv) {
+                     }
+                 }
+             }
+-            if (!e.empty() || (use_mtp && !batched && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
++            if (!e.empty() || (use_mtp && draft_rows > 0 && !batched &&
++                !mtp.prefill(R_rows, nxt.data(), draft_rows, p0, e))) return false;
+ #if defined(STRATA_HAVE_DFLASH2)
+             if (use_df2) {
+                 std::vector<int32_t> tk((size_t) T);
+@@ -16362,6 +16411,11 @@ int main(int argc, char** argv) {
                                         " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
                                         " batch_groups=" + std::to_string(o.batch_groups) +
                                         " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
-+            if (q4_managed) std::printf("INFO vision=%d\n", o.vision ? 1 : 0);
++            if (q4_managed) {
++                const int mtp_rows = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
++                std::printf("INFO vision=%d mtp=%d\n", o.vision ? 1 : 0,
++                            use_mtp ? std::max(0, mtp_rows - 1) : 0);
++            }
              if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
                  auto& M = strata::core::manifest::instance();
                  M.engine("version", STRATA_VERSION);
-@@ -23710,6 +23741,8 @@ int main(int argc, char** argv) {
+@@ -17168,7 +17222,7 @@ int main(int argc, char** argv) {
+                     !strata::core::conversation_kv_restore(image, mtp.kv_state(), draft_geometry, upto, false, e) ||
+                     cudaDeviceSynchronize() != cudaSuccess)
+                     return false;
+-                mtp.set_prompt_len(upto);
++                mtp.set_prompt_len(draft_prompt_cells(upto));
+             }
+             return true;
+         };
+@@ -20299,7 +20353,7 @@ int main(int argc, char** argv) {
+             if (use_mtp && resume > 0 && reread_to <= 0) mtp.kv_restore(resume);
+             tr("request", n, geni ? 1 : 0);
+             req_times = ReqTimes{};
+-            if (use_mtp) mtp.set_prompt_len(n);
++            if (use_mtp) mtp.set_prompt_len(draft_prompt_cells(n));
+             // KVA: the draft layer's first real cell for the state this request continues from (0 for a cold read - the
+             // first segment raises it if KVA approximates it - and for any state no KVA read produced)
+             if (use_mtp && mtp.cell_floor_enabled())
+@@ -20601,7 +20655,9 @@ int main(int argc, char** argv) {
+                     }();
+                     if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
+                         return false;
+-                    if (!ver.commit(T, e) || (use_mtp && !mtp.prefill(ver.final_R_all(), nxt.data(), T, q, e))) return false;
++                    const int64_t draft_rows = dense_draft_rows(q, T);
++                    if (!ver.commit(T, e) || (use_mtp && draft_rows > 0 &&
++                        !mtp.prefill(ver.final_R_all(), nxt.data(), draft_rows, q, e))) return false;
+ #if defined(STRATA_HAVE_DFLASH2)
+                     if (use_df2) {
+                         const float* tp = df2_win_taps((int) T, e);
+@@ -21560,8 +21616,17 @@ int main(int argc, char** argv) {
+             }
+             ver.set_sampling(req_sp);
+             if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
+-            if (use_mtp) mtp.set_draft_sampling(req_sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
+-            const bool gated_proposal = use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
++            if (use_mtp && (!q4_lite_mtp || req_sp.greedy || q4_mtp_coupled)) mtp.set_draft_sampling(req_sp);
++            // A dense prefix below the QSA selection budget includes every cell. Beyond it
++            // and for image positions, use causal generation until the drafter has those paths.
++            // Sampled trials retain the target's position-keyed draws and compare candidates
++            // by exact token match. The draft may use the same draws with coupled sampling;
++            // the separate probabilistic acceptance rule is excluded from Qwen4 trials.
++            const auto can_draft_at = [&](int64_t cell) {
++                return draft_on && (!q4_lite_mtp ||
++                    ((req_sp.greedy || q4_mtp_sample) && req_imgs.empty() && cell <= g.idx_top_k - S_mtp));
++            };
++            const bool gated_proposal = !q4_lite_mtp && use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
+                 gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && n_stages == 1 && !multi_gpu && drive.d.remote_count == 0,
+                                       o.lookup_chain, o.adapt_swaps, req_pcie_frac != 0.0 || o.pcie_frac_auto, spec_cost || req_df2, S,
+                                       req_spec_min_p);
+@@ -22836,11 +22901,13 @@ int main(int argc, char** argv) {
+                     T = proposal.T; from_sfx = proposal.from_sfx;
+                     if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
+                 } else {
+-                    T = draft_on ? S_mtp : 1;   // no drafter: one token a round unless a lookup draft fires
++                    const bool draft_here = can_draft_at(p);
++                    T = draft_here ? S_mtp : 1;   // no drafter: one token a round unless a lookup draft fires
+                     {   // the window rule of this request's ACTIVE source (spec/window_rule.hpp), as in the CLI loop: the MTP chain's cost rule
+                         // and probabilities do not govern DFlash2's candidates, though the MTP may stay loaded beside it
+                         strata::spec::WindowRuleIn wr;
+-                        wr.use_mtp = use_mtp; wr.draft_on = draft_on; wr.df2_active = req_df2; wr.spec_cost = spec_cost; wr.first_window = first_window;
++                        wr.use_mtp = use_mtp && (!q4_lite_mtp || draft_here);
++                        wr.draft_on = draft_here; wr.df2_active = req_df2; wr.spec_cost = spec_cost; wr.first_window = first_window;
+                         wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
+                         wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
+                         T = strata::spec::choose_window(wr);
+@@ -23216,7 +23283,8 @@ int main(int argc, char** argv) {
+                     break;
+                 }
+                 // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
+-                if (merged && use_mtp && !mtp.prefill(ver.final_R_all(), window.data() + 1, T - 1, p, err)) {
++                const int64_t merged_draft_rows = merged && use_mtp ? dense_draft_rows(p, T - 1) : 0;
++                if (merged_draft_rows > 0 && !mtp.prefill(ver.final_R_all(), window.data() + 1, merged_draft_rows, p, err)) {
+                     if (adapt_thr.joinable()) adapt_thr.join();
+                     std::printf("ERR %s\n", err.c_str());
+                     return 1;
+@@ -23276,9 +23344,16 @@ int main(int argc, char** argv) {
+                 }
+ #endif
+                 const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
+-                const bool drafted = !draft_on || eos || produced_n >= cap_now() ||
+-                                     (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) req_spec_min_p,
+-                                                                               nullptr, gated_proposal ? &generation : nullptr));
++                const bool draft_next = !eos && produced_n < cap_now() && can_draft_at(p + a + 1);
++                // Preserve short cached prefixes for a later greedy request, including the tail
++                // of a finished turn. Only real committed rows enter this upkeep.
++                const int64_t draft_kv_rows = q4_lite_mtp && !merged && !draft_next
++                    ? dense_draft_rows(p, a + 1) : 0;
++                const bool drafted = draft_next
++                    ? (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a))
++                               : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(),
++                                                (float) req_spec_min_p, nullptr, gated_proposal ? &generation : nullptr))
++                    : (draft_kv_rows == 0 || mtp.prefill(ver.final_R_all(), outv.data(), draft_kv_rows, p, err));
+                 {
+                     const Clock::time_point tw3 = Clock::now();
+                     auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };
+@@ -23710,6 +23785,8 @@ int main(int argc, char** argv) {
                  std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
                               (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -325,6 +488,91 @@ index cb4752323..7f5baaca1 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                          "experts_streamed=%lld\n",
                          (long long) produced_n,
+@@ -24281,8 +24358,9 @@ int main(int argc, char** argv) {
+                 // cell i pairs R_i with the token at i + 1 (every such token is in the prompt)
+                 std::vector<int32_t> nxt((size_t) T);
+                 for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) o.tokens[(size_t) (p0 + t + 1)];
+-                if (prefill.draft_kv(mtp, R_rows, nxt.data(), T, p0, e)) return true;   // E-9
+-                return e.empty() && mtp.prefill(R_rows, nxt.data(), T, p0, e);
++                const int64_t draft_rows = dense_draft_rows(p0, T);
++                if (draft_rows == 0 || prefill.draft_kv(mtp, R_rows, nxt.data(), draft_rows, p0, e)) return true;
++                return e.empty() && mtp.prefill(R_rows, nxt.data(), draft_rows, p0, e);
+             };
+         }
+ #if defined(STRATA_HAVE_DFLASH2)
+@@ -24681,7 +24759,7 @@ int main(int argc, char** argv) {
+         const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
+         mem_mark("the verifier and the drafter's binding");
+         ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
+-        if (use_mtp) mtp.set_draft_sampling(sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
++        if (use_mtp && (!q4_lite_mtp || sp.greedy || q4_mtp_coupled)) mtp.set_draft_sampling(sp);
+         ver.set_split(o.spec_split);
+         // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
+         // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
+@@ -24977,12 +25055,15 @@ int main(int argc, char** argv) {
+         // generated token and the MTP's first cell); otherwise the token loop already did that.
+         bool first_window = native_pack;
+         const int S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
++        const auto can_draft_at = [&](int64_t cell) {
++            return draft_on && (!q4_lite_mtp || ((sp.greedy || q4_mtp_sample) && cell <= g.idx_top_k - S_mtp));
++        };
+ #if defined(STRATA_HAVE_DFLASH2)
+         const bool spec_uses_df2 = use_df2;
+ #else
+         const bool spec_uses_df2 = false;   // no DFlash2 drafter in this build (Metal)
+ #endif
+-        const bool gated_proposal = use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
++        const bool gated_proposal = !q4_lite_mtp && use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
+             gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && !multi_gpu && drive.d.remote_count == 0,
+                                   o.lookup_chain, o.adapt_swaps, o.pcie_frac != 0.0 || o.pcie_frac_auto,
+                                   spec_cost || spec_uses_df2 || !t_cycle.empty() || o.spec_corrupt > 0, o.spec, o.spec_min_p);
+@@ -24992,7 +25073,7 @@ int main(int argc, char** argv) {
+         strata::core::gated::Packet proposal;
+         {   // Non-native prefill already emitted x; draft_first(cell=p-1) samples at p.
+             const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p, o.max_context);
+-            if (use_mtp && !first_window &&
++            if (use_mtp && can_draft_at(p) && !first_window &&
+                 !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), (float) o.spec_min_p,
+                                  nullptr, gated_proposal ? &generation : nullptr)) {
+                 std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+@@ -25157,7 +25238,8 @@ int main(int argc, char** argv) {
+ #endif
+         retry_round:
+             strata::core::progress_at("spec loop: choosing the window", (int64_t) produced.size());
+-            int T = S_mtp;
++            const bool draft_here = can_draft_at(p);
++            int T = !q4_lite_mtp || draft_here ? S_mtp : 1;
+             policy.set_context(p);
+             bool from_sfx = false;
+             int sfx_match = 0;
+@@ -25175,14 +25257,16 @@ int main(int argc, char** argv) {
+             {   // the window rule of the round's ACTIVE source (spec/window_rule.hpp): the MTP chain's cost rule and probabilities do not
+                 // govern DFlash2's candidates, though the MTP may stay loaded beside it as the fallback (use_mtp)
+                 strata::spec::WindowRuleIn wr;
+-                wr.use_mtp = use_mtp; wr.draft_on = draft_on; wr.df2_active = spec_uses_df2; wr.spec_cost = spec_cost; wr.first_window = first_window;
++                wr.use_mtp = use_mtp && (!q4_lite_mtp || draft_here);
++                wr.draft_on = draft_here; wr.df2_active = spec_uses_df2; wr.spec_cost = spec_cost; wr.first_window = first_window;
+                 wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = o.spec_min_p;
+                 wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
+                 T = strata::spec::choose_window(wr);
+             }
+             if (first_window) T = 1;
+             std::copy(dprob.begin(), dprob.begin() + (std::ptrdiff_t) o.spec, dwin.begin());
+-            if (!t_cycle.empty() && !first_window) T = t_cycle[(size_t) (rounds % (int64_t) t_cycle.size())];
++            if (!t_cycle.empty() && !first_window && (!q4_lite_mtp || draft_here))
++                T = t_cycle[(size_t) (rounds % (int64_t) t_cycle.size())];
+             if (o.suffix_draft > 0 && !first_window) {
+                 const int k = sfx.propose(o.spec - 1, sbuf.data());
+                 sfx_match = sfx.last_match();
+@@ -25360,7 +25444,7 @@ int main(int argc, char** argv) {
+             }
+             generation = {};
+             const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
+-            const bool drafted = !draft_on || (int64_t) produced.size() >= max_new || draft_next(T, a);
++            const bool drafted = !can_draft_at(p + a + 1) || (int64_t) produced.size() >= max_new || draft_next(T, a);
+             if (adapt_thr.joinable()) adapt_thr.join();
+             if (!adapt_ok) return 1;
+             if (!drafted) {
 diff --git a/terminal/tools/iq_pack.py b/terminal/tools/iq_pack.py
 index 18a1983cf..05d72e439 100644
 --- a/terminal/tools/iq_pack.py

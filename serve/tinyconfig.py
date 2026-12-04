@@ -390,11 +390,12 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
         if cfg.get("backend", "cuda") != "cuda":
             raise ValueError("The Qwen4 integration currently requires CUDA")
         supported = {"--model", "--max-context", "--kv-type", "--chunk", "--vram-reserve-mib", "--cpu-threads",
-                     "--kv-grow", "--kv-whole", "--no-kv-grow", "--vision"}
+                     "--kv-grow", "--kv-whole", "--no-kv-grow", "--vision", "--mtp", "--draft-model"}
         if seen - supported:
             raise ValueError("Unsupported Qwen4 engine options: " + ", ".join(sorted(seen - supported)))
         if kv not in (None, "auto", "fp16", "int8"):
             raise ValueError("Qwen4 supports --kv-type auto, fp16 or int8")
+        qwen4.mtp_pack(cfg)
         context = config.value_of(cfg, "max_context")
         if context not in (None, "auto") and context > qwen4.CONTEXT_LIMIT:
             raise ValueError(f"Qwen4 currently supports at most {qwen4.CONTEXT_LIMIT} context tokens")
@@ -460,8 +461,8 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
             raise ValueError("Clover does not support --kv-type fp16")
     elif kv == "fp16":
         raise ValueError("Qwen3.6 does not support --kv-type fp16")
-    if arch not in ("gemma4", "inkling2_loop") and "--draft-model" in seen:
-        raise ValueError("--draft-model is supported by Gemma 4 and Inkling 2 Mini")
+    if arch not in ("gemma4", "inkling2_loop", qwen4.ARCH) and "--draft-model" in seen:
+        raise ValueError("--draft-model is supported by Gemma 4, Inkling 2 Mini and Qwen4")
     if config.value_of(cfg, "lookup_draft"):
         defaults = {"gemma4": GEMMA4_SAMPLING}.get(arch, DEFAULT_SAMPLING)
         temperature = (cfg.get("sampling") or {}).get("temperature", defaults["temperature"])

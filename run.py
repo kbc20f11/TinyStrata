@@ -308,7 +308,7 @@ def main() -> int:
     ap.add_argument("--model", type=Path, help="existing supported GGUF (the local header selects its model family)")
     ap.add_argument("--model-family", choices=("qwen36", "qwen3.6", "lfm2", "lfm2.5", "gemma4", "gemma-4", "clover", "tiel", "tiel-coder", "inkling2", "inkling-2-mini", "qwen4", "qwen4-35b-a3b"),
                     help="Select a model family with separate settings; Qwen3.6 is the default")
-    ap.add_argument("--draft-model", type=Path, help="Gemma 4 QAT assistant GGUF or Inkling 2 Mini DSpark checkpoint")
+    ap.add_argument("--draft-model", type=Path, help="Gemma 4 QAT assistant, Inkling 2 Mini DSpark checkpoint, or prepared Qwen4 MTP directory")
     ap.add_argument("--exe", type=Path, help="built tinystrata executable")
     ap.add_argument("--backend", choices=("auto", "cuda", "hip", "sycl"), default="auto",
                     help="GPU backend; Intel SYCL uses a separate model-specific config and runtime")

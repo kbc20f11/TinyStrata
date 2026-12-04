@@ -11,6 +11,8 @@ ARCH = "qwen4exp"
 MODEL = "qwen4-35b-a3b"
 CUDA_CAPABILITIES = {(8, 9), (12, 0)}
 CONTEXT_LIMIT = 262144
+MTP_MAX_DEPTH = 3
+MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 THINKING_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
                      "presence_penalty": 0.0, "repetition_penalty": 1.0}
 DIRECT_SAMPLING = {**THINKING_SAMPLING, "temperature": 0.7, "top_p": 0.80, "presence_penalty": 1.5}
@@ -60,6 +62,27 @@ def auto_context(total_vram: int | None) -> int:
     return CONTEXT_LIMIT
 
 
+def mtp_depth(cfg: dict) -> int:
+    depth = config.value_of(cfg, "mtp") or 0
+    if not 0 <= depth <= MTP_MAX_DEPTH:
+        raise ValueError("Qwen4 supports --mtp 0 through 3")
+    return depth
+
+
+def mtp_pack(cfg: dict) -> Path | None:
+    if mtp_depth(cfg) == 0:
+        return None
+    args = cfg["args"]
+    if "--draft-model" not in args[:-1]:
+        raise ValueError("Qwen4 MTP requires --draft-model DIRECTORY with a prepared Qwen4 MTP pack")
+    pack = Path(args[args.index("--draft-model") + 1]).expanduser()
+    if not pack.is_absolute():
+        pack = Path(cfg.get("cwd") or ".") / pack
+    if not all((pack / name).is_file() for name in MTP_PACK_FILES):
+        raise ValueError(f"The Qwen4 MTP pack is incomplete: {pack}")
+    return pack.resolve()
+
+
 def engine_args(cfg: dict) -> list[str]:
     args = cfg["args"]
     # These paths are populated after the model bundle and derived pack are verified.
@@ -70,11 +93,15 @@ def engine_args(cfg: dict) -> list[str]:
         reader = _device(cfg)
         context = auto_context(reader.read().get("mem_total") if reader is not None else None)
     chunk = config.value_of(cfg, "chunk")
+    depth = mtp_depth(cfg)
+    window = str(depth + 1 if depth else 2)
     command = ["--native", model, "--kv", "int8" if kv in (None, "auto") else kv,
                "--max-context", str(context),
                "--prefill", "auto:4096" if chunk in (None, "auto") else str(chunk),
-               "--expert-cache", "auto", "--spec", "2", "--suffix-draft", "0", "--lookup-chain", "0",
+               "--expert-cache", "auto", "--spec", window, "--suffix-draft", "0", "--lookup-chain", "0",
                "--ple-io", "direct", "--eos-ids", "248044,248046"]
+    if draft := mtp_pack(cfg):
+        command += ["--mtp", str(draft), "--mtp-max-t", window, "--mtp-hnorm", "stream"]
     if pack := cfg.get("qwen4_pack"):
         command += ["--pack", pack, "--expert-profile", str(Path(pack) / "expert-profile-40x256.bin")]
     if engram := cfg.get("qwen4_engram"):

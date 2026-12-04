@@ -73,11 +73,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qwen4_plan}")
 file(READ "${_qwen4_plan}" _qwen4_plan_json)
 string(JSON _qwen4_tool_count LENGTH "${_qwen4_plan_json}" qwen4_tools)
 math(EXPR _qwen4_last_tool "${_qwen4_tool_count} - 1")
+set(_qwen4_local_tools prepare_qwen4.py prepare_qwen4_mtp.py)
 set(_qwen4_tool_sources)
 set(_qwen4_tool_outputs)
 foreach(_qwen4_tool RANGE ${_qwen4_last_tool})
   string(JSON _qwen4_name GET "${_qwen4_plan_json}" qwen4_tools ${_qwen4_tool})
-  if(_qwen4_name STREQUAL "prepare_qwen4.py")
+  if(_qwen4_name IN_LIST _qwen4_local_tools)
     list(APPEND _qwen4_tool_sources "${CMAKE_CURRENT_LIST_DIR}/${_qwen4_name}")
   else()
     list(APPEND _qwen4_tool_sources "${_qwen4_source}/terminal/tools/${_qwen4_name}")
@@ -92,7 +93,7 @@ add_custom_command(OUTPUT "${_qwen4_exe}" ${_qwen4_tool_outputs}
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/qwen4-tools"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_qwen4_tool_sources} "${CMAKE_CURRENT_BINARY_DIR}/qwen4-tools"
   DEPENDS tinystrata-qwen4-native "${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX}"
-    "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4.py" "${_qwen4_manifest}"
+    "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4.py" "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4_mtp.py" "${_qwen4_manifest}"
   VERBATIM)
 add_custom_target(tinystrata-qwen4 ALL DEPENDS "${_qwen4_exe}" ${_qwen4_tool_outputs})
 

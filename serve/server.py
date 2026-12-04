@@ -4504,8 +4504,9 @@ class Service:
         engine = {"model": self.model, "max_context": self.reported_ctx(),
                   **dict(getattr(self.engine, "info", {}) or {})}
         if self.model == qwen4.MODEL and engine.get("experts") is not None:
-            engine.update(arch=qwen4.ARCH, expert_total=engine["experts"], mtp=0,
-                          lookup_draft=0, drafting="off")
+            mtp = engine.get("mtp", 0)
+            engine.update(arch=qwen4.ARCH, expert_total=engine["experts"], mtp=mtp,
+                          lookup_draft=0, drafting="mtp" if mtp else "off")
         if self.intel_context():
             # A retained INFO/known_ctx belongs to the released allocation.
             # READY of the currently loaded engine is the sole capacity source.

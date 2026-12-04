@@ -61,6 +61,36 @@ class Qwen4RuntimeTest(unittest.TestCase):
         self.assertIn("--no-kv-grow", args)
         self.assertEqual(child_env(cfg)["STRATA_KV_GROW"], "0")
 
+    def test_optional_mtp_uses_qwen4_pack_and_keeps_the_no_draft_default(self):
+        cfg = self.config()
+        with tempfile.TemporaryDirectory(prefix="Qwen4 検証-") as folder:
+            pack = Path(folder) / "ドラフト"
+            pack.mkdir()
+            for name in qwen4_runtime.MTP_PACK_FILES:
+                (pack / name).touch()
+            cfg["cwd"] = folder
+            cfg["args"] += ["--draft-model", pack.name, "--mtp", "0"]
+            for depth in range(4):
+                cfg["args"][-1] = str(depth)
+                with self.subTest(depth=depth), patch("serve.qwen4_runtime._device", return_value=None):
+                    validate(cfg, allow_uninstalled=True)
+                    args = engine_args(cfg)
+                    self.assertEqual(args[args.index("--spec") + 1], str(depth + 1 if depth else 2))
+                    self.assertEqual(args[args.index("--suffix-draft") + 1], "0")
+                    if depth:
+                        self.assertEqual(args[args.index("--mtp") + 1], str(pack.resolve()))
+                        self.assertEqual(args[args.index("--mtp-max-t") + 1], str(depth + 1))
+                        self.assertEqual(args[args.index("--mtp-hnorm") + 1], "stream")
+                    else:
+                        self.assertNotIn("--mtp", args)
+            cfg["args"][-1] = "4"
+            with self.assertRaisesRegex(ValueError, "0 through 3"):
+                validate(cfg, allow_uninstalled=True)
+            cfg["args"][-1] = "1"
+            (pack / "experts.bin").unlink()
+            with self.assertRaisesRegex(ValueError, "pack is incomplete"):
+                validate(cfg, allow_uninstalled=True)
+
     def test_native_high_is_not_translated_to_xhigh(self):
         svc = object.__new__(Service)
         svc.template_tokens = {}

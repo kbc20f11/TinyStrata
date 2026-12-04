@@ -224,7 +224,7 @@ def smoke_archive(archive: Path) -> None:
             raise ValueError("Model weights appeared inside the unpacked portable runtime")
         print("Verified the extracted API starts with Gemma unloaded under a Japanese path.")
         qwen4_tools = work / "build" / "qwen4-tools"
-        for name in ("prepare_qwen4.py", "iq_pack.py"):
+        for name in ("prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"):
             check = subprocess.run([command[0], "-B", str(qwen4_tools / name), "--help"],
                                    cwd=source, stdin=subprocess.DEVNULL, capture_output=True,
                                    timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
