@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from serve import qwen4_runtime
+from serve.backend import configure_backend
 from serve.frontend import openai_to_messages
 from serve.model_profiles import fresh_profile_defaults
 from serve.server import Service, child_env, engine_args
@@ -62,6 +63,44 @@ class Qwen4RuntimeTest(unittest.TestCase):
         self.assertIn("--no-kv-grow", args)
         self.assertEqual(child_env(cfg)["STRATA_KV_GROW"], "0")
 
+    def test_windows_hip_gate_reads_the_visible_rdna4_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / "tinystrata-qwen4.exe"
+            executable.write_bytes(b"amdhip64_7.dll")
+            tools = executable.parent / "qwen4-tools"
+            tools.mkdir()
+            for name in ("prepare_qwen4.py", "iq_pack.py"):
+                (tools / name).touch()
+            cfg = {**self.config(), "backend": "hip", "exe": str(executable), "hip_ordinal": 1}
+
+            def cards(env):
+                if env.get("HIP_VISIBLE_DEVICES") == "1":
+                    return [{"index": 0, "compute_capability": [12, 0], "mem_total": 16 << 30}]
+                return [{"index": 0, "compute_capability": [10, 3], "mem_total": 36 << 30}]
+
+            with patch("serve.qwen4_runtime.os", SimpleNamespace(name="nt", environ={})), \
+                    patch("serve.hip_runtime.runtime_environment", side_effect=lambda cfg, env: env), \
+                    patch("serve.windows_amd_telemetry.hip_cards", side_effect=cards), \
+                    patch("serve.qwen4_runtime.find_spec", return_value=object()):
+                qwen4_runtime.validate_runtime(cfg, executable)
+                validate(cfg, allow_uninstalled=True)
+                args = engine_args(cfg)
+                self.assertEqual(args[args.index("--max-context") + 1], "262144")
+                self.assertEqual(args[args.index("--kv") + 1], "int8")
+                self.assertEqual(args[args.index("--prefill") + 1], "auto")
+                for changed in ({"hip_ordinal": 0}, {"gpu": [0, 1]}, {"env": {"HIP_VISIBLE_DEVICES": "0"}}):
+                    with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "gfx1200/gfx1201"):
+                        qwen4_runtime.validate_runtime({**cfg, **changed}, executable)
+                executable.write_bytes(b"cudart64_13.dll")
+                self.assertFalse(qwen4_runtime.runtime_available(cfg, executable))
+
+    def test_hip_backend_preserves_the_qwen4_kv_contract(self):
+        cfg = configure_backend(self.config(), "hip", explicit_kv="fp16")
+        validate(cfg, allow_uninstalled=True)
+        self.assertEqual(configure_backend(cfg)["args"], cfg["args"])
+        with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
+            configure_backend(cfg, "hip", explicit_kv="fp8")
+
     def test_optional_mtp_uses_qwen4_pack_and_keeps_the_no_draft_default(self):
         cfg = self.config()
         with tempfile.TemporaryDirectory(prefix="Qwen4 検証-") as folder:
@@ -83,6 +122,14 @@ class Qwen4RuntimeTest(unittest.TestCase):
                     expected = "1" if depth == 1 else None
                     self.assertEqual(env.get("STRATA_Q4_ROUTER_FAST"), expected)
                     self.assertEqual(env.get("STRATA_ROUTE_WIN"), expected)
+                    with patch.dict(os.environ, {}, clear=True):
+                        hip_env = child_env({**cfg, "backend": "hip"})
+                        hip_override = child_env({**cfg, "backend": "hip", "env": {"STRATA_VERIFY_DEVICE_HITS": "0"}})
+                    self.assertNotIn("STRATA_Q4_ROUTER_FAST", hip_env)
+                    hip_expected = "1" if depth in (1, 2) else None
+                    self.assertEqual(hip_env.get("STRATA_ROUTE_WIN"), hip_expected)
+                    self.assertEqual(hip_env.get("STRATA_VERIFY_DEVICE_HITS"), "1" if depth == 1 else None)
+                    self.assertEqual(hip_override["STRATA_VERIFY_DEVICE_HITS"], "0")
                     if depth:
                         self.assertEqual(args[args.index("--mtp") + 1], str(pack.resolve()))
                         self.assertEqual(args[args.index("--mtp-max-t") + 1], str(depth + 1))

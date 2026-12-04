@@ -133,21 +133,22 @@ class LauncherUpgradeTests(unittest.TestCase):
         self.assertFalse((item.runtime / "server-state.json").exists())
 
     def test_qwen4_can_follow_an_explicit_or_saved_shared_api(self):
-        args = argparse.Namespace(api_port=18080, port=19191, model_family="qwen4", backend="cuda")
-        item = launch.Launcher(args, self.source, self.work)
-        item.save_settings()
-        restarted = launch.Launcher(argparse.Namespace(api_port=None, port=19191, model_family=None),
-                                    self.source, self.work)
-        self.assertEqual((restarted.family, restarted.api_port), ("qwen4", 18080))
-        health = {"status": "ok", "service": "tinystrata", "model": "qwen4-35b-a3b", "backend": "cuda"}
-        with mock.patch.object(launch, "port_occupied", return_value=True), \
-             mock.patch.object(launch, "request_json", return_value=health), \
-             mock.patch.object(restarted, "spawn") as spawn:
-            restarted.ensure_api(no_start=True)
-        spawn.assert_not_called()
-        for backend in ("hip", "sycl"):
-            with self.subTest(backend=backend), self.assertRaises(ValueError):
-                launch.Launcher(argparse.Namespace(**{**vars(args), "backend": backend}), self.source, self.work)
+        for backend in ("cuda", "hip"):
+            with self.subTest(backend=backend):
+                args = argparse.Namespace(api_port=18080, port=19191, model_family="qwen4", backend=backend)
+                item = launch.Launcher(args, self.source, self.work)
+                item.save_settings()
+                restarted = launch.Launcher(argparse.Namespace(api_port=None, port=19191, model_family=None,
+                                                                backend=backend), self.source, self.work)
+                self.assertEqual((restarted.family, restarted.api_port), ("qwen4", 18080))
+                health = {"status": "ok", "service": "tinystrata", "model": "qwen4-35b-a3b", "backend": backend}
+                with mock.patch.object(launch, "port_occupied", return_value=True), \
+                     mock.patch.object(launch, "request_json", return_value=health), \
+                     mock.patch.object(restarted, "spawn") as spawn:
+                    restarted.ensure_api(no_start=True)
+                spawn.assert_not_called()
+        with self.assertRaises(ValueError):
+            launch.Launcher(argparse.Namespace(**{**vars(args), "backend": "sycl"}), self.source, self.work)
 
     def test_existing_tiel_api_is_followed_by_model_identity(self):
         health = {"status": "ok", "service": "strata", "model": "tiel-coder-35b-a3b", "loaded": True}

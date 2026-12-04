@@ -357,8 +357,6 @@ class Launcher:
         if self.family not in PROFILES:
             choices = ", ".join(PROFILES)
             raise ValueError(f"Unknown saved model family; choose --model-family from {choices}")
-        if self.family == "qwen4" and self.backend == "hip":
-            raise ValueError("Qwen4 currently requires the CUDA runtime")
         default_api_port = 18085 if self.backend == "sycl" else 18087 if self.family == "qwen4" else 18080
         saved_qwen4 = saved_family in ("qwen4", "qwen4-35b-a3b")
         changes_qwen4_profile = args.model_family is not None and saved_qwen4 != (self.family == "qwen4")

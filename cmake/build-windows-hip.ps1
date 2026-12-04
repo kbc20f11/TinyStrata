@@ -88,7 +88,7 @@ foreach ($target in $architectures) {
 }
 
 $nativeBuild = Invoke-TinyStrataPortableBuild -SourceDirectory $repository -BuildDirectory $build `
-    -Backend hip -HipDirectory $sdk -HipArchitectures $archList -Parallel $Parallel
+    -Backend hip -HipDirectory $sdk -HipArchitectures $archList -Parallel $Parallel -Python $Python
 $tools = Find-TinyStrataBuildTools
 & $tools.CMake --install $build --config Release --prefix $native
 if ($LASTEXITCODE -ne 0) { throw 'TinyStrata native staging failed.' }
@@ -136,6 +136,13 @@ foreach ($name in $plan.binaries) {
     $binaries[$name] = [ordered]@{ architectures = $actual; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
 }
 
+$qwen4Tools = [ordered]@{}
+foreach ($name in $plan.qwen4_tools) {
+    $path = Join-Path $bin "qwen4-tools/$name"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required Qwen4 packer file missing: $name" }
+    $qwen4Tools[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 $runtime = Join-Path $native 'runtime'
 foreach ($path in $runtimeFiles.Keys) {
     $destination = Join-Path $runtime $path
@@ -169,6 +176,7 @@ $receipt = [ordered]@{
     architectures = $architectures
     rocm = $plan.rocm
     binaries = $binaries
+    qwen4_tools = $qwen4Tools
     runtime = $runtimeFiles
     runtime_wheels = $runtimeWheels
 } | ConvertTo-Json -Depth 5

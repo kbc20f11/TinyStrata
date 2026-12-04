@@ -560,8 +560,8 @@ def controlled_config(original, model, folder, port, cases, *, clover_mode='caus
     file, arch, name = model_definition(model)
     if original.get('arch', 'qwen35moe') != arch:
         raise ValueError(f'{file} does not select {arch}')
-    if model == 'qwen4' and (not application_defaults or original.get('backend', 'cuda') != 'cuda'):
-        raise ValueError('Qwen4 v3 requires a managed CUDA profile')
+    if model == 'qwen4' and (not application_defaults or original.get('backend', 'cuda') not in qwen4_runtime.BACKENDS):
+        raise ValueError('Qwen4 v3 requires a managed CUDA or Windows HIP profile')
     if clover_vision and (model != 'clover' or clover_mode == 'diffusion' or clover_accept != 'exact'):
         raise ValueError('Clover Vision requires causal or exact self-spec decoding')
     managed = {}
@@ -1215,7 +1215,7 @@ def render_report(report):
                  'gpu': 'The GPU Vision encoder stays resident throughout the text tests and the canonical image case.',
                  'cpu': 'The CPU Vision encoder stays resident throughout the text tests and the canonical image case.'}
                 .get(mode, ''))
-        lines[4:4] = [('Qwen4 uses the managed CUDA profile and canonical v3 workloads. ' + path).rstrip(), '']
+        lines[4:4] = [('Qwen4 uses the managed GPU profile and canonical v3 workloads. ' + path).rstrip(), '']
     if profile:
         details = (f'Clover profile: {profile["mode"]}, KV {profile["kv"]}, '
                    f'workers {profile["cpu_workers"]}, chunk {profile["chunk"]}, '

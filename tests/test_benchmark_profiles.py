@@ -97,7 +97,7 @@ class BenchmarkProfileMigration(unittest.TestCase):
         source = original('qwen4')
         source.update(backend='cuda', qwen4_engram='engram.gguf', qwen4_pack='pack',
                       reasoning_effort='xhigh', tokenizer='pack/tokenizer')
-        with self.assertRaisesRegex(ValueError, 'managed CUDA profile'):
+        with self.assertRaisesRegex(ValueError, 'managed CUDA or Windows HIP profile'):
             bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES)
         cfg = bench.controlled_config(source, 'qwen4', ROOT / 'unused', 18019, CASES,
                                       application_defaults=True)
@@ -108,6 +108,11 @@ class BenchmarkProfileMigration(unittest.TestCase):
         for expected in ('model.gguf', 'engram.gguf', 'dense.bin', 'expert-profile-40x256.bin', 'ready.json'):
             self.assertIn(expected, [path.name for path in paths])
         self.assertEqual(cfg['qwen4_pack'], str(ROOT / 'pack'))
+        hip_source = {**source, 'backend': 'hip', 'hip_ordinal': 1}
+        hip_cfg = bench.controlled_config(hip_source, 'qwen4', ROOT / 'unused', 18019, CASES,
+                                          application_defaults=True)
+        self.assertEqual((hip_cfg['backend'], hip_cfg['hip_ordinal']), ('hip', 1))
+        self.assertEqual(hip_cfg['args'], cfg['args'])
         request = bench.request_body('qwen4', 'text', 32, CASES, thinking=None, sampling=cfg['sampling'])
         self.assertNotIn('enable_thinking', request)
         self.assertNotIn('reasoning_effort', request)

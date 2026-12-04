@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -19,11 +20,11 @@ WORK = ROOT / "TinyStrata-work"
 HIP_BUILD = WORK / "build-hip"
 FAMILIES = {"qwen36": "qwen3.6-35b-a3b", "tiel": "tiel-coder-35b-a3b",
             "gemma4": "gemma-4-26b-a4b-it", "lfm2": "lfm2.5-24b-a2b",
-            "clover": "clover-35b-a3b-preview", "inkling2": "inkling-2-mini"}
+            "clover": "clover-35b-a3b-preview", "inkling2": "inkling-2-mini", "qwen4": "qwen4-35b-a3b"}
 ALIASES = {"qwen3.6": "qwen36", "tiel-coder": "tiel", "gemma-4": "gemma4",
-           "lfm2.5": "lfm2", "inkling-2-mini": "inkling2"}
+           "lfm2.5": "lfm2", "inkling-2-mini": "inkling2", "qwen4-35b-a3b": "qwen4"}
 HIP_ENGINES = {"gemma4": "tinystrata-gemma4.exe", "lfm2": "tinystrata-lfm2.exe",
-               "inkling2": "tinystrata-inkling2.exe"}
+               "inkling2": "tinystrata-inkling2.exe", "qwen4": "tinystrata-qwen4.exe"}
 
 
 def manifest(name: str) -> dict:
@@ -43,14 +44,30 @@ def verify_package(backend: str, expected: str | None) -> None:
         from portable_hip import recipe
         plan = recipe(APP)
         report = manifest("hip-build.json")
+        targets = ("gfx1200", "gfx1201")
+        engines = {"tinystrata.exe", "tinystrata-vision.exe", *HIP_ENGINES.values()}
+        qwen4 = HIP_ENGINES["qwen4"]
+        declared = set(plan["binaries"])
         if (report["revision"] != manifest("VERSION.json")["revision"]
-                or tuple(report["architectures"]) != ("gfx1200", "gfx1201")
-                or set(report["binaries"]) != {"tinystrata.exe", "tinystrata-vision.exe", *HIP_ENGINES.values()}):
+                or tuple(report["architectures"]) != targets
+                or declared not in (engines, engines - {qwen4})
+                or declared != set(report["binaries"])):
             raise ValueError("The AMD builds do not match the source revision and RDNA 4 targets")
         for name, info in report["binaries"].items():
             verify_file(HIP_BUILD / name, info["sha256"])
-        if set(plan["binaries"]) != set(report["binaries"]):
-            raise ValueError("The AMD runtime receipt does not cover the portable binaries")
+        if qwen4 in declared:
+            tools = report.get("qwen4_tools")
+            promised = plan.get("qwen4_tools", ())
+            required = {"prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"}
+            if (tuple(report["binaries"][qwen4].get("architectures", ())) != targets
+                    or not isinstance(tools, dict) or set(tools) != set(promised)
+                    or not required <= tools.keys()
+                    or any(not re.fullmatch(r"[a-z_0-9]+\.py", name) for name in tools)):
+                raise ValueError("The AMD build receipt does not cover the Qwen4 RDNA 4 engine and packers")
+            for name, expected_hash in tools.items():
+                verify_file(HIP_BUILD / "qwen4-tools" / name, expected_hash)
+        elif (HIP_BUILD / qwen4).exists():
+            raise ValueError("The AMD package contains an unverified Qwen4 engine")
     else:
         from portable_intel import verify_intel_package
         verify_intel_package(ROOT)
@@ -63,6 +80,8 @@ def hip_launch_args(family: str, gpu: int | None) -> list[str]:
     from portable_hip import AMD_TARGETS
 
     executable = HIP_BUILD / HIP_ENGINES.get(family, "tinystrata.exe")
+    if family == "qwen4" and not executable.is_file():
+        raise ValueError("Install a portable AMD package that includes Qwen4.")
     libraries = HIP_BUILD / "hip-sdk" / "bin"
     env = runtime_environment({"backend": "hip", "exe": executable, "lib_dirs": [str(libraries)]}, os.environ)
     adapters = {a["luid"] for a in dxgi_adapters()

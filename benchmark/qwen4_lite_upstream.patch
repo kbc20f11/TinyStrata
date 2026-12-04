@@ -790,3 +790,77 @@ diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/na
      if (ncols == 1) {   // 143-dense: one column (the plain q8_1 blocks, no interleaved copy); STRATA_MMVQ_IL_T1=0 turns it off
          if (!il_t1_on()) return 0;
          for (const Il1Arch& a : kIl1Arch)
+diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+--- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
++++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
+@@ -2101,6 +2101,10 @@ __device__ __forceinline__ void prompt_attn_wmma_body(const float* __restrict__
+                 s = wmma_f16(qh[kk], b, s);
+                 if constexpr (SPLIT) s = wmma_f16(ql[kk], b, s);
+             }
++            // the WMMA needs the whole wave: pin s here, so a store guard that only one half of the wave passes
++            // (G <= 8: rows 8..15 are all padding) cannot pull the WMMAs into that branch
++#pragma unroll
++            for (int i = 0; i < 8; ++i) asm volatile("" : "+v"(s[i]));
+ #pragma unroll
+             for (int i = 0; i < 8; ++i) if (!TR || PA_ROW(i, half) < G) S.part[warp][PA_ROW(i, half)][nt * 16 + col] = s[i] * cd.ksc[nt];
+         }
+diff --git a/engine/src/kernels/qsa_prompt_attn_parity.cpp b/engine/src/kernels/qsa_prompt_attn_parity.cpp
+--- a/engine/src/kernels/qsa_prompt_attn_parity.cpp
++++ b/engine/src/kernels/qsa_prompt_attn_parity.cpp
+@@ -238,6 +238,12 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
+         for (float x : nw) { uint32_t u; std::memcpy(&u, &x, 4); hh = (hh ^ u) * 1099511628211ull; }
+         std::printf("NEWHASH %016llx\n", (unsigned long long) hh);
+     }
++    {   // a non-finite output fails every comparison below silently (NaN > x is false): count them first
++        long long bad = 0;
++        for (float x : nw) bad += !std::isfinite(x);
++        for (float x : im) bad += !std::isfinite(x);
++        if (bad) { std::printf("FAIL ctx %lld, %lld queries: %lld non-finite outputs\n", (long long) ctx, (long long) nq, bad); return 1; }
++    }
+     // 1. FP64 reference on a sample of queries
+     double err_old = 0, err_new = 0, err_im = 0, ref_scale = 0;
+     for (int64_t i = 0; i < nq; i += std::max<int64_t>(1, nq / 16)) {
+diff --git a/engine/cmake/strata_gpu_engine.cmake b/engine/cmake/strata_gpu_engine.cmake
+--- a/engine/cmake/strata_gpu_engine.cmake
++++ b/engine/cmake/strata_gpu_engine.cmake
+@@ -9,6 +9,10 @@
+   add_library(strata_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/platform/io_priority.cpp src/core/graph.cpp src/core/weights.cpp
+                                src/core/layout.cpp)
+   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  if(WIN32 AND STRATA_ENABLE_HIP AND TINYSTRATA_HIP_COMPAT_INCLUDE)
++    set_property(SOURCE src/core/vmm.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${TINYSTRATA_HIP_COMPAT_INCLUDE}")
++    set_property(SOURCE src/core/vmm.cpp APPEND PROPERTY COMPILE_DEFINITIONS STRATA_TINYSTRATA_HIP_VMM=1)
++  endif()
+   # the DFlash2 drafter (src/core/dflash2.cpp, src/kernels/cuda/dflash2.cu) exists in the CUDA and HIP builds; the Metal and SYCL builds compile without it
+   target_compile_definitions(strata_core PUBLIC STRATA_HAVE_DFLASH2=1)
+   if(STRATA_ENABLE_CUDA AND STRATA_EXPERIMENTAL_SM60)
+diff --git a/engine/src/core/vmm.cpp b/engine/src/core/vmm.cpp
+--- a/engine/src/core/vmm.cpp
++++ b/engine/src/core/vmm.cpp
+@@ -159,6 +159,10 @@
+ #include <hip/hip_runtime.h>
+ #include <hip/hip_version.h>
+
++#if defined(STRATA_TINYSTRATA_HIP_VMM)
++#include "strata/hip_compat/managed_vmm.hpp"
++#endif
++
+ #include <cstdio>
+ #include <cstdlib>
+ #include <mutex>
+@@ -203,9 +207,15 @@
+             (void) hipGetLastError();
+             return;
+         }
++#if defined(STRATA_TINYSTRATA_HIP_VMM)
++        // The elastic Expert arena and K/V share physical handles. Use the same
++        // coarse Windows HIP backing policy as Inkling to bound WDDM handles.
++        a.gran = strata::hip_vmm::quantum(g, "qwen4", true);
++#else
+         // gfx1201 reports a 4 KiB minimum granularity; the elastic range works in 2 MiB chunks like CUDA's (any multiple of the minimum)
+         const uint64_t want = 2ull << 20;
+         a.gran = g >= want ? g : (want + g - 1) / g * g;
++#endif
+         a.ok = true;
+     });
+     return a;

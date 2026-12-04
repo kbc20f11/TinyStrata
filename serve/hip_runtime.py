@@ -482,6 +482,13 @@ def migrate_installed_runtime(cfg: dict, config_path: str | Path | None) -> dict
         for old in executable.parent.iterdir():
             if old.is_file() and re.fullmatch(r"tinystrata(?:-[a-z0-9]+)?\.exe|strata[^\\/]*\.dll|(?:msvcp140[^\\/]*|vcruntime140[^\\/]*|vcomp140|concrt140|vccorlib140)\.dll", old.name, re.I):
                 shutil.copy2(old, stage / old.name)
+        tools = executable.parent / "qwen4-tools"
+        if (stage / "tinystrata-qwen4.exe").is_file() and tools.is_dir() and tools.resolve() == tools:
+            target = stage / tools.name
+            target.mkdir()
+            for tool in tools.iterdir():
+                if re.fullmatch(r"[a-z_0-9]+\.py", tool.name) and tool.is_file() and tool.resolve() == tool:
+                    shutil.copy2(tool, target / tool.name)
         if not (stage / executable.name).is_file():
             raise HipRuntimeError("The selected TinyStrata executable could not be copied.")
         for old in stage.glob("*.exe"):

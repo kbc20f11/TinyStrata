@@ -3384,11 +3384,18 @@ def child_env(cfg: dict) -> dict:
     if cfg.get("arch") == qwen4.ARCH:
         env["STRATA_KV_GROW"] = "0" if {"--kv-whole", "--no-kv-grow"}.intersection(cfg["args"]) else "1"
         env["TINYSTRATA_Q4_KV_FREE_FIRST"] = "1"
-        if cfg.get("backend", "cuda") == "cuda" and qwen4.mtp_depth(cfg) == 1:
+        depth = qwen4.mtp_depth(cfg)
+        if cfg.get("backend", "cuda") == "cuda" and depth == 1:
             # Qwen4 depth one verifies two rows. Use the exact CUDA router
             # and group the routing work across those rows.
             env.setdefault("STRATA_Q4_ROUTER_FAST", "1")
             env.setdefault("STRATA_ROUTE_WIN", "1")
+        elif cfg.get("backend") == "hip" and depth in (1, 2):
+            # The native HIP router can process the short MTP windows together.
+            env.setdefault("STRATA_ROUTE_WIN", "1")
+            if depth == 1:
+                # Skip host submission where both verified rows hit GPU experts.
+                env.setdefault("STRATA_VERIFY_DEVICE_HITS", "1")
         if os.name == "nt":
             env.setdefault("STRATA_VRAM_FREE", "device")
     dirs = [d for d in cfg.get("lib_dirs") or [] if Path(d).is_dir()]

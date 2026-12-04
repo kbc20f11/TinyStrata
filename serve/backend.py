@@ -126,10 +126,14 @@ def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: s
         result.pop("gpu", None)
         result.pop("hip_ordinal", None)
     if backend == "hip":
+        from serve import qwen4_runtime
+
         inkling = cfg.get("arch") == "inkling2_loop"
         clover = cfg.get("arch") == "clover_moe"
         formats = ("auto", "fp16", "fp8") if inkling else ("auto", "int8", "fp8", "fp8-mma")
-        if clover:
+        if cfg.get("arch") == qwen4_runtime.ARCH:
+            formats = ("auto", "int8", "fp16")
+        elif clover:
             formats += ("clover-auto",)
         if explicit_kv is not None and explicit_kv not in formats:
             raise ValueError("The AMD HIP route supports --kv-type " + ", ".join(formats))

@@ -387,8 +387,8 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
     if arch != "clover_moe" and clover_options:
         raise ValueError("Clover-only engine options: " + ", ".join(sorted(clover_options)))
     if arch == qwen4.ARCH:
-        if cfg.get("backend", "cuda") != "cuda":
-            raise ValueError("The Qwen4 integration currently requires CUDA")
+        if cfg.get("backend", "cuda") not in qwen4.BACKENDS:
+            raise ValueError("The Qwen4 integration requires CUDA or Windows HIP")
         supported = {"--model", "--max-context", "--kv-type", "--chunk", "--vram-reserve-mib", "--cpu-threads",
                      "--kv-grow", "--kv-whole", "--no-kv-grow", "--vision", "--mtp", "--draft-model"}
         if seen - supported:
