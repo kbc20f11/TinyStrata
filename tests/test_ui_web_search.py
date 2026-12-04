@@ -12,7 +12,7 @@ import threading
 import time
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ui import web_search as search
@@ -22,6 +22,23 @@ ROWS = [{'title': 'Example', 'url': 'https://example.org/page', 'snippet': 'A re
 
 def service(runner, **kwargs):
     return search.SearchService(runner=runner, intervals={'ddgs': 0, 'brave': 0}, **kwargs)
+
+
+@contextlib.contextmanager
+def ddgs_clients():
+    proxy = Mock(threads=None)
+    client = Mock()
+    ddgs = Mock()
+    ddgs.return_value.__enter__ = Mock(return_value=client)
+    ddgs.return_value.__exit__ = Mock(return_value=False)
+    yahoo = Mock()
+    modules = {
+        'ddgs': types.SimpleNamespace(DDGS=proxy),
+        'ddgs.ddgs': types.SimpleNamespace(DDGS=ddgs),
+        'ddgs.engines.yahoo': types.SimpleNamespace(Yahoo=yahoo),
+    }
+    with patch.dict(sys.modules, modules):
+        yield proxy, ddgs, client, yahoo
 
 
 class SearchTests(unittest.TestCase):
@@ -169,19 +186,100 @@ class SearchTests(unittest.TestCase):
         finally:
             s.close()
 
-    def test_ddgs_interface_limits_and_missing_dependency(self):
-        klass = Mock()
-        klass.return_value.__enter__ = Mock(return_value=Mock(text=Mock(return_value=[{'href': 'https://example.org/', 'title': 'x', 'body': 'y'}])))
-        klass.return_value.__exit__ = Mock(return_value=False)
-        with patch.dict(sys.modules, {'ddgs': types.SimpleNamespace(DDGS=klass)}):
-            result = search._ddgs_search('test')
-        self.assertEqual(klass.threads, 1)
-        klass.assert_called_once_with(timeout=12, verify=True)
-        klass.return_value.__enter__.return_value.text.assert_called_once_with('test', safesearch='moderate', max_results=5, backend='auto')
-        self.assertEqual(len(result['results']), 1)
-        with patch.dict(sys.modules, {'ddgs': None}), self.assertRaises(search.SearchError) as caught:
+    def test_ddgs_limits_real_class_and_stops_fallback_at_first_usable_result(self):
+        query = '日本語の検索'
+        with ddgs_clients() as (proxy, ddgs, client, yahoo):
+            with patch.object(search, '_ddgs_yahoo_results', return_value=ROWS) as fetch_yahoo:
+                self.assertEqual(search._ddgs_search(query)['results'], ROWS)
+                fetch_yahoo.assert_called_once_with(yahoo.return_value, query)
+                client.text.assert_not_called()
+            self.assertEqual(ddgs.threads, 1)
+            self.assertIsNone(proxy.threads)
+            ddgs.assert_called_once_with(timeout=search.DDGS_HTTP_TIMEOUT, verify=True)
+            yahoo.assert_called_once_with(timeout=search.DDGS_HTTP_TIMEOUT, verify=True)
+            client.text.side_effect = [[{'href': 'http://localhost/'}], ROWS]
+            with patch.object(search, '_ddgs_yahoo_results', return_value=[]) as fetch_yahoo:
+                result = search._ddgs_search(query)
+            fetch_yahoo.assert_called_once_with(yahoo.return_value, query)
+            self.assertEqual(result['results'], ROWS)
+            self.assertEqual(client.text.call_args_list, [
+                call(query, safesearch='moderate', max_results=5, backend=backend)
+                for backend in search.DDGS_FALLBACK_BACKENDS[:2]
+            ])
+
+    def test_ddgs_missing_implementation_reports_missing_dependency(self):
+        with ddgs_clients(), patch.dict(sys.modules, {'ddgs.ddgs': None}), self.assertRaises(search.SearchError) as caught:
             search._ddgs_search('test')
         self.assertEqual(caught.exception.code, 'dependency_missing')
+
+    def test_ddgs_yahoo_extracts_old_and_current_result_markup(self):
+        try:
+            from ddgs.engines.yahoo import Yahoo
+        except ImportError:
+            self.skipTest('Yahoo parsing requires the optional DDGS dependencies')
+        document = """
+            <div class="relsrch">
+                <div class="Title"><h3><a href="https://r.search.yahoo.com/RU=https%3A%2F%2Fexample.org%2Fold/RK=2">
+                    Former <b>result</b>
+                </a></h3></div>
+                <div class="Text">Former snippet.</div>
+            </div>
+            <section class="first algo-sr result">
+                <h3><a class="s-title" href="https://example.org/current">
+                    Current <em>result</em><span class="footer">More links</span>
+                </a></h3>
+                <p class="s-desc">Current snippet.</p>
+                <h3><a href="https://example.org/unrelated">Related heading</a></h3>
+            </section>
+        """
+        yahoo = Yahoo(timeout=search.DDGS_HTTP_TIMEOUT, verify=True)
+        response = types.SimpleNamespace(status_code=200, text=document)
+        with patch.object(yahoo.http_client, 'get', return_value=response) as fetch:
+            rows = search._ddgs_yahoo_results(yahoo, 'test query')
+        self.assertEqual(fetch.call_args.kwargs['params'], {'p': 'test query'})
+        self.assertEqual(rows, [
+            {'title': 'Former result', 'url': 'https://example.org/old', 'snippet': 'Former snippet.'},
+            {'title': 'Current result', 'url': 'https://example.org/current', 'snippet': 'Current snippet.'},
+        ])
+
+    def test_ddgs_only_sets_global_cooldown_when_all_engines_are_rate_limited(self):
+        for all_rate_limited, code, requests in ((True, 'rate_limited', 1), (False, 'provider_error', 2)):
+            with self.subTest(all_rate_limited=all_rate_limited), ddgs_clients() as (_, _, client, yahoo):
+                yahoo.return_value.http_client.get.return_value = types.SimpleNamespace(status_code=429)
+                client.text.side_effect = search.SearchError(code)
+                s = service(lambda query, *_: search._ddgs_search(query))
+                try:
+                    for attempt, query in enumerate(('first query', 'different query')):
+                        with self.assertRaises(search.SearchError) as caught:
+                            s.search(query)
+                        self.assertEqual(caught.exception.code, code)
+                        if all_rate_limited and attempt == 0:
+                            self.assertEqual(caught.exception.retry_after, 60)
+                        if all_rate_limited and attempt == 1:
+                            self.assertGreater(caught.exception.retry_after, 2)
+                    self.assertEqual(yahoo.return_value.http_client.get.call_count, requests)
+                    self.assertEqual(client.text.call_count, requests * len(search.DDGS_FALLBACK_BACKENDS))
+                finally:
+                    s.close()
+
+    def test_ddgs_retries_yahoo_at_most_once_after_empty_http_200_or_timeout(self):
+        cases = (
+            (types.SimpleNamespace(status_code=200, text='<html></html>'), 2, 'provider_error'),
+            (TimeoutError('Yahoo timed out'), 2, 'timeout'),
+            (types.SimpleNamespace(status_code=429), 1, 'provider_error'),
+            (types.SimpleNamespace(status_code=503), 1, 'provider_error'),
+        )
+        for outcome, requests, code in cases:
+            with self.subTest(outcome=outcome), ddgs_clients() as (_, _, client, yahoo):
+                backend = yahoo.return_value
+                backend.http_client.get.side_effect = [outcome] * requests
+                backend.post_extract_results.return_value = []
+                client.text.return_value = []
+                with self.assertRaises(search.SearchError) as caught:
+                    search._ddgs_search('test')
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(backend.http_client.get.call_count, requests)
+                self.assertEqual(client.text.call_count, len(search.DDGS_FALLBACK_BACKENDS))
 
     def test_cache_is_bounded_and_results_are_copied(self):
         calls = []

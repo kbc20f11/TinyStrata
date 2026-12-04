@@ -169,7 +169,7 @@ function Confirm-UiPayload {
     $newLine = [Environment]::NewLine
     [IO.File]::AppendAllText($pythonPath, $newLine + '..\TinyStrata\ui-packages' + $newLine, $encoding)
     $python = Join-Path $Root 'python\python.exe'
-    $probe = "import ddgs, sqlite3, ui.server; print('TinyStrata UI dependencies verified.')"
+    $probe = "from ddgs.ddgs import DDGS; from ddgs.engines.yahoo import Yahoo; import sqlite3, ui.server; print('TinyStrata UI dependencies verified.')"
     $check = Start-ProbePython $python $Root @('-I', '-B', '-c', $probe) $Log
     try {
         if (-not $check.WaitForExit(30000)) { throw 'The TinyStrata UI dependency check timed out.' }

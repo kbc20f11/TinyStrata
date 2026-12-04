@@ -36,7 +36,8 @@ MAX_RESPONSE_BYTES = 1 << 20
 MAX_WORKER_BYTES = 64 << 10
 MAX_TITLE_CHARS = 300
 MAX_SNIPPET_CHARS = 2000
-DDGS_HTTP_TIMEOUT = 12
+DDGS_HTTP_TIMEOUT = 5
+DDGS_FALLBACK_BACKENDS = ('duckduckgo', 'startpage', 'mojeek')
 BRAVE_HTTP_TIMEOUT = 30
 BRAVE_HOST = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/llm/context'
@@ -306,26 +307,80 @@ def _brave_search(query, key):
         conn.close()
 
 
+def _ddgs_yahoo_results(yahoo, query):
+    params = yahoo.build_payload(query, region='us-en', safesearch='moderate', timelimit=None)
+    response = yahoo.http_client.get(yahoo.search_url, params=params)
+    if response.status_code == 429:
+        raise SearchError('rate_limited', retry_after=60)
+    if response.status_code != 200:
+        raise SearchError('provider_error')
+
+    # DDGS 9.16.1 recognizes div.relsrch only. Yahoo also serves section.algo-sr.
+    # Use the first heading and snippet in each item to avoid nested rich results.
+    yahoo.items_xpath = ("//div[contains(@class, 'relsrch')]"
+                         " | //section[contains(concat(' ', normalize-space(@class), ' '), ' algo-sr ')]")
+    heading = '(.//h3)[1]'
+    yahoo.elements_xpath = {
+        'title': (f"{heading}[not(a[contains(@class, 's-title')])]//text()"
+                  f" | {heading}/a[contains(@class, 's-title')]/text()"
+                  f" | {heading}/a[contains(@class, 's-title')]/em//text()"),
+        'href': f'({heading}/a | {heading}/ancestor::a[1])[1]/@href',
+        'body': "(.//div[contains(@class, 'Text')] | .//p[contains(@class, 's-desc')])[1]//text()",
+    }
+    rows = yahoo.post_extract_results(yahoo.extract_results(response.text))
+    return normalize_results([{'href': row.href, 'title': row.title, 'body': row.body} for row in rows])
+
+
+def _ddgs_error(exc):
+    if isinstance(exc, SearchError):
+        return exc
+    kind = type(exc).__name__.lower()
+    message = str(exc).lower()
+    if 'ratelimit' in kind or any(x in message for x in ('429', 'ratelimit', 'rate limit', 'captcha', 'anomaly')):
+        return SearchError('rate_limited', retry_after=60)
+    if 'timeout' in kind or 'timed out' in message:
+        return SearchError('timeout')
+    return SearchError('provider_error')
+
+
 def _ddgs_search(query):
     try:
-        from ddgs import DDGS
+        from ddgs.ddgs import DDGS
+        from ddgs.engines.yahoo import Yahoo
     except ImportError:
         raise SearchError('dependency_missing') from None
-    # This class attribute is process-local: no races between UI requests and no
-    # multiplied provider fan-out when the global concurrency setting changes.
+
+    # Set the implementation class, since the package's lazy proxy does not
+    # forward this assignment. Each search worker gets its own client.
     DDGS.threads = 1
-    try:
-        with DDGS(timeout=DDGS_HTTP_TIMEOUT, verify=True) as search:
-            rows = search.text(query, safesearch='moderate', max_results=MAX_RESULTS, backend='auto')
-        return {'results': normalize_results(rows), 'cooldown': 0}
-    except Exception as exc:
-        kind = type(exc).__name__.lower()
-        message = str(exc).lower()
-        if 'ratelimit' in kind or any(x in message for x in ('429', 'ratelimit', 'rate limit', 'captcha', 'anomaly')):
-            raise SearchError('rate_limited', retry_after=60) from None
-        if 'timeout' in kind or 'timed out' in message:
-            raise SearchError('timeout') from None
-        raise SearchError('provider_error') from None
+    failures = []
+    retry_yahoo = False
+    with DDGS(timeout=DDGS_HTTP_TIMEOUT, verify=True) as search:
+        for attempt, backend in enumerate(('yahoo', *DDGS_FALLBACK_BACKENDS, 'yahoo')):
+            if backend == 'yahoo' and attempt and not retry_yahoo:
+                break
+            try:
+                if backend == 'yahoo':
+                    rows = _ddgs_yahoo_results(Yahoo(timeout=DDGS_HTTP_TIMEOUT, verify=True), query)
+                    retry_yahoo = not rows
+                else:
+                    rows = normalize_results(search.text(query, safesearch='moderate',
+                                                         max_results=MAX_RESULTS, backend=backend))
+                if rows:
+                    return {'results': rows, 'cooldown': 0}
+                failures.append(SearchError('provider_error'))
+            except Exception as exc:
+                error = _ddgs_error(exc)
+                failures.append(error)
+                if backend == 'yahoo':
+                    retry_yahoo = error.code == 'timeout'
+
+    # A blocked engine should not put other DDGS engines into a global cooldown.
+    if all(error.code == 'rate_limited' for error in failures):
+        raise SearchError('rate_limited', retry_after=60)
+    if any(error.code == 'timeout' for error in failures):
+        raise SearchError('timeout')
+    raise SearchError('provider_error')
 
 
 def _worker_main():
