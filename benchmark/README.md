@@ -245,6 +245,21 @@ This is the allocated GPU Expert cache, not the model's file size or an estimate
 
 Use the same protocol, input hashes, model files and effective KV format when comparing an engine change. Reports of overall default performance may use different KV formats as selected by each GPU. Show the effective KV format and actual context and chunk settings alongside the hardware. The [November 28 Radeon table](results/rx-9060-xt.md#standard-v2-benchmark-2026-11-28) records the earlier v2 fixed-INT8 policy. Simulated VRAM limits are separate results from physical GPU measurements. Publish the complete run summary, not a single favourable sample.
 
+### New managed models
+
+When a PR adds a model to the managed catalog, commit `benchmark/model-additions/<model-id>.json` using the canonical model ID. Follow the [new model checklist](https://github.com/kbc20f11/TinyStrata/issues/30).
+
+```json
+{
+  "native_gpu": "benchmark/results/example-model.md",
+  "output_quality": "benchmark/results/example-model.md",
+  "benchmark": "benchmark/results/example-model.md",
+  "kv_comparison": "benchmark/results/example-model.md"
+}
+```
+
+Record the actual hardware, build and model revisions, native telemetry, checked outputs, and current benchmark results. Compare FP8 with INT8 on compatible hardware at matched settings and explain the selected default, including its speed, memory and output trade-offs. List any build-only coverage or outstanding checks. Add `kv_deferral` with a direct link to a TinyStrata maintainer's issue comment or PR review when the maintainer explicitly approves carrying some or all of the FP8 comparison forward. CI checks the presence and references of these records. The reviewer evaluates the results and the deferral.
+
 ## 日本語
 
 ### ベンチマーク憲章
@@ -270,6 +285,10 @@ $python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.
 従来の固定 context・テキスト専用診断は **`--intel-text`** で引き続き測定できます。`--model qwen` は `config-sycl.json`、`--model tiel` は `config-tiel-coder-sycl.json`、新しい専用runtimeの `--model gemma` / `lfm` / `clover` はそれぞれ `config-gemma4-sycl.json` / `config-lfm2-sycl.json` / `config-clover-sycl.json` を読みます。必要に応じて `--config-dir` で導入済み設定のフォルダーを指定してください。
 
 固定入力・seed1234・除外ウォームアップ・4回起動・生成3課題各2回・正確な4K/16K入力・fresh入力（`reused=0`）・計測境界は維持します。各モデルは固定v1のモデル別サンプラー、追加モデルのTielは公式Tiel設定を使います。ただし画像未対応、動的KVの代わりに私有設定でcontext32768固定、UMAの独立Expert cacheは該当なしです。このため規約名は `tinystrata-bench-v1-intel-text`、**`standard: false`** とし、標準v1の結果へ混ぜません。Qwen/Tielは実INT8 KV/MTP3/chunk1024/draft2048を保持します。専用Gemma/LFM/Cloverは実INT8 KV/MTP0、assistant/projectorなし、Cloverはcausal D0/draft0、LFMは思考必須です。現行のテキスト用 source profile の auto chunk は Gemma/LFM が512、Clover が1024です。runnerはsource profileの実解決chunkと全native引数を固定記録し、新3モデルは対応する現native能力契約を必須にします。generic・不明profile・他モデルruntimeは拒否します。native INFOと正確な所有`--serve`引数を照合し、INFOで未報告のchunkを実counterとして扱いません。実行ファイル／stageのSHA・backend/profileを記録し、保存済み設定は変更しません。旧Qwen/Tiel chunk512の結果は別の診断として残します。`--prepare-only` はモデルを追加読込せず計画だけ確認し、新runtimeの実機品質・速度・配布の採用を意味しません。
+
+### 管理対象モデルの追加
+
+モデルを追加するPRには、正規のモデルIDを使った `benchmark/model-additions/<model-id>.json` を含めます。実GPUでの動作、出力品質、現行のベンチ結果、FP8とINT8の比較を記録してください。比較の一部または全部を延期する承認がある場合は、メンテナーのコメントやPRレビューの直接リンクを `kv_deferral` に指定します。CIは記録と参照先の有無を確認し、レビューで結果と延期の判断を確認します。[記録の書式](#new-managed-models) · [モデル追加チェックリスト](https://github.com/kbc20f11/TinyStrata/issues/30)
 
 ### 実行方法
 

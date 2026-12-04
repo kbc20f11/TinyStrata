@@ -50,6 +50,7 @@
 !/scripts/package-windows-gpu-api.py
 !/scripts/package-windows-ui.py
 !/scripts/build-windows-setup.ps1
+!/scripts/check-model-addition.py
 !/assets/
 !/benchmark/
 !/cmake/
@@ -66,6 +67,7 @@
 !/tests/test_package_windows_api.py
 !/tests/test_qwen4_managed.py
 !/tests/test_qwen4_model_lifecycle.py
+!/tests/test_model_addition_evidence.py
 !/tests/intel-memory-policy.cpp
 !/tests/intel-speculative-distribution.cpp
 !/tests/intel-draft-vocabulary.cpp
@@ -193,6 +195,9 @@
 !/benchmark/probe.py
 !/benchmark/cases.json
 !/benchmark/image.png
+!/benchmark/model-additions/
+/benchmark/model-additions/**
+!/benchmark/model-additions/*.json
 !/benchmark/results/
 /benchmark/results/**
 !/benchmark/results/*.md
