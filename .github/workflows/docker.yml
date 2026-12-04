@@ -1,22 +1,9 @@
 name: docker
 
-# Build-only check of the experimental CUDA image. Hosted runners have no GPU: this verifies that the
-# image builds, its libraries resolve and the API starts without a model. It does not run inference.
-# Nothing is pushed to a registry.
+# Full build of the experimental CUDA image, started by hand for releases: it takes about an hour.
+# Hosted runners have no GPU: this verifies that the image builds, its libraries resolve and the API
+# starts without a model. It does not run inference. Nothing is pushed to a registry.
 on:
-  pull_request:
-    paths: &paths
-      - Dockerfile
-      - .dockerignore
-      - docker/**
-      - install.sh
-      - CMakeLists.txt
-      - cmake/**
-      - requirements.txt
-      - .github/workflows/docker.yml
-  push:
-    branches: ["docker/**"]
-    paths: *paths
   workflow_dispatch:
 
 permissions:
