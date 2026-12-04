@@ -26,7 +26,7 @@ class Qwen4RuntimeTest(unittest.TestCase):
             with self.subTest(size=size):
                 self.assertEqual(qwen4_runtime.auto_context(size * gib - (200 << 20)), context)
 
-    def test_runtime_gate_rejects_an_ampere_card_with_a_complete_cuda_installation(self):
+    def test_runtime_gate_matches_the_built_cuda_architectures(self):
         with tempfile.TemporaryDirectory() as folder:
             executable = Path(folder) / "tinystrata-qwen4.exe"
             executable.touch()
@@ -35,12 +35,12 @@ class Qwen4RuntimeTest(unittest.TestCase):
             for name in ("prepare_qwen4.py", "iq_pack.py"):
                 (tools / name).touch()
             with patch("serve.qwen4_runtime.find_spec", return_value=object()):
-                for capability in ((8, 6), (8, 9), (12, 0)):
+                for capability in ((7, 5), (8, 0), (8, 6), (8, 9), (12, 0)):
                     with self.subTest(capability=capability):
                         device = SimpleNamespace(ok=lambda: True, compute_capability=lambda: capability)
                         with patch("serve.telemetry.gpu_reader", return_value=device):
-                            if capability == (8, 6):
-                                with self.assertRaisesRegex(ValueError, "Ada or Blackwell"):
+                            if capability in ((7, 5), (8, 0)):
+                                with self.assertRaisesRegex(ValueError, "SM86, SM89 or SM120"):
                                     qwen4_runtime.validate_runtime(self.config(), executable)
                             else:
                                 qwen4_runtime.validate_runtime(self.config(), executable)

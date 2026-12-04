@@ -854,7 +854,7 @@ function Get-TinyStrataBuildArchitectures {
 
 function Test-TinyStrataQwen4Architectures {
     param([string]$Architectures)
-    return @($Architectures -split ';' | Where-Object { $_ -in @('89', '120') }).Count -gt 0
+    return @($Architectures -split ';' | Where-Object { $_ -in @('86', '89', '120') }).Count -gt 0
 }
 
 function Find-TinyStrataBuildTools {
@@ -1776,7 +1776,7 @@ function Get-TinyStrataModelFamily {
             return [pscustomobject]@{ Name = 'inkling2'; Model = 'inkling-2-mini'; Arch = 'inkling2_loop'; ConfigFile = 'config-inkling2.json'; StateFile = 'server-state-inkling2.json'; NativeFile = 'tinystrata-inkling2.exe'; Port = 18086 }
         }
         'qwen4' {
-            if ($Backend -eq 'hip') { throw 'Qwen4 currently requires CUDA on Ada or Blackwell.' }
+            if ($Backend -eq 'hip') { throw 'Qwen4 currently requires Windows CUDA on SM86, SM89 or SM120.' }
             return [pscustomobject]@{ Name = 'qwen4'; Model = 'qwen4-35b-a3b'; Arch = 'qwen4exp'; ConfigFile = 'config-qwen4.json'; StateFile = 'server-state-qwen4.json'; NativeFile = 'tinystrata-qwen4.exe'; Port = 18087 }
         }
         default { throw "Unsupported TinyStrata model family: $Name" }
@@ -3119,7 +3119,7 @@ function Invoke-TinyStrataInstaller {
         $nativeBuildInputs = $null
         $cudaArchitectures = if ($selectedBackend -eq 'cuda') { Get-TinyStrataBuildArchitectures } else { '' }
         $qwen4Build = $selectedBackend -eq 'cuda' -and (Test-TinyStrataQwen4Architectures -Architectures $cudaArchitectures)
-        if ($selectedFamily.Name -eq 'qwen4' -and -not $qwen4Build) { throw 'Qwen4 currently requires CUDA on Ada or Blackwell.' }
+        if ($selectedFamily.Name -eq 'qwen4' -and -not $qwen4Build) { throw 'Qwen4 currently requires Windows CUDA on SM86, SM89 or SM120.' }
         $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4:$qwen4Build
         if ($selectedBackend -eq 'hip') {
             $hipRoot = Ensure-TinyStrataHipToolkit -DestinationDirectory (Join-Path $workRoot 'rocm-venv') -Python $python -Directory $HipDirectory -Architectures $HipArchitectures

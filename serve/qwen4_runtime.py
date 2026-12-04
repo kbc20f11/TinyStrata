@@ -9,7 +9,7 @@ from serve import config
 
 ARCH = "qwen4exp"
 MODEL = "qwen4-35b-a3b"
-CUDA_CAPABILITIES = {(8, 9), (12, 0)}
+CUDA_CAPABILITIES = {(8, 6), (8, 9), (12, 0)}
 CONTEXT_LIMIT = 262144
 MTP_MAX_DEPTH = 3
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
@@ -49,7 +49,7 @@ def runtime_available(cfg: dict, exe: Path | None) -> bool:
 
 def validate_runtime(cfg: dict, exe: Path | None) -> None:
     if not runtime_available(cfg, exe):
-        raise ValueError("Qwen4 requires an Ada or Blackwell CUDA GPU, its engine and packer files, and NumPy")
+        raise ValueError("Qwen4 requires an SM86, SM89 or SM120 CUDA GPU, its engine and packer files, and NumPy")
 
 
 def auto_context(total_vram: int | None) -> int:

@@ -52,6 +52,8 @@ Run Qwen4 35B-A3B on a supported CUDA GPU with `--model qwen4` and an installed 
 
 [RTX PRO 4000 Blackwell SFF Qwen4 measurements](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
+[RTX 3060 12 GB Qwen4 and Qwen3.6 measurements](results/qwen4-rtx3060-12gb-20261204.md)
+
 [Qwen4 embedded MTP depth comparison on Blackwell](results/qwen4-mtp-rtx-pro-4000-blackwell-20261204.md)
 
 Download the models to be measured using the normal installer/API first, then stop the regular TinyStrata API. In 64-bit PowerShell:
@@ -280,6 +282,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUで、導入済みの `config-qwen4.json
 [RTX PRO 4000 Blackwell SFFでのGemma KVとInklingの容量別比較](results/rtx-pro-4000-blackwell-sff-20261128.md)
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
+
+[RTX 3060 12GBでのQwen4とQwen3.6の測定結果](results/qwen4-rtx3060-12gb-20261204.md)
 
 [BlackwellでのQwen4 MTP候補数別の比較](results/qwen4-mtp-rtx-pro-4000-blackwell-20261204.md)
 

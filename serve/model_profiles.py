@@ -123,7 +123,7 @@ class ModelProfiles:
             qwen4_exe = self._engine.with_name("tinystrata-qwen4" + self._engine.suffix)
         qwen4_available = qwen4.runtime_available(cfg, qwen4_exe)
         if current_arch == qwen4.ARCH and not qwen4_available:
-            raise ValueError("Qwen4 requires its CUDA executable, pack preparation tools and NumPy on an Ada or Blackwell GPU")
+            raise ValueError("Qwen4 requires its CUDA executable, pack preparation tools and NumPy on an SM86, SM89 or SM120 CUDA GPU")
         if self._intel and self._engine is not None:
             self._hardware["exe"] = str(self._engine)
         self._profiles = {self.current_id: ModelProfile(self.current_id, current_arch, current_path, deepcopy(cfg))}

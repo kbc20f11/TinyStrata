@@ -27,6 +27,29 @@ set(_qwen4_source "${_qwen4_prefix}/s")
 set(_qwen4_binary "${_qwen4_prefix}/b")
 set(_qwen4_exe "${CMAKE_CURRENT_BINARY_DIR}/tinystrata-qwen4${CMAKE_EXECUTABLE_SUFFIX}")
 set(_qwen4_manifest "${CMAKE_CURRENT_SOURCE_DIR}/third_party/strata-inkling/cmake/strata-utf8.manifest")
+
+set(_qwen4_plan "${CMAKE_CURRENT_LIST_DIR}/windows-api-cuda.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qwen4_plan}")
+file(READ "${_qwen4_plan}" _qwen4_plan_json)
+string(JSON _qwen4_arch_count LENGTH "${_qwen4_plan_json}" binaries tinystrata-qwen4.exe)
+math(EXPR _qwen4_last_arch "${_qwen4_arch_count} - 1")
+set(_qwen4_requested_archs ${CMAKE_CUDA_ARCHITECTURES})
+if(CMAKE_CUDA_ARCHITECTURES STREQUAL "native")
+  set(_qwen4_requested_archs ${CMAKE_CUDA_ARCHITECTURES_NATIVE})
+endif()
+set(_qwen4_real_archs)
+foreach(_qwen4_index RANGE ${_qwen4_last_arch})
+  string(JSON _qwen4_arch GET "${_qwen4_plan_json}" binaries tinystrata-qwen4.exe ${_qwen4_index})
+  if(_qwen4_arch IN_LIST _qwen4_requested_archs OR "${_qwen4_arch}-real" IN_LIST _qwen4_requested_archs
+     OR CMAKE_CUDA_ARCHITECTURES MATCHES "^all(-major)?$")
+    list(APPEND _qwen4_real_archs "${_qwen4_arch}-real")
+  endif()
+endforeach()
+if(NOT _qwen4_real_archs)
+  message(FATAL_ERROR "TINYSTRATA_QWEN4 needs SM86, SM89 or SM120 in CMAKE_CUDA_ARCHITECTURES")
+endif()
+list(JOIN _qwen4_real_archs "|" _qwen4_arch_argument)
+
 set(_qwen4_host_compiler)
 if(CMAKE_CUDA_HOST_COMPILER)
   list(APPEND _qwen4_host_compiler "-DCMAKE_CUDA_HOST_COMPILER:FILEPATH=${CMAKE_CUDA_HOST_COMPILER}")
@@ -56,7 +79,7 @@ ExternalProject_Add(tinystrata-qwen4-native
     "-DCMAKE_C_FLAGS:STRING=/utf-8"
     "-DCMAKE_CXX_FLAGS:STRING=/utf-8"
     "-DCMAKE_CUDA_FLAGS:STRING=-Xcompiler=/utf-8"
-    "-DCMAKE_CUDA_ARCHITECTURES:STRING=89-real|120-real"
+    "-DCMAKE_CUDA_ARCHITECTURES:STRING=${_qwen4_arch_argument}"
     "-DSTRATA_PORTABLE:BOOL=${STRATA_PORTABLE}"
     "-DSTRATA_GEOMETRY:STRING=q4_lite"
     "-DSTRATA_ENABLE_CUDA:BOOL=ON"
@@ -68,9 +91,6 @@ ExternalProject_Add(tinystrata-qwen4-native
   INSTALL_COMMAND ""
 )
 
-set(_qwen4_plan "${CMAKE_CURRENT_LIST_DIR}/windows-api-cuda.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qwen4_plan}")
-file(READ "${_qwen4_plan}" _qwen4_plan_json)
 string(JSON _qwen4_tool_count LENGTH "${_qwen4_plan_json}" qwen4_tools)
 math(EXPR _qwen4_last_tool "${_qwen4_tool_count} - 1")
 set(_qwen4_local_tools prepare_qwen4.py prepare_qwen4_mtp.py)
