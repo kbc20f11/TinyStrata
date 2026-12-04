@@ -1,0 +1,60 @@
+name: docker
+
+# Full build of the experimental CUDA image, started by hand for releases: it takes about an hour.
+# Hosted runners have no GPU: this verifies that the image builds, its libraries resolve and the API
+# starts without a model. It does not run inference. Nothing is pushed to a registry.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and start without a GPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - run: shellcheck docker/entrypoint.sh
+
+      - name: Free disk space for the CUDA build image
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Build the image
+        run: docker build -t tinystrata:ci .
+
+      - name: Libraries resolve (only the host driver's libcuda may be missing)
+        run: |
+          docker run --rm --entrypoint bash tinystrata:ci -c '
+            set -eu
+            cd /opt/tinystrata/bin
+            for f in tinystrata tinystrata-lfm2 tinystrata-gemma4 tinystrata-inkling2 tinystrata-vision *.so; do
+              [ -e "$f" ] || { echo "missing $f"; exit 1; }
+              missing="$(ldd "$f" | grep "not found" | grep -v "libcuda\.so\.1" || true)"
+              [ -z "$missing" ] || { echo "$f: $missing"; exit 1; }
+            done
+            test -s /opt/tinystrata/share/licenses/NVIDIA-CUDA/cudart-EULA.txt
+            test -s /opt/tinystrata/share/licenses/NVIDIA-CUDA/cublas-EULA.txt
+            test -s /opt/tinystrata/share/licenses/TinyStrata/LICENSE
+          '
+
+      - name: The API starts without a model, keeps its settings and stops on SIGTERM
+        run: |
+          start() { docker run -d --name ts -p 127.0.0.1:18080:18080 -v ts-runtime:/opt/tinystrata-work/runtime tinystrata:ci; }
+          ready() { curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:18080/health; echo; }
+          trap 'docker logs ts || true' EXIT
+          start; ready
+          docker exec ts sh -c 'echo kept > /opt/tinystrata-work/runtime/marker'
+          docker stop -t 30 ts
+          code="$(docker inspect -f '{{.State.ExitCode}}' ts)"
+          [ "$code" = 0 ] || { echo "::error::docker stop ended with exit code $code"; exit 1; }
+          docker rm ts
+          start; ready
+          docker exec ts test -s /opt/tinystrata-work/runtime/marker
+          docker exec ts test -s /opt/tinystrata-work/runtime/.tinystrata/config.json

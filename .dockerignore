@@ -1,0 +1,18 @@
+# Send only what the image uses.
+*
+!CMakeLists.txt
+!LICENSE
+!NOTICE
+!cmake
+!docker
+!include
+!install.sh
+!requirements.txt
+!run.py
+!serve
+!src
+!tests
+!third_party
+**/__pycache__
+**/*.pyc
+**/*.gguf
