@@ -85,6 +85,7 @@ def refresh_hip_device(cfg: dict) -> dict:
 
 def prepare(a) -> tuple[dict, Path]:
     from serve import config
+    from serve import qwen4_runtime as qwen4
     from serve.backend import configure_backend, executable_backend, hardware_backend, hip_ordinal
     from serve.tinyconfig import (CLOVER_SAMPLING, CLOVER_DECODE_POLICY_VERSION,
                                  automatic_experts, check_files, clover_decode_defaults, clover_vision_defaults,
@@ -107,7 +108,8 @@ def prepare(a) -> tuple[dict, Path]:
                       "lfm2": "lfm2moe", "lfm2.5": "lfm2moe",
                       "gemma4": "gemma4", "gemma-4": "gemma4", "clover": "clover_moe",
                       "tiel": "qwen35moe", "tiel-coder": "qwen35moe",
-                      "inkling2": "inkling2_loop", "inkling-2-mini": "inkling2_loop"}.get(selected)
+                      "inkling2": "inkling2_loop", "inkling-2-mini": "inkling2_loop",
+                      "qwen4": qwen4.ARCH, qwen4.MODEL: qwen4.ARCH}.get(selected)
     tiel = selected in ("tiel", "tiel-coder")
     if a.model:
         local = a.model.expanduser().resolve()
@@ -121,13 +123,15 @@ def prepare(a) -> tuple[dict, Path]:
     if intel_requested:
         if requested_arch == "inkling2_loop":
             raise ValueError("Inkling 2 Mini is unavailable on the configured Intel backend")
+        if requested_arch == qwen4.ARCH:
+            raise ValueError("Qwen4 is unavailable on the configured Intel backend")
         from serve.intel_models import MODEL_CONFIGS, QWEN_MODEL, TIEL_MODEL
         intel_model = TIEL_MODEL if tiel else {"lfm2moe": "lfm2.5-24b-a2b", "gemma4": "gemma-4-26b-a4b-it",
                                              "clover_moe": "clover-35b-a3b-preview"}.get(requested_arch, QWEN_MODEL)
     path = (config_path or RUNTIME / ".tinystrata" / ("config-tiel-coder-sycl.json" if intel_requested and tiel else
             MODEL_CONFIGS[intel_model] if intel_requested else "config-tiel-coder.json" if tiel else
             {"lfm2moe": "config-lfm2.json", "gemma4": "config-gemma4.json", "clover_moe": "config-clover.json",
-             "inkling2_loop": "config-inkling2.json"}
+             "inkling2_loop": "config-inkling2.json", qwen4.ARCH: "config-qwen4.json"}
             .get(requested_arch, "config.json"))).expanduser().resolve()
     from serve.install_guard import assert_installation_ready
     assert_installation_ready(path, allow_installer=getattr(a, "configure_only", False))
@@ -188,7 +192,8 @@ def prepare(a) -> tuple[dict, Path]:
         requested_backend = explicit_backend or hardware_backend()
     cfg = configure_backend(cfg, requested_backend, explicit_kv=a.kv_type)
     cfg.setdefault("port", 18085 if cfg.get("backend") == "sycl" else 18084 if cfg.get("model_name") == "tiel-coder-35b-a3b" else
-                   {"lfm2moe": 18081, "gemma4": 18082, "clover_moe": 18083, "inkling2_loop": 18086}.get(cfg.get("arch"), 18080))
+                   {"lfm2moe": 18081, "gemma4": 18082, "clover_moe": 18083, "inkling2_loop": 18086,
+                    qwen4.ARCH: 18087}.get(cfg.get("arch"), 18080))
     if a.model:
         set_arg(cfg, "--model", a.model.expanduser().resolve())
         if cfg.get("arch") in ("clover_moe", "inkling2_loop"):
@@ -260,6 +265,8 @@ def prepare(a) -> tuple[dict, Path]:
     if native_backend and native_backend != cfg["backend"]:
         raise ValueError(f"The selected executable uses {native_backend}, but the configuration selects {cfg['backend']}; rebuild/install the matching backend")
     cfg = refresh_hip_device(cfg)
+    if cfg.get("arch") == qwen4.ARCH:
+        qwen4.validate_runtime(cfg, resolve_executable(cfg))
     cfg = configure_download(cfg, path)
     model = model_path(cfg)
     if cfg.get("vision_mode") == "no":
@@ -278,9 +285,15 @@ def prepare(a) -> tuple[dict, Path]:
     from serve.intel_backend import canonical_model
     cfg["log"] = str(path.parent / (MODEL_LOGS[canonical_model(cfg)] if cfg.get("backend") == "sycl" else "engine-tiel-coder.log" if cfg.get("model_name") == "tiel-coder-35b-a3b" else
                     {"lfm2moe": "engine-lfm2.log", "gemma4": "engine-gemma4.log", "clover_moe": "engine-clover.log",
-                     "inkling2_loop": "engine-inkling2.log"}
+                     "inkling2_loop": "engine-inkling2.log", qwen4.ARCH: "engine-qwen4.log"}
                     .get(cfg.get("arch"), "engine.log")))
-    if installed_model_path(cfg) is not None:
+    qwen4_can_prepare = False
+    if cfg.get("arch") == qwen4.ARCH:
+        from serve.model_setup import qwen4_can_prepare_from_disk
+        qwen4_can_prepare = bool(a.model) or qwen4_can_prepare_from_disk(cfg, path)
+    if qwen4_can_prepare or installed_model_path(cfg, path) is not None:
+        if cfg.get("arch") == qwen4.ARCH:
+            cfg.pop("model_bootstrap", None)
         cfg = prepare_installed_model(cfg, path, model)
     else:
         cfg["model_bootstrap"] = True
@@ -299,9 +312,9 @@ def main() -> int:
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", type=Path, help="existing supported GGUF (the local header selects its model family)")
-    ap.add_argument("--model-family", choices=("qwen36", "qwen3.6", "lfm2", "lfm2.5", "gemma4", "gemma-4", "clover", "tiel", "tiel-coder", "inkling2", "inkling-2-mini"),
+    ap.add_argument("--model-family", choices=("qwen36", "qwen3.6", "lfm2", "lfm2.5", "gemma4", "gemma-4", "clover", "tiel", "tiel-coder", "inkling2", "inkling-2-mini", "qwen4", "qwen4-35b-a3b"),
                     help="Select a model family with separate settings; Qwen3.6 is the default")
-    ap.add_argument("--draft-model", type=Path, help="Gemma 4 QAT assistant GGUF or Inkling 2 Mini DSpark checkpoint")
+    ap.add_argument("--draft-model", type=Path, help="Gemma 4 QAT assistant, Inkling 2 Mini DSpark checkpoint, or prepared Qwen4 MTP directory")
     ap.add_argument("--exe", type=Path, help="built tinystrata executable")
     ap.add_argument("--backend", choices=("auto", "cuda", "hip", "sycl"), default="auto",
                     help="GPU backend; Intel SYCL uses a separate model-specific config and runtime")

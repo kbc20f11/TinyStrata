@@ -13,6 +13,7 @@ from pathlib import Path
 from serve import config, model_setup, tinyconfig
 from serve.model_download import manifest_for_arch, reject_retired_model
 from serve.thinking import capabilities
+from serve import qwen4_runtime as qwen4
 
 
 def fresh_profile_defaults(name: str, arch: str) -> dict:
@@ -22,6 +23,8 @@ def fresh_profile_defaults(name: str, arch: str) -> dict:
         args += ["--mtp", "3"]
     result = {"arch": arch, "model_name": name, "cwd": str(model_setup.ROOT),
               "args": args, "memory_policy_version": tinyconfig.MEMORY_POLICY_VERSION}
+    if arch == qwen4.ARCH:
+        result.update(vision_mode="gpu", model_source="managed")
     thinking = capabilities(name)
     if thinking and thinking["mode"] in ("effort", "effort_always"):
         result["reasoning_effort"] = thinking["default"]
@@ -37,6 +40,7 @@ _MODELS = {
     "clover-35b-a3b-preview": "clover_moe",
     "tiel-coder-35b-a3b": "qwen35moe",
     "inkling-2-mini": "inkling2_loop",
+    qwen4.MODEL: qwen4.ARCH,
 }
 _PROFILE_FILES = {
     "qwen3.6-35b-a3b": ("config.json", "config-qwen36.json"),
@@ -45,12 +49,13 @@ _PROFILE_FILES = {
     "clover-35b-a3b-preview": ("config-clover.json", "config-clover-profile.json"),
     "tiel-coder-35b-a3b": ("config-tiel-coder.json", "config-tiel-coder-profile.json"),
     "inkling-2-mini": ("config-inkling2.json", "config-inkling2-profile.json"),
+    qwen4.MODEL: ("config-qwen4.json", "config-qwen4-profile.json"),
 }
 from serve.intel_models import MODEL_CONFIGS as _INTEL_PROFILE_FILES, QWEN_ENGINE_MODELS
 # TinyStrata engine ceilings, not automatically allocated KV capacities. Clover's
 # 256K capacity extends its official 128K limit; general long-context quality is unverified.
 _CONTEXT_LIMITS = {"qwen35moe": 262144, "lfm2moe": 131072, "gemma4": 262144, "clover_moe": 262144,
-                   "inkling2_loop": 1048576}
+                   "inkling2_loop": 1048576, qwen4.ARCH: qwen4.CONTEXT_LIMIT}
 _ALIASES = {
     "qwen36": "qwen3.6-35b-a3b", "qwen3.6": "qwen3.6-35b-a3b",
     "qwen35moe": "qwen3.6-35b-a3b",
@@ -61,6 +66,7 @@ _ALIASES = {
     "clover": "clover-35b-a3b-preview", "clover_moe": "clover-35b-a3b-preview",
     "tiel": "tiel-coder-35b-a3b", "tiel-coder": "tiel-coder-35b-a3b",
     "inkling2": "inkling-2-mini", "inkling2_loop": "inkling-2-mini",
+    "qwen4": qwen4.MODEL, qwen4.ARCH: qwen4.MODEL,
 }
 
 
@@ -112,11 +118,21 @@ class ModelProfiles:
             self._hardware["gpu"] = int(native_args[native_args.index("--device") + 1])
             self._hardware.setdefault("lib_dirs", [])
         self._engine = model_setup.resolve_executable(cfg)
+        qwen4_exe = self._engine
+        if current_arch != qwen4.ARCH and self._engine is not None:
+            qwen4_exe = self._engine.with_name("tinystrata-qwen4" + self._engine.suffix)
+        if current_arch == qwen4.ARCH:
+            qwen4.validate_runtime(cfg, qwen4_exe)
+            qwen4_available = True
+        else:
+            qwen4_available = qwen4.runtime_available(cfg, qwen4_exe)
         if self._intel and self._engine is not None:
             self._hardware["exe"] = str(self._engine)
         self._profiles = {self.current_id: ModelProfile(self.current_id, current_arch, current_path, deepcopy(cfg))}
         for name, arch in _MODELS.items():
             if name == self.current_id or self._intel and name not in _INTEL_PROFILE_FILES:
+                continue
+            if arch == qwen4.ARCH and not qwen4_available:
                 continue
             path = (current_path.parent / _INTEL_PROFILE_FILES[name] if self._intel else
                     self._profile_path(current_path.parent, arch, current_path, name))
@@ -290,7 +306,8 @@ class ModelProfiles:
                            source.get("backend", "cuda") != self._hardware["backend"])
         filename = model_setup.NATIVE_ENGINE_NAMES.get(profile.arch, "tinystrata")
         sibling = self._engine.with_name(filename + self._engine.suffix) if self._engine is not None else None
-        standard = ("tinystrata.exe", "tinystrata-lfm2.exe", "tinystrata-gemma4.exe", "tinystrata-inkling2.exe")
+        standard = ("tinystrata.exe", "tinystrata-lfm2.exe", "tinystrata-gemma4.exe", "tinystrata-inkling2.exe",
+                    "tinystrata-qwen4.exe")
         managed_alignment = (sibling is not None and sibling.is_file() and
                              self._managed_executable(self._engine, cfg, standard) and
                              (not source.get("exe") or self._managed_executable(source["exe"], source, standard)))
@@ -352,6 +369,10 @@ class ModelProfiles:
         if local_model:
             # A missing custom model must not silently become the fixed model.
             candidates = [selected]
+        elif profile.arch == qwen4.ARCH and result.get("model_source") == "managed":
+            # Its verified Engram, Vision and prepared packs belong to this
+            # profile's model directory. Do not borrow another bundle's trunk.
+            candidates = [managed]
         existing = next((path for path in candidates if path is not None and path.is_file()), None)
         if existing is not None:
             index = result["args"].index("--model") + 1
@@ -407,14 +428,16 @@ class ModelProfiles:
             model = model_setup.model_path(profile.config)
             exe = model_setup.resolve_executable(profile.config)
             installed = model_setup.installed_model_path(profile.config, profile.path) is not None
+            vision = (profile.arch in ("qwen35moe", "gemma4", "clover_moe", "inkling2_loop") and
+                      profile.config.get("vision_mode", "gpu") != "no" and
+                      (not self._intel or configured_images(profile.config)))
+            if profile.arch == qwen4.ARCH and profile.config.get("vision_mode", "no") != "no":
+                vision = installed and model_setup.qwen4_projector_ready(profile.config, profile.path)
             entries.append({"id": profile.id, "arch": profile.arch, "installed": installed,
                             "path": str(model) if model is not None else None,
                             "executable": str(exe) if exe is not None else None,
                             "config_path": str(profile.path), "shared_settings_path": str(profile.shared_path),
-                            "context": self.context_info(profile.id),
-                            "vision": profile.arch in ("qwen35moe", "gemma4", "clover_moe", "inkling2_loop") and
-                            profile.config.get("vision_mode", "gpu") != "no" and
-                            (not self._intel or configured_images(profile.config))})
+                            "context": self.context_info(profile.id), "vision": vision})
         return entries
 
     def update(self, name: str, cfg: dict, *, save: bool = False) -> ModelProfile:
@@ -431,7 +454,8 @@ class ModelProfiles:
 
     def prepare(self, name: str, model_path: str | Path | None = None, *,
                 projector: str | Path | None = None, projector_verified: bool = False,
-                assistant: str | Path | None = None, assistant_verified: bool = False) -> dict:
+                assistant: str | Path | None = None, assistant_verified: bool = False,
+                engram: str | Path | None = None, engram_verified: bool = False) -> dict:
         """Prepare and save only the chosen profile; no native process is started.
 
         Missing executables remain a downloadable/prepared bootstrap profile.
@@ -462,6 +486,8 @@ class ModelProfiles:
             model_setup.validate_intel_executable(cfg)
         extra = {"assistant": Path(assistant) if assistant is not None else None,
                  "assistant_verified": assistant_verified} if profile.arch == "gemma4" else {}
+        if profile.arch == qwen4.ARCH:
+            extra.update(engram=Path(engram) if engram is not None else None, engram_verified=engram_verified)
         prepared = model_setup.prepare_installed_model(cfg, profile.path, model,
                     projector=Path(projector) if projector is not None else None,
                     projector_verified=projector_verified, **extra)

@@ -1,0 +1,339 @@
+"""Managed Qwen4 shard, preparation and Model Library regression tests."""
+from dataclasses import replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from serve import model_download as download, model_library as library, model_setup as setup, qwen4_runtime as qwen4, tinyconfig
+from serve.model_switch import ModelSwitcher
+from tests.test_model_download_ranges import RangeSource
+
+
+def tokenizer_gguf():
+    def string(text):
+        data = text.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    fields = {
+        "general.architecture": "qwen4exp",
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "qwen4",
+        "tokenizer.ggml.tokens": ["x", "y", "xy"],
+        "tokenizer.ggml.merges": ["x y"],
+        "tokenizer.chat_template": "{{ messages[0].content }}",
+    }
+    payload = bytearray(struct.pack("<IIQQ", 0x46554747, 3, 0, len(fields)))
+    for key, value in fields.items():
+        payload.extend(string(key))
+        if isinstance(value, str):
+            payload.extend(struct.pack("<I", 8) + string(value))
+        else:
+            payload.extend(struct.pack("<IIQ", 9, 8, len(value)))
+            for element in value:
+                payload.extend(string(element))
+    return bytes(payload) + bytes((-len(payload)) % 32)
+
+
+class Qwen4LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "モデル"
+        self.directory = self.root / "model-files"
+        self.directory.mkdir(parents=True)
+        self.config_path = self.root / "qwen4.json"
+        self.model_id = "qwen4-35b-a3b"
+        self.shard1 = self.source(tokenizer_gguf())
+        self.shard2 = self.source(b"Engram rows " * 2048)
+
+        self.first = self.manifest(download.FIXED_QWEN4_MODEL, self.shard1)
+        self.engram = self.manifest(download.FIXED_QWEN4_ENGRAM, self.shard2)
+        self.enterContext(patch.object(download, "FIXED_QWEN4_MODEL", self.first))
+        self.enterContext(patch.object(download, "FIXED_QWEN4_ENGRAM", self.engram))
+        self.enterContext(patch.object(library, "FIXED_QWEN4_ENGRAM", self.engram))
+        self.enterContext(patch.dict(tinyconfig.MODEL_NAMES, {"qwen4exp": self.model_id}))
+        self.model_path = self.directory / self.first.filename
+        self.engram_path = self.directory / self.engram.filename
+        self.pack = setup.qwen4_pack_path(self.config_path)
+        self.draft = setup.qwen4_mtp_pack_path(self.config_path)
+        self.profile = SimpleNamespace(
+            id=self.model_id, arch="qwen4exp", path=self.config_path,
+            config=setup.configure_download({"arch": "qwen4exp", "model_name": self.model_id,
+                                             "backend": "cuda", "args": [], "vision_mode": "no"}, self.config_path))
+
+        self.exe = self.root / "runtime" / "tinystrata-qwen4.exe"
+        tools = self.exe.parent / "qwen4-tools"
+        tools.mkdir(parents=True)
+        self.exe.touch()
+        self.tool = tools / "prepare_qwen4.py"
+        self.mtp_tool = tools / "prepare_qwen4_mtp.py"
+        self.shortlist = tools / qwen4.MTP_SHORTLIST
+        self.shortlist.write_bytes(b"pinned shortlist fixture")
+        self.enterContext(patch.object(setup, "_QWEN4_MTP_SHORTLIST_SIZE", self.shortlist.stat().st_size))
+        self.enterContext(patch.object(setup, "_QWEN4_MTP_SHORTLIST_SHA256",
+                                       hashlib.sha256(self.shortlist.read_bytes()).hexdigest()))
+        self.write_builder()
+        self.write_mtp_builder()
+        self.enterContext(patch.object(setup, "resolve_executable", return_value=self.exe))
+
+        switcher = ModelSwitcher.__new__(ModelSwitcher)
+        switcher._downloads = {}
+        switcher.profiles = SimpleNamespace(get=lambda _: self.profile)
+        switcher._validate_intel_runtime = lambda _: None
+        switcher.prepare_download = self.publish
+        self.switcher = switcher
+        self.manager = switcher._downloader(self.model_id)
+        self.addCleanup(self.manager.close)
+
+    def source(self, payload):
+        server = RangeSource(payload)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.release.set)
+        return server
+
+    @staticmethod
+    def manifest(asset, server):
+        return replace(asset, size=len(server.payload), sha256=hashlib.sha256(server.payload).hexdigest(),
+                       url=f"http://127.0.0.1:{server.server_port}/{asset.filename}")
+
+    def write_builder(self):
+        files = [name for name in setup.QWEN4_PACK_FILES if not name.startswith("tokenizer/")]
+        self.tool.write_text(
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+            "assert (out / 'tokenizer/tokenizer.json').is_file()\n"
+            f"for name in {files!r}:\n"
+            "    (out / name).write_bytes(b'fixture pack')\n",
+            encoding="utf-8",
+        )
+
+    def write_mtp_builder(self):
+        self.mtp_tool.write_text(
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+            "out.mkdir()\n"
+            f"for name in {qwen4.MTP_PACK_FILES!r}:\n"
+            "    (out / name).write_bytes(b'fixture draft pack')\n",
+            encoding="utf-8",
+        )
+
+    def publish(self, model, path, *, engram, projector=None):
+        self.assertEqual(model, self.model_id)
+        self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, path,
+                                                          engram=engram, engram_verified=True,
+                                                          projector=projector, projector_verified=projector is not None)
+
+    def inventory(self):
+        return library.inventory(self.profile, ())
+
+    def ready(self):
+        return setup.installed_model_path(self.profile.config, self.config_path) is not None
+
+    def run_transfer(self, expected="ready", *, start=True):
+        if start:
+            self.manager.configure_managed_repair(self.directory, incomplete=not self.inventory().management["complete"])
+            self.manager.start()
+        deadline = time.monotonic() + 8
+        while self.manager.running and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(self.manager.running, self.manager.status())
+        result = self.manager.status()
+        self.assertEqual(result["state"], expected, result)
+        return result
+
+    def test_interrupt_while_fetching_engram_and_resume_through_library_cleanup(self):
+        prefix = 4096
+        partial = self.engram_path.with_suffix(".gguf.part")
+        partial.write_bytes(self.shard2.payload[:prefix])
+        self.shard2.hold_start = prefix
+        self.manager.start()
+        deadline = time.monotonic() + 5
+        while not self.shard2.requests and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.shard2.requests, [f"bytes={prefix}-"])
+        self.assertTrue(self.model_path.is_file())
+        self.assertFalse(self.ready())
+        self.assertFalse(self.inventory().management["complete"])
+        self.assertEqual(self.inventory().management["download_bytes"], self.first.size + self.engram.size)
+        self.manager.cancel()
+        self.shard2.release.set()
+        self.run_transfer("cancelled", start=False)
+        self.assertFalse(self.config_path.exists())
+
+        resume_at = partial.stat().st_size
+        self.assertGreaterEqual(resume_at, prefix)
+        result = self.run_transfer()
+        self.assertTrue(self.ready())
+        self.assertEqual([asset["model"]["filename"] for asset in result["assets"]],
+                         [self.first.filename, self.engram.filename])
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests,
+                         [f"bytes={prefix}-"] + ([f"bytes={resume_at}-"] if resume_at < self.engram.size else []))
+        self.assertEqual(json.loads((self.pack / "tokenizer/tokenizer.json").read_text())["pre"], "qwen4")
+        self.assertEqual(qwen4.mtp_pack(self.profile.config), self.draft)
+        self.assertEqual((self.draft / qwen4.MTP_SHORTLIST).read_bytes(), self.shortlist.read_bytes())
+        self.assertTrue(self.inventory().management["complete"])
+        unrelated = self.pack / "keep.txt"
+        unrelated.write_bytes(b"do not delete")
+        plan = self.inventory()
+        self.assertEqual(library.delete_files(plan), plan.management["deletable_bytes"])
+        self.assertFalse(self.ready())
+        self.assertTrue(unrelated.is_file())
+        self.assertFalse(self.model_path.exists())
+        self.assertFalse(self.engram_path.exists())
+        self.assertFalse((self.pack / setup.QWEN4_PACK_MANIFEST).exists())
+        self.assertFalse((self.draft / setup.QWEN4_MTP_MANIFEST).exists())
+        self.assertFalse((self.draft / qwen4.MTP_SHORTLIST).exists())
+
+    def test_corrupt_engram_and_interrupted_pack_require_repair(self):
+        self.run_transfer()
+        original = self.engram_path.stat()
+        self.engram_path.write_bytes(b"X" * self.engram.size)
+        os.utime(self.engram_path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
+        self.assertFalse(self.ready())
+        self.assertFalse(self.inventory().management["complete"])
+        self.tool.write_text("raise RuntimeError('interrupted preparation')\n", encoding="utf-8")
+        result = self.run_transfer("error")
+        self.assertIn("interrupted preparation", result["error"])
+        self.assertEqual(self.engram_path.read_bytes(), self.shard2.payload)
+        self.assertFalse(self.ready())
+        self.assertEqual(list(self.pack.parent.glob("qwen4-prepare-*")), [])
+
+        self.write_builder()
+        self.run_transfer()
+        self.assertTrue(self.ready())
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None, None])
+
+    def test_pack_schema_update_reuses_both_verified_shards(self):
+        self.run_transfer()
+        with patch.object(setup, "_QWEN4_PACK_FORMAT", 2):
+            self.assertFalse(self.ready())
+            self.run_transfer()
+            self.assertTrue(self.ready())
+            marker = json.loads((self.pack / setup.QWEN4_PACK_MANIFEST).read_text())
+            self.assertEqual(marker["format"], 2)
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+
+    def test_failed_mtp_preparation_reuses_trunk_and_retries_without_refetching(self):
+        self.mtp_tool.write_text("raise RuntimeError('interrupted draft preparation')\n", encoding="utf-8")
+        result = self.run_transfer("error")
+        self.assertIn("interrupted draft preparation", result["error"])
+        trunk = (self.pack / setup.QWEN4_PACK_MANIFEST).read_bytes()
+        self.assertFalse(self.ready())
+        self.assertFalse(self.config_path.exists())
+        self.assertEqual(list(self.pack.glob("qwen4-mtp-*")), [])
+        self.write_mtp_builder()
+        self.run_transfer()
+        self.assertEqual((self.pack / setup.QWEN4_PACK_MANIFEST).read_bytes(), trunk)
+        self.assertTrue(self.ready())
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+
+    def test_mtp_legacy_upgrade_and_explicit_opt_out(self):
+        self.profile.config["args"] += ["--mtp", "0"]
+        self.run_transfer()
+        self.assertTrue(self.ready())
+        self.assertIsNone(qwen4.mtp_pack(self.profile.config))
+        self.assertFalse(self.draft.exists())
+        args = self.profile.config["args"]
+        index = args.index("--mtp")
+        del args[index:index + 2]
+        self.assertTrue(setup.qwen4_trunk_ready(self.profile.config, self.config_path))
+        self.assertFalse(self.ready())
+        self.assertFalse(self.inventory().management["complete"])
+        self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, self.model_path)
+        self.assertTrue(self.ready())
+        self.assertEqual(qwen4.mtp_pack(self.profile.config), self.draft)
+        self.assertEqual(self.profile.config["vision_mode"], "no")
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+
+    def test_custom_drafter_stays_outside_managed_cleanup(self):
+        custom = self.root / "custom-draft"
+        custom.mkdir()
+        for name in qwen4.MTP_PACK_FILES:
+            (custom / name).write_bytes(b"custom")
+        self.profile.config["args"] += ["--mtp", "1", "--draft-model", str(custom)]
+        self.run_transfer()
+        self.assertTrue(self.ready())
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(qwen4.mtp_pack(self.profile.config), custom)
+        library.delete_files(self.inventory())
+        self.assertTrue((custom / "dense.bin").is_file())
+
+    def test_projector_is_optional_and_repairs_without_refetching_model_shards(self):
+        projector_source = self.source(b"F16 projector rows " * 4096)
+        projector = self.manifest(download.FIXED_QWEN4_PROJECTOR, projector_source)
+        self.enterContext(patch.object(download, "FIXED_QWEN4_PROJECTOR", projector))
+        self.enterContext(patch.object(library, "FIXED_QWEN4_PROJECTOR", projector))
+        self.enterContext(patch.object(setup, "resolve_vision_executable", return_value=self.exe))
+        path = self.directory / projector.filename
+
+        self.run_transfer()
+        self.assertTrue(self.ready())
+        self.assertTrue(self.inventory().management["complete"])
+        self.assertEqual(projector_source.requests, [])
+
+        self.profile.config["vision_mode"] = "gpu"
+        self.manager = self.switcher._downloader(self.model_id)
+        self.addCleanup(self.manager.close)
+        self.assertFalse(self.ready())
+        self.assertFalse(setup.qwen4_can_prepare_from_disk(self.profile.config, self.config_path))
+        self.assertFalse(self.inventory().management["complete"])
+        self.assertEqual(self.inventory().management["download_bytes"],
+                         self.first.size + self.engram.size + projector.size)
+        with patch.object(tinyconfig, "check_vision_options", return_value="gpu"):
+            self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, self.model_path)
+            self.assertFalse(self.ready())
+            self.assertTrue(self.profile.config["vision_download_required"])
+            self.assertTrue(self.profile.config["model_bootstrap"])
+            self.assertNotIn("vision", self.profile.config)
+            self.run_transfer()
+            self.assertTrue(setup.qwen4_projector_ready(self.profile.config, self.config_path))
+            self.assertTrue(self.inventory().management["complete"])
+            with patch.dict(self.profile.config["vision"], {"exe": str(self.exe.with_name("missing.exe"))}):
+                self.assertFalse(self.ready())
+                self.assertFalse(setup.qwen4_projector_ready(self.profile.config, self.config_path))
+            original = path.stat()
+            path.write_bytes(b"X" * projector.size)
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
+            self.assertFalse(self.ready())
+            self.assertFalse(setup.qwen4_projector_ready(self.profile.config, self.config_path))
+            self.assertFalse(self.inventory().management["complete"])
+            self.run_transfer()
+        self.assertTrue(setup.qwen4_projector_ready(self.profile.config, self.config_path))
+        self.assertEqual(projector_source.requests, [None, None])
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+
+        self.profile.config["vision_mode"] = "no"
+        self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, self.model_path)
+        self.assertNotIn("qwen4_vision_stamp", self.profile.config)
+        self.profile.config["vision_mode"] = "gpu"
+        self.assertFalse(self.ready())
+        self.assertTrue(setup.qwen4_can_prepare_from_disk(self.profile.config, self.config_path))
+        self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, self.model_path)
+        self.assertTrue(self.ready())
+        self.assertEqual(projector_source.requests, [None, None])
+
+        self.profile.config["vision_mode"] = "no"
+        plan = self.inventory()
+        self.assertTrue(plan.management["complete"])
+        self.assertEqual(library.delete_files(plan), plan.management["deletable_bytes"])
+        self.assertFalse(path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

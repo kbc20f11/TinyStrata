@@ -652,6 +652,7 @@
   "models.reconnecting": "Reconectando",
   "models.deleting": "Eliminando…",
   "models.description.qwen": "El más versátil, modelo predeterminado de TinyStrata",
+  "models.description.qwen4": "Para razonamiento y documentos largos",
   "models.description.gemma": "Conversación cálida y lenguaje natural",
   "models.description.lfm": "El más rápido y ágil, sin soporte de imágenes",
   "models.description.clover": "Equilibrio entre conversación y razonamiento",

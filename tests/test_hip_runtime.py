@@ -180,6 +180,26 @@ class RuntimeFiles(unittest.TestCase):
         self.assertIs(hip_runtime.migrate_installed_runtime(result, config), result)
 
     @unittest.skipUnless(os.name == "nt", "Windows installed generation migration")
+    def test_migrating_qwen4_retains_packers_with_the_verified_hip_runtime(self):
+        cfg, config, old, work = self.migration_fixture()
+        exe = old / "tinystrata-qwen4.exe"
+        write_pe(exe)
+        plan = json.loads((Path(__file__).resolve().parents[1] / "cmake/windows-api-hip.json").read_text())
+        tools = old / "qwen4-tools"
+        tools.mkdir()
+        expected = {name: name.encode("ascii") for name in plan["qwen4_tools"]}
+        for name, contents in expected.items():
+            (tools / name).write_bytes(contents)
+        (tools / "cache.bin").write_bytes(b"not a packer script")
+        result = hip_runtime.migrate_installed_runtime({**cfg, "exe": str(exe)}, config)
+        folder = Path(result["exe"]).parent
+        self.assertEqual((folder.parent, Path(result["exe"]).name), (work / "native", exe.name))
+        self.assertEqual({p.name: p.read_bytes() for p in (folder / tools.name).iterdir()}, expected)
+        self.assertTrue(resolve_hip_runtime(result["exe"]).managed)
+        self.assertEqual((folder / hip_runtime.PROOF).read_bytes(),
+                         hip_runtime._native_proof(json.loads((folder / MANIFEST).read_text()), folder))
+
+    @unittest.skipUnless(os.name == "nt", "Windows installed generation migration")
     def test_unmanaged_old_profile_prefers_locally_verified_private_pin(self):
         cfg, config, old, work = self.migration_fixture()
         site = work / "rocm-venv/Lib/site-packages"

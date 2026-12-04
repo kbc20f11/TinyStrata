@@ -25,12 +25,14 @@ PYTHON_EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63
 API_FILES = ("run.py", "requirements.txt", "LICENSE", "NOTICE")
 CUDA_BUILD_PLAN = json.loads((ROOT / "cmake" / "windows-api-cuda.json").read_text(encoding="utf-8"))
 NATIVE_FILES = tuple(CUDA_BUILD_PLAN["binaries"])
+QWEN4_TOOLS = tuple(CUDA_BUILD_PLAN["qwen4_tools"])
 CUDA_DLLS = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
 CRT_REQUIRED = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll")
 CRT_PATTERNS = ("msvcp140*.dll", "vcruntime140*.dll", "vcomp140.dll", "concrt140.dll", "vccorlib140.dll")
 NATIVE_NOTICES = ("TinyStrata/LICENSE", "TinyStrata/NOTICE", "TinyStrata/ggml/LICENSE",
                   "TinyStrata/FlashInfer/FlashInfer-BSD-3-Clause.txt", "TinyStrata/strata-inkling/LICENSE",
-                  "TinyStrata/strata-inkling/zstd/LICENSE")
+                  "TinyStrata/strata-inkling/zstd/LICENSE", "TinyStrata/strata-qwen4/LICENSE",
+                  "TinyStrata/strata-qwen4/ggml/LICENSE")
 CUDA_NOTICES = ("cuda_cudart/LICENSE", "libcublas/LICENSE")
 
 
@@ -65,7 +67,7 @@ def redistributable_crt(root: Path) -> list[Path]:
     return list(files.values())
 
 
-def prepare_python(target: Path, archive: Path | None) -> None:
+def prepare_python(target: Path, archive: Path | None, *, qwen4: bool = False) -> None:
     if archive is None:
         with urllib.request.urlopen(PYTHON_EMBED_URL, timeout=60) as response:
             data = response.read()
@@ -78,11 +80,12 @@ def prepare_python(target: Path, archive: Path | None) -> None:
         embedded.extractall(target)
     (target / "python312._pth").write_text(
         "python312.zip\n.\nLib\\site-packages\n..\\TinyStrata\n", encoding="utf-8")
+    extras = ["-r", str(ROOT / "cmake" / "qwen4-requirements.txt")] if qwen4 else []
     subprocess.run([
         sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
         "--only-binary=:all:", "--platform", "win_amd64", "--python-version", "3.12",
         "--implementation", "cp", "--abi", "cp312", "--target", str(target / "Lib" / "site-packages"),
-        "-r", str(ROOT / "requirements.txt"),
+        "-r", str(ROOT / "requirements.txt"), *extras,
     ], check=True)
 
 
@@ -97,6 +100,16 @@ def stage_api_source(target: Path) -> tuple[Path, dict[str, str]]:
     (source / "COMMIT").write_text(version["revision"] + "\n", encoding="utf-8")
     (source / "VERSION.json").write_text(json.dumps(version, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return source, version
+
+
+def verify_qwen4_tools(directory: Path, tools, plan: dict, backend: str) -> None:
+    if not isinstance(tools, dict) or set(tools) != set(plan["qwen4_tools"]):
+        raise ValueError(f"{backend} build receipt does not cover the Qwen4 packer files")
+    if tools["draft_vocab.bin"] != plan["qwen4_draft_vocab_sha256"]:
+        raise ValueError("The Qwen4 draft vocabulary does not match the pinned source")
+    for name, expected in tools.items():
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"{backend} build receipt SHA-256 mismatch for Qwen4 tool {name}")
 
 
 def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -> None:
@@ -121,6 +134,7 @@ def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -
                 digest.update(block)
         if digest.hexdigest() != entry.get("sha256"):
             raise ValueError(f"CUDA build receipt SHA-256 mismatch for {name}")
+    verify_qwen4_tools(binaries / "qwen4-tools", receipt.get("qwen4_tools"), CUDA_BUILD_PLAN, "CUDA")
 
 
 def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,
@@ -149,6 +163,10 @@ def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path
     runtime.mkdir()
     for path in native + crt:
         shutil.copy2(path, build)
+    qwen4_tools = build / "qwen4-tools"
+    qwen4_tools.mkdir()
+    for path in required_files([build_dir / "qwen4-tools"], QWEN4_TOOLS):
+        shutil.copy2(path, qwen4_tools)
     if require_verified_native or native_receipt.is_file():
         receipt_bytes = native_receipt.read_bytes()
         if require_verified_native:
@@ -156,7 +174,7 @@ def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path
         (source / native_receipt.name).write_bytes(receipt_bytes)
     for path in cuda:
         shutil.copy2(path, runtime)
-    prepare_python(target / "python", embedded_python)
+    prepare_python(target / "python", embedded_python, qwen4=True)
 
 
 def smoke_archive(archive: Path) -> None:
@@ -210,6 +228,15 @@ def smoke_archive(archive: Path) -> None:
         if next(root.rglob("*.gguf"), None) is not None:
             raise ValueError("Model weights appeared inside the unpacked portable runtime")
         print("Verified the extracted API starts with Gemma unloaded under a Japanese path.")
+        qwen4_tools = work / "build" / "qwen4-tools"
+        for name in ("prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"):
+            check = subprocess.run([command[0], "-B", str(qwen4_tools / name), "--help"],
+                                   cwd=source, stdin=subprocess.DEVNULL, capture_output=True,
+                                   timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+            if check.returncode:
+                output = (check.stdout + check.stderr).decode("utf-8", errors="replace")
+                raise ValueError(f"Extracted Qwen4 packer could not start ({name}):\n{output}")
+        print("Verified the Qwen4 packer and its dependencies under the same Japanese path.")
 
 
 def package(output: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,

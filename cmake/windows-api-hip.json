@@ -8,8 +8,15 @@
     "tinystrata-lfm2.exe",
     "tinystrata-gemma4.exe",
     "tinystrata-inkling2.exe",
+    "tinystrata-qwen4.exe",
     "tinystrata-vision.exe"
   ],
+  "qwen4_tools": [
+    "prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py", "gguf_reader.py", "exit_with_parent.py", "_paths.py",
+    "make_profile.py", "strata_tokenizer.py", "strata_gguf.py", "strata_gguf_core.py",
+    "strata_quants.py", "strata_quant_tables.py", "draft_vocab.bin"
+  ],
+  "qwen4_draft_vocab_sha256": "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91",
   "wheels": [
     {
       "name": "rocm_sdk_core-10.2.0a20260930-py3-none-win_amd64.whl",

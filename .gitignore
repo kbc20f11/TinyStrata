@@ -64,6 +64,8 @@
 /tests/**
 !/tests/test_model_download_ranges.py
 !/tests/test_package_windows_api.py
+!/tests/test_qwen4_managed.py
+!/tests/test_qwen4_model_lifecycle.py
 !/tests/intel-memory-policy.cpp
 !/tests/intel-speculative-distribution.cpp
 !/tests/intel-draft-vocabulary.cpp
@@ -201,6 +203,10 @@
 !/assets/automatic-settings.png
 /cmake/**
 !/cmake/build-windows-cuda.ps1
+!/cmake/apply-qwen4-patch.py
+!/cmake/prepare_qwen4.py
+!/cmake/prepare_qwen4_mtp.py
+!/cmake/qwen4-requirements.txt
 !/cmake/build-windows-hip.ps1
 !/cmake/stage-windows-intel-api.ps1
 !/cmake/windows-api-hip.json

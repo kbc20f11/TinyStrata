@@ -31,7 +31,7 @@ param(
     [string]$HipDirectory,
     # An omitted value is empty under irm | iex and selects GPU auto-detection.
     [ValidatePattern('^(gfx[0-9a-f]+(;gfx[0-9a-f]+)*)?$')][string]$HipArchitectures,
-    [ValidateSet('qwen36', 'qwen3.6', 'lfm2', 'lfm2.5', 'gemma4', 'gemma-4', 'clover', 'tiel', 'tiel-coder', 'inkling2', 'inkling-2-mini')][string]$ModelFamily = 'qwen36',
+    [ValidateSet('qwen36', 'qwen3.6', 'lfm2', 'lfm2.5', 'gemma4', 'gemma-4', 'clover', 'tiel', 'tiel-coder', 'inkling2', 'inkling-2-mini', 'qwen4')][string]$ModelFamily = 'qwen36',
     # Omission preserves each model's selection. Intel images require a new
     # verified image-capable runtime and are enabled only by explicit choice.
     [ValidateSet('', 'gpu', 'cpu', 'no')][string]$Vision,
@@ -112,6 +112,8 @@ function Get-TinyStrataSourceFingerprint {
     $pending = New-Object 'System.Collections.Generic.Stack[string]'
     if ($NativeOnly) {
         $files.Add((Join-Path $root 'CMakeLists.txt'))
+        $qwen4Patch = Join-Path $root 'benchmark\qwen4_lite_upstream.patch'
+        if (Test-Path -LiteralPath $qwen4Patch -PathType Leaf) { $files.Add($qwen4Patch) }
         foreach ($name in @('src', 'include', 'cmake', 'third_party')) { $pending.Push((Join-Path $root $name)) }
     } else { $pending.Push($root) }
     while ($pending.Count) {
@@ -328,12 +330,22 @@ function Write-TinyStrataNativeBuildStamp {
         $files[$file.Name] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
     }
     $stamp = [ordered]@{ schema = 2; backend = $Backend; source_fingerprint = (Get-TinyStrataSourceFingerprint -Directory $SourceRoot -NativeOnly -Backend $Backend); files = $files; build_inputs=$BuildInputs }
+    if ($files.Contains('tinystrata-qwen4.exe')) {
+        $plan = Get-Content -LiteralPath (Join-Path $SourceRoot "cmake\windows-api-$Backend.json") -Raw | ConvertFrom-Json
+        $stamp.qwen4_tools = [ordered]@{}
+        foreach ($name in $plan.qwen4_tools) {
+            $stamp.qwen4_tools[$name] = (Get-FileHash -LiteralPath (Join-Path $Directory "qwen4-tools\$name") -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        if ($stamp.qwen4_tools.'draft_vocab.bin' -ne $plan.qwen4_draft_vocab_sha256) {
+            throw 'The Qwen4 draft vocabulary does not match the pinned source.'
+        }
+    }
     $path = Join-Path $Directory '.tinystrata-native-build.json'
     [IO.File]::WriteAllText($path, ($stamp | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
 }
 
 function Test-TinyStrataNativeBuildStamp {
-    param([string]$Directory, [string]$Fingerprint, [ValidateSet('cuda', 'hip')][string]$Backend, [string]$Architectures, [string]$ToolkitRoot, $Tools, $CudaHost, [switch]$RequireSelectedTools)
+    param([string]$Directory, [string]$Fingerprint, [ValidateSet('cuda', 'hip')][string]$Backend, [string]$Architectures, [string]$ToolkitRoot, $Tools, $CudaHost, [switch]$RequireSelectedTools, [switch]$Qwen4)
     try {
         $stamp = Get-Content -LiteralPath (Join-Path $Directory '.tinystrata-native-build.json') -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($stamp.schema -ne 2 -or $stamp.backend -ne $Backend -or $stamp.source_fingerprint -ne $Fingerprint) { return $false }
@@ -354,6 +366,14 @@ function Test-TinyStrataNativeBuildStamp {
         }
         foreach ($name in @('tinystrata.exe', 'tinystrata-lfm2.exe', 'tinystrata-gemma4.exe', 'tinystrata-inkling2.exe', 'tinystrata-vision.exe') + $(if ($Backend -eq 'cuda') { @('strata_kq.dll') } else { @() })) {
             if ($stamp.files.$name -ne (Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()) { return $false }
+        }
+        if ($Qwen4 -or $stamp.files.'tinystrata-qwen4.exe') {
+            if (-not $stamp.files.'tinystrata-qwen4.exe' -or -not $stamp.qwen4_tools.'prepare_qwen4.py' -or
+                -not $stamp.qwen4_tools.'iq_pack.py' -or -not $stamp.qwen4_tools.'draft_vocab.bin') { return $false }
+            foreach ($file in $stamp.qwen4_tools.PSObject.Properties) {
+                if ($file.Name -notmatch '^(?:[a-z_0-9]+\.py|draft_vocab\.bin)$' -or $file.Value -notmatch '^[a-f0-9]{64}$' -or
+                    (Get-FileHash -LiteralPath (Join-Path $Directory "qwen4-tools\$($file.Name)") -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -ne $file.Value) { return $false }
+            }
         }
         $actualFiles = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object { $_.Extension -in @('.exe','.dll') })
         if ($actualFiles.Count -ne @($stamp.files.PSObject.Properties).Count) { return $false }
@@ -836,6 +856,12 @@ function Get-TinyStrataBuildArchitectures {
     return '86;89;120'
 }
 
+function Test-TinyStrataQwen4Architectures {
+    param([string]$Architectures, [ValidateSet('cuda', 'hip')][string]$Backend = 'cuda')
+    $supported = if ($Backend -eq 'hip') { @('gfx1200', 'gfx1201') } else { @('86', '89', '120') }
+    return @($Architectures -split ';' | Where-Object { $_ -in $supported }).Count -gt 0
+}
+
 function Find-TinyStrataBuildTools {
     [CmdletBinding()]
     param()
@@ -924,6 +950,7 @@ function Invoke-TinyStrataPortableBuild {
         [string]$HipDirectory,
         [ValidatePattern('^gfx[0-9a-f]+(;gfx[0-9a-f]+)*$')][string]$HipArchitectures,
         [ValidateScript({ Test-TinyStrataCudaBuildArchitectures -Architectures $_ })][string]$Architectures,
+        [string]$Python,
         [ValidateRange(1, 32)][int]$Parallel = 4,
         [switch]$Clean
     )
@@ -982,6 +1009,10 @@ function Invoke-TinyStrataPortableBuild {
         }
         $env:VSLANG = '1033'
         $configure = @('-S', $sourceRoot, '-B', $buildRoot, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DTINYSTRATA_BACKEND=$($Backend.ToUpperInvariant())", '-DTINYSTRATA_LFM2=ON', '-DTINYSTRATA_GEMMA4=ON', '-DTINYSTRATA_INKLING2=ON', '-DSTRATA_PORTABLE=ON', "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)")
+        $selectedArchs = if ($Backend -eq 'hip') { $hipArchs } else { $Architectures }
+        $qwen4 = Test-TinyStrataQwen4Architectures -Backend $Backend -Architectures $selectedArchs
+        $configure += $(if ($qwen4) { '-DTINYSTRATA_QWEN4=ON' } else { '-DTINYSTRATA_QWEN4=OFF' })
+        if ($qwen4 -and $Python) { $configure += "-DPython3_EXECUTABLE=$Python" }
         if ($Backend -eq 'hip') {
             $env:HIP_PLATFORM = 'amd'
             $env:HIP_PATH = $hipRoot
@@ -1033,6 +1064,11 @@ function Invoke-TinyStrataPortableBuild {
         if (-not (Test-TinyStrataVisionBackend -ExecutablePath $visionExe -Backend $Backend)) { throw "The image encoder was not built with $Backend support." }
         foreach ($engine in @($exe, $lfmExe, $gemmaExe, $inklingExe)) {
             if (-not (Test-TinyStrataEngineBackend -ExecutablePath $engine -Backend $Backend)) { throw "The engine was not built with $Backend support: $engine" }
+        }
+        if ($qwen4 -and (-not (Test-Path -LiteralPath (Join-Path $buildRoot 'qwen4-tools\prepare_qwen4.py') -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $buildRoot 'qwen4-tools\draft_vocab.bin') -PathType Leaf) -or
+                -not (Test-Path -LiteralPath (Join-Path $buildRoot 'tinystrata-qwen4.exe') -PathType Leaf))) {
+            throw 'The selected GPU build did not produce the Qwen4 engine and packer.'
         }
         if ($Backend -eq 'hip') { $kq = $null } # HIP MMQ is linked statically, not strata_kq.dll.
         $inputProof = Get-TinyStrataNativeBuildInputs -Directory $buildRoot -SourceRoot $sourceRoot -Tools $tools -Backend $Backend `
@@ -1167,7 +1203,8 @@ function Initialize-TinyStrataPython {
         [Parameter(Mandatory=$true)][string]$WorkRoot,
         [Parameter(Mandatory=$true)][string]$SourceRoot,
         [Parameter(Mandatory=$true)][string]$CacheRoot,
-        [hashtable]$Transaction
+        [hashtable]$Transaction,
+        [switch]$Qwen4
     )
     $runtimeRoot = Join-Path $WorkRoot 'runtime'
     $venvRoot = Join-Path $runtimeRoot '.venv'
@@ -1197,20 +1234,26 @@ function Initialize-TinyStrataPython {
         }
     }
     # A healthy environment is reused without pip install or modifications.
-    $requirements = Join-Path $SourceRoot 'requirements.txt'
+    $requirements = @((Join-Path $SourceRoot 'requirements.txt'))
+    if ($Qwen4) { $requirements += Join-Path $SourceRoot 'cmake\qwen4-requirements.txt' }
     $requirementCheck = @'
 import importlib.metadata, re, sys
-for raw in open(sys.argv[1], encoding='utf-8-sig'):
-    spec = raw.split('#', 1)[0].strip()
-    if not spec:
-        continue
-    match = re.fullmatch(r'([A-Za-z0-9_.-]+)==([^\s]+)', spec)
-    if not match or importlib.metadata.version(match[1]) != match[2]:
-        raise SystemExit(1)
+from pip._vendor.packaging.requirements import Requirement
+for path in sys.argv[1:]:
+    for raw in open(path, encoding='utf-8-sig'):
+        spec = raw.split('#', 1)[0].strip()
+        if not spec:
+            continue
+        requirement = Requirement(spec)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        match = re.fullmatch(r'==([^\s,*]+)', str(requirement.specifier))
+        if not match or importlib.metadata.version(requirement.name) != match[1]:
+            raise SystemExit(1)
 '@
     $requirementsHealthy = $false
     try {
-        $requirementCheck | & $venvPython -I -B - $requirements 2>$null | Out-Null
+        $requirementCheck | & $venvPython -I -B - @requirements 2>$null | Out-Null
         $requirementsHealthy = $LASTEXITCODE -eq 0
         if ($requirementsHealthy) {
             & $venvPython -I -B -m pip --isolated --disable-pip-version-check check 2>$null | Out-Null
@@ -1223,9 +1266,10 @@ for raw in open(sys.argv[1], encoding='utf-8-sig'):
     }
     Write-Host 'Installing API dependencies...'
     Backup-TinyStrataPython -VenvRoot $venvRoot -Transaction $Transaction
+    $requirementArguments = @($requirements | ForEach-Object { '-r'; $_ })
     & $venvPython -I -B -m pip --isolated --disable-pip-version-check --no-input install `
         --index-url https://pypi.org/simple --only-binary=:all: `
-        -r $requirements | Out-Host
+        @requirementArguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'API dependency installation failed.' }
     & $venvPython -I -B -m pip --isolated --disable-pip-version-check check | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'API dependency verification failed.' }
@@ -1738,6 +1782,9 @@ function Get-TinyStrataModelFamily {
         { $_ -in @('inkling2', 'inkling-2-mini') } {
             return [pscustomobject]@{ Name = 'inkling2'; Model = 'inkling-2-mini'; Arch = 'inkling2_loop'; ConfigFile = 'config-inkling2.json'; StateFile = 'server-state-inkling2.json'; NativeFile = 'tinystrata-inkling2.exe'; Port = 18086 }
         }
+        'qwen4' {
+            return [pscustomobject]@{ Name = 'qwen4'; Model = 'qwen4-35b-a3b'; Arch = 'qwen4exp'; ConfigFile = 'config-qwen4.json'; StateFile = 'server-state-qwen4.json'; NativeFile = 'tinystrata-qwen4.exe'; Port = 18087 }
+        }
         default { throw "Unsupported TinyStrata model family: $Name" }
     }
 }
@@ -2203,10 +2250,11 @@ PROFILES={'qwen3.6-35b-a3b':('qwen36','config.json','server-state.json'),
  'lfm2.5-24b-a2b':('lfm2','config-lfm2.json','server-state-lfm2.json'),
  'clover-35b-a3b-preview':('clover','config-clover.json','server-state-clover.json'),
  'tiel-coder-35b-a3b':('tiel','config-tiel-coder.json','server-state-tiel-coder.json'),
- 'inkling-2-mini':('inkling2','config-inkling2.json','server-state-inkling2.json')}
+ 'inkling-2-mini':('inkling2','config-inkling2.json','server-state-inkling2.json'),
+ 'qwen4-35b-a3b':('qwen4','config-qwen4.json','server-state-qwen4.json')}
 INTEL_PROFILES={model:(family,'config-sycl.json' if family=='qwen36' else filename[:-5]+'-sycl.json',
     'server-state-sycl.json' if family=='qwen36' else statename[:-5]+'-sycl.json')
-    for model,(family,filename,statename) in PROFILES.items() if family!='inkling2'}
+    for model,(family,filename,statename) in PROFILES.items() if family not in ('inkling2','qwen4')}
 def norm(p):return os.path.normcase(str(Path(p).resolve()))
 def same(a,b):
     try:return os.path.samefile(a,b)
@@ -2663,6 +2711,7 @@ function Backup-TinyStrataUpdateSettings {
     }
     foreach ($relative in @('runtime\.tinystrata\config-qwen36.json','runtime\.tinystrata\config-qwen36.json.bak',
                             'runtime\.tinystrata\config-inkling2.json','runtime\.tinystrata\config-inkling2.json.bak',
+                            'runtime\.tinystrata\config-qwen4.json','runtime\.tinystrata\config-qwen4.json.bak',
                             'runtime\ui\settings.json','runtime\ui-sycl\settings.json')) { [void]$paths.Add((Join-Path $WorkRoot $relative)) }
     foreach ($path in $paths) {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
@@ -2691,7 +2740,7 @@ function Restore-TinyStrataUpdateSettings {
 }
 
 function New-TinyStrataNativeGeneration {
-    param([string]$WorkRoot, [string]$Backend, [string]$FromDirectory)
+    param([string]$WorkRoot, [string]$Backend, [string]$FromDirectory, [string]$SourceRoot)
     $root = [IO.Path]::GetFullPath((Join-Path $WorkRoot 'native'))
     $generation = Join-Path $root ($Backend + '-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($generation) | Out-Null
@@ -2701,6 +2750,14 @@ function New-TinyStrataNativeGeneration {
         foreach ($file in @(Get-ChildItem -LiteralPath $FromDirectory -File)) {
             if ($file.Name -match '^(tinystrata(?:-[a-z0-9]+)?\.exe|strata[^\\/]*\.dll|(?:msvcp140[^\\/]*|vcruntime140[^\\/]*|vcomp140|concrt140|vccorlib140)\.dll)$') {
                 Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $generation $file.Name) -ErrorAction Stop
+            }
+        }
+        if (Test-Path -LiteralPath (Join-Path $generation 'tinystrata-qwen4.exe') -PathType Leaf) {
+            $plan = Get-Content -LiteralPath (Join-Path $SourceRoot "cmake\windows-api-$Backend.json") -Raw | ConvertFrom-Json
+            $tools = Join-Path $generation 'qwen4-tools'
+            [IO.Directory]::CreateDirectory($tools) | Out-Null
+            foreach ($name in $plan.qwen4_tools) {
+                Copy-Item -LiteralPath (Join-Path $FromDirectory "qwen4-tools\$name") -Destination $tools -ErrorAction Stop
             }
         }
     }
@@ -2932,6 +2989,7 @@ function Invoke-TinyStrataInstaller {
         $families = @($selectedFamily.Name)
         if (-not $familyExplicitHere) {
             $otherFamilies = if ($selectedBackend -eq 'sycl') { @('qwen36','gemma4','lfm2','clover','tiel') } else { @('qwen36','gemma4','lfm2','clover','tiel','inkling2') }
+            if ($selectedBackend -in @('cuda', 'hip')) { $otherFamilies += 'qwen4' }
             $families = @($families + $otherFamilies | Select-Object -Unique)
         }
         $profiles = @(Get-TinyStrataRunningApiProfiles -SourceRoot $sourceRoot -RuntimeRoot $runtimeRoot -Families $families `
@@ -3073,10 +3131,22 @@ function Invoke-TinyStrataInstaller {
         if (-not $sourceReady -or $RefreshSource) { $sourceChange = Initialize-TinyStrataSource -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Refresh:$RefreshSource -Revision $Revision }
         $nativeFingerprint = if ($selectedBackend -ne 'sycl') { Get-TinyStrataSourceFingerprint -Directory $sourceRoot -NativeOnly -Backend $selectedBackend } else { $null }
         $nativeBuildInputs = $null
-        $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction
+        $cudaArchitectures = if ($selectedBackend -eq 'cuda') { Get-TinyStrataBuildArchitectures } else { '' }
+        $qwen4Build = $selectedBackend -eq 'cuda' -and (Test-TinyStrataQwen4Architectures -Architectures $cudaArchitectures)
+        if ($selectedFamily.Name -eq 'qwen4' -and $selectedBackend -ne 'hip' -and -not $qwen4Build) {
+            throw 'Qwen4 requires Windows CUDA on SM86, SM89 or SM120, or RDNA 4 HIP on gfx1200 or gfx1201.'
+        }
+        $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4:$qwen4Build
         if ($selectedBackend -eq 'hip') {
             $hipRoot = Ensure-TinyStrataHipToolkit -DestinationDirectory (Join-Path $workRoot 'rocm-venv') -Python $python -Directory $HipDirectory -Architectures $HipArchitectures
             $hipArchs = Get-TinyStrataHipArchitectures -Directory $hipRoot -Requested $HipArchitectures
+            $qwen4Build = Test-TinyStrataQwen4Architectures -Backend hip -Architectures $hipArchs
+            if ($selectedFamily.Name -eq 'qwen4' -and -not $qwen4Build) {
+                throw 'Qwen4 on HIP requires RDNA 4 (gfx1200 or gfx1201).'
+            }
+            if ($qwen4Build) {
+                $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4
+            }
             Write-Host "AMD HIP SDK: $hipRoot ($hipArchs); automatic KV selection."
         }
         if ($selectedBackend -eq 'sycl') {
@@ -3135,7 +3205,7 @@ function Invoke-TinyStrataInstaller {
         }
         $search += $runtimeRoot
         $exe = $null
-        $requestedArchitectures = if ($selectedBackend -eq 'hip') { $hipArchs } else { Get-TinyStrataBuildArchitectures }
+        $requestedArchitectures = if ($selectedBackend -eq 'hip') { $hipArchs } else { $cudaArchitectures }
         $reuseTools = $null
         try { $reuseTools = Find-TinyStrataBuildTools } catch { } # unknown selected toolchain cannot certify reuse
         $reuseCudaHost = $null
@@ -3167,7 +3237,7 @@ function Invoke-TinyStrataInstaller {
             foreach ($folder in @('bin', 'build', 'build\Release')) { $candidates += Join-Path $sourceRoot ($folder + '\tinystrata.exe') }
             foreach ($candidate in $candidates) {
                 if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
-                    (Test-TinyStrataNativeBuildStamp -Directory (Split-Path -Parent $candidate) -Fingerprint $nativeFingerprint -Backend $selectedBackend -Architectures $requestedArchitectures -ToolkitRoot $requestedToolkit -Tools $reuseTools -CudaHost $reuseCudaHost -RequireSelectedTools) -and
+                    (Test-TinyStrataNativeBuildStamp -Directory (Split-Path -Parent $candidate) -Fingerprint $nativeFingerprint -Backend $selectedBackend -Architectures $requestedArchitectures -ToolkitRoot $requestedToolkit -Tools $reuseTools -CudaHost $reuseCudaHost -RequireSelectedTools -Qwen4:$qwen4Build) -and
                     ($selectedBackend -eq 'hip' -or (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) 'strata_kq.dll') -PathType Leaf)) -and
                     (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) 'tinystrata-lfm2.exe') -PathType Leaf) -and
                     (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $candidate) 'tinystrata-gemma4.exe') -PathType Leaf) -and
@@ -3187,10 +3257,10 @@ function Invoke-TinyStrataInstaller {
             $null = Ensure-TinyStrataBuildTools -CacheDirectory $cacheRoot
             $generation = New-TinyStrataNativeGeneration -WorkRoot $workRoot -Backend $selectedBackend
             if ($selectedBackend -eq 'hip') {
-                $build = Invoke-TinyStrataPortableBuild -SourceDirectory $sourceRoot -BuildDirectory $generation -Backend hip -HipDirectory $hipRoot -HipArchitectures $hipArchs
+                $build = Invoke-TinyStrataPortableBuild -SourceDirectory $sourceRoot -BuildDirectory $generation -Backend hip -HipDirectory $hipRoot -HipArchitectures $hipArchs -Python $python
             } else {
                 $cuda = Ensure-TinyStrataCudaToolkit -DestinationDirectory (Join-Path $workRoot 'cuda-13.2') -CacheDirectory $cacheRoot -SearchDirectories $cudaRoots
-                $build = Invoke-TinyStrataPortableBuild -SourceDirectory $sourceRoot -BuildDirectory $generation -CudaDirectory $cuda -Architectures $requestedArchitectures
+                $build = Invoke-TinyStrataPortableBuild -SourceDirectory $sourceRoot -BuildDirectory $generation -CudaDirectory $cuda -Architectures $requestedArchitectures -Python $python
                 $search += Join-Path $cuda 'bin'; $search += Join-Path $cuda 'bin\x64'
             }
             $exe = $build.Exe
@@ -3198,7 +3268,8 @@ function Invoke-TinyStrataInstaller {
         } elseif ($selectedBackend -eq 'hip') {
             # Prepare a new immutable runtime generation. Other saved profiles
             # and failed updates keep their previous core/math combination.
-            $generation = New-TinyStrataNativeGeneration -WorkRoot $workRoot -Backend hip -FromDirectory (Split-Path -Parent $exe)
+            $generation = New-TinyStrataNativeGeneration -WorkRoot $workRoot -Backend hip `
+                -FromDirectory (Split-Path -Parent $exe) -SourceRoot $sourceRoot
             $exe = Join-Path $generation 'tinystrata.exe'
         }
         $search += Split-Path -Parent $exe

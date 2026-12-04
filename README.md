@@ -26,9 +26,13 @@ TinyStrata automatically selects inference and memory settings for your hardware
 
 ## Model focus
 
-[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) remains the default model, with a balance of speed, memory efficiency and answer quality for PCs with mainstream graphics cards. TinyStrata focuses on compact MoE models and also supports **Gemma 4 26B-A4B-it, LFM2.5-24B-A2B, Clover-35B-A3B-Preview and Tiel Coder 35B-A3B**.
+[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) remains the default model, with a balance of speed, memory efficiency and answer quality for PCs with mainstream graphics cards. TinyStrata focuses on compact MoE models and also supports **Qwen4 35B-A3B, Gemma 4 26B-A4B-it, LFM2.5-24B-A2B, Clover-35B-A3B-Preview and Tiel Coder 35B-A3B**.
 
 **Qwen3.6-35B-A3B UD-IQ3_XXS** uses the fixed [Unsloth MTP GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf). The two downloads total about **15.0 GB**: language model including MTP weights **14.1 GB**, and vision projector (`mmproj-F16.gguf`) **0.9 GB**.
+
+**Qwen4 35B-A3B UD-IQ3_XXS** is intended for reasoning and reading long documents. On a Qwen4-capable Windows runtime, download it from **Models**, then select it in the chat model picker. The model and its F16 image projector total about **29.63 GB**. TinyStrata prepares the tokenizer, engine pack and embedded MTP draft on disk. The fresh profile uses **MTP1, GPU image input and INT8 KV**. Its automatic context limits are **64K / 128K / 256K** on the **8 / 12 / 16+ GB** VRAM tiers, with KV allocated as needed. [Pinned Unsloth weights](benchmark/results/qwen4-merge-validation-20261204.md#pinned-artifacts)
+
+The Windows builds target CUDA SM86, SM89 and SM120 and Radeon RDNA 4 (`gfx1200` and `gfx1201`). Real-model results are available for RTX 3060 12 GB, RX 9060 XT 16 GB and RTX PRO 4000 Blackwell SFF 24 GB. See the validation record for coverage by device and installation route. [Qwen4 validation and benchmarks](benchmark/results/qwen4-merge-validation-20261204.md)
 
 **Gemma 4 26B-A4B-it QAT Q4_0** uses the [Google-official model and vision projector](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) with the [matching Unsloth QAT MTP assistant](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/blob/7b92b5b28818151e8669af2e45e88d6086f490dd/mtp-gemma-4-26B-A4B-it.gguf). The three downloads total **15.886 GB**: model **14.439 GB**, projector **1.195 GB** and assistant **0.252 GB**.
 
@@ -175,6 +179,8 @@ For the API-only installation, use `run-api.bat`:
 Use the **Models** tab to download models or remove their downloaded files. The chat model picker lists installed models only. Deletion requires confirmation. Switch to another model before deleting the active one. Shared files needed by another model are retained.
 
 Thinking controls follow the selected model: Qwen3.6, Clover and Gemma 4 offer **On / Off**, initially **On**; LFM2.5 is always **On**. Tiel Coder offers **Off / Low / Medium / High**, initially **Medium** (`xhigh` for High). The UI remembers each model's choice separately. Tiel's [Sharp template](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates#setting-reasoning-effort) implements effort levels through prompt instructions; they are not numeric token budgets, and High does not guarantee a better answer.
+
+Qwen4 offers **Off / Low / High / High (xhigh)** with **High** as the initial setting, following its model card. [Qwen4 model card](https://huggingface.co/Qwen/Qwen4-35B-A3B)
 
 Web search is **on by default** in a fresh UI, using **DDGS without an API key** when no provider has been saved. Turn off the **Web search** checkbox beside **Chat settings** to disable it; this browser remembers that choice across restarts for all supported models. Previously saved on/off, provider and API-key choices are preserved. Configure the provider, API key and concurrency in Chat settings. Python execution is always available when the model needs it; completed Python code blocks also have a **Run Python** button for manual execution.
 
@@ -442,6 +448,8 @@ The API listens on `http://127.0.0.1:18080` by default. To use another port, run
 For Qwen and Clover on CUDA and HIP, `run-api.bat --vision gpu` uses GPU image processing, the default for new setups. Choose `--vision cpu` for CPU encoding or `--vision no` to disable image input. `--vision-tokens N` sets the image-token limit (default: 4096). These choices are saved and reused when omitted on later starts.
 
 The API can start before the model files are installed. With Qwen selected, `POST /v1/model/download` with an empty JSON body (`{}`) downloads the fixed [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS language model](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf) (14.1 GB, including MTP weights) and its [vision projector](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf) (0.9 GB), about **15.0 GB in total**. It verifies both files' SHA-256 checksums, extracts the tokenizer and loads them. `GET /v1/model/download` reports progress; interrupted downloads can resume. A repeated download request reuses the active job, and `POST /v1/model/download/cancel` can cancel transfer or verification. Download completion is not inference readiness: wait for the download state to become `ready` and `/health` to report `loaded: true`, plus `images: true` when images are enabled.
+
+For Qwen4, send `{"model":"qwen4-35b-a3b"}` to the same download endpoint on a Qwen4-capable runtime. `run-api.bat --model-family qwen4` starts a standalone profile. To use text only, add `--vision no`. To disable MTP, add `--mtp 0`.
 
 Windows setup prepares engines and GPU runtime libraries without downloading model weights. Download models from the Models tab or through the API. For API-only setup, `-DownloadModel` enables a setup-time download. Existing configurations keep their selected local model until you change it.
 

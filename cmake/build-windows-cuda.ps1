@@ -39,6 +39,7 @@ if ($DryRun) {
         architectures = $architectures
         nvcc = $compilerVersion.ToString()
         binaries = $required
+        qwen4_tools = @($plan.qwen4_tools)
         cuda_directory = $toolkit
         native_directory = $native
     } | ConvertTo-Json -Depth 4
@@ -129,6 +130,16 @@ foreach ($name in $required.Keys) {
     }
 }
 
+$qwen4Tools = [ordered]@{}
+foreach ($name in $plan.qwen4_tools) {
+    $path = Join-Path $bin "qwen4-tools/$name"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required Qwen4 packer file missing: $name" }
+    $qwen4Tools[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+if ($qwen4Tools.'draft_vocab.bin' -ne $plan.qwen4_draft_vocab_sha256) {
+    throw 'The Qwen4 draft vocabulary does not match the pinned source.'
+}
+
 if ($SkipBuild) { return }
 $revision = & git -C $repository rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[a-f0-9]{40}$') {
@@ -139,5 +150,6 @@ $receipt = [ordered]@{
     architectures = $architectures
     nvcc = $compilerVersion.ToString()
     binaries = $binaries
+    qwen4_tools = $qwen4Tools
 } | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText((Join-Path $native 'cuda-build.json'), $receipt, (New-Object Text.UTF8Encoding($false)))

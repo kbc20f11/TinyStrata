@@ -322,6 +322,14 @@ foreach ($badTargets in @('70', '75;70', '75;', '75;;86')) {
 $familyFunction = $readinessAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-TinyStrataModelFamily' }, $true)
 if (-not $familyFunction) { throw 'Installer family helper is missing.' }
 Invoke-Expression $familyFunction.Extent.Text
+$qwen4Targets = $readinessAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-TinyStrataQwen4Architectures' }, $true)
+Invoke-Expression $qwen4Targets.Extent.Text
+foreach ($target in @('gfx1200', 'gfx1201')) {
+    Assert-Entrypoint (Test-TinyStrataQwen4Architectures -Backend hip -Architectures $target) "Qwen4 accepts RDNA 4 target $target"
+}
+Assert-Entrypoint (Test-TinyStrataQwen4Architectures -Backend hip -Architectures 'gfx1100;gfx1201') 'Qwen4 accepts RDNA 4 in a mixed HIP build'
+Assert-Entrypoint (-not (Test-TinyStrataQwen4Architectures -Backend hip -Architectures 'gfx1030;gfx1100')) 'Qwen4 HIP requires RDNA 4'
+Assert-Entrypoint ((Get-TinyStrataModelFamily -Name 'qwen4' -Backend hip).NativeFile -eq 'tinystrata-qwen4.exe') 'Qwen4 HIP resolves its dedicated engine'
 foreach ($family in @('tiel', 'tiel-coder')) {
     $selected = Get-TinyStrataModelFamily -Name $family
     Assert-Entrypoint ($selected.Name -eq 'tiel' -and $selected.ConfigFile -eq 'config-tiel-coder.json' -and $selected.StateFile -eq 'server-state-tiel-coder.json') 'Tiel installer has independent config and state'

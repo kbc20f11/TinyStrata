@@ -15,9 +15,8 @@ import zipfile
 _spec = importlib.util.spec_from_file_location("windows_api", Path(__file__).with_name("package-windows-api.py"))
 base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
-HIP_TARGETS = ("gfx1200", "gfx1201")
-HIP_ENGINES = ("tinystrata.exe", "tinystrata-gemma4.exe", "tinystrata-lfm2.exe",
-               "tinystrata-inkling2.exe", "tinystrata-vision.exe")
+HIP_PLAN_FILE = base.ROOT / "cmake" / "windows-api-hip.json"
+HIP_PLAN = json.loads(HIP_PLAN_FILE.read_text(encoding="utf-8"))
 
 
 def sha256(path: Path) -> str:
@@ -26,12 +25,17 @@ def sha256(path: Path) -> str:
 
 
 def verify_hip(native: Path, receipt: dict, revision: str) -> None:
-    if (receipt.get("revision") != revision or tuple(receipt.get("architectures", ())) != HIP_TARGETS
-            or set(receipt.get("binaries", {})) != set(HIP_ENGINES)):
+    targets = HIP_PLAN["architectures"]
+    if (receipt.get("revision") != revision or receipt.get("architectures") != targets
+            or receipt.get("rocm") != HIP_PLAN["rocm"]
+            or set(receipt.get("binaries", {})) != set(HIP_PLAN["binaries"])):
         raise ValueError("HIP build receipt does not cover the RDNA 4 binaries at the API revision")
     for name, binary in receipt["binaries"].items():
+        if binary.get("architectures") != targets:
+            raise ValueError(f"HIP build receipt lacks both RDNA 4 targets for {name}")
         if sha256(native / "bin" / name) != binary["sha256"]:
             raise ValueError(f"HIP build receipt SHA-256 mismatch for {name}")
+    base.verify_qwen4_tools(native / "bin" / "qwen4-tools", receipt.get("qwen4_tools"), HIP_PLAN, "HIP")
 
 
 def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) -> None:
@@ -46,20 +50,27 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) 
     work = root / "TinyStrata-work"
     if backend == "hip":
         verify_hip(native, receipt, version["revision"])
-        for folder in ("bin", "redist"):
-            for file in (native / folder).iterdir():
-                if file.name in HIP_ENGINES or folder == "redist" and file.suffix.lower() == ".dll":
-                    destination = work / "build-hip" / file.name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(file, destination)
-        base.required_files([work / "build-hip"], base.CRT_REQUIRED)
-        shutil.copytree(native / "share" / "licenses", source / "licenses")
-        shutil.copy2(base.ROOT / "cmake" / "windows-api-hip.json", source / "hip-runtime-assets.json")
+        build = work / "build-hip"
+        build.mkdir(parents=True)
+        for name in HIP_PLAN["binaries"]:
+            shutil.copy2(native / "bin" / name, build)
+        tools = build / "qwen4-tools"
+        tools.mkdir()
+        for name in HIP_PLAN["qwen4_tools"]:
+            shutil.copy2(native / "bin" / "qwen4-tools" / name, tools)
+        for file in (native / "redist").iterdir():
+            if file.is_file() and file.suffix.lower() == ".dll":
+                shutil.copy2(file, build)
+        base.required_files([build], base.CRT_REQUIRED)
+        licenses = native / "share" / "licenses"
+        base.required_files([licenses], base.NATIVE_NOTICES)
+        shutil.copytree(licenses, source / "licenses")
+        shutil.copy2(HIP_PLAN_FILE, source / "hip-runtime-assets.json")
     else:
         if receipt.get("backend") != "sycl" or receipt.get("api_revision") != version["revision"]:
             raise ValueError("Intel staging receipt does not match the API source revision")
         shutil.copytree(native / "intel-stages", work / "intel-stages")
-    base.prepare_python(root / "python", embedded_python)
+    base.prepare_python(root / "python", embedded_python, qwen4=backend == "hip")
 
 
 def verify_archive(archive: Path) -> None:
@@ -69,9 +80,14 @@ def verify_archive(archive: Path) -> None:
             if any(Path(name).suffix.lower() in (".gguf", ".safetensors") for name in package.namelist()):
                 raise ValueError("A model weight was included in the Windows API ZIP")
             package.extractall(root)
-        subprocess.run([str(root / "python" / "python.exe"), "-B",
-                        str(root / "TinyStrata" / "portable_api.py"), "--verify-package"],
-                       cwd=root / "TinyStrata", check=True)
+        python = str(root / "python" / "python.exe")
+        app = root / "TinyStrata"
+        subprocess.run([python, "-B", str(app / "portable_api.py"), "--verify-package"], cwd=app, check=True)
+        tools = root / "TinyStrata-work" / "build-hip" / "qwen4-tools"
+        if tools.is_dir():
+            for name in ("prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"):
+                subprocess.run([python, "-B", str(tools / name), "--help"], cwd=app, check=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=15)
 
 
 def main() -> None:

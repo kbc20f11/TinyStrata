@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from serve import config
+from serve import qwen4_runtime as qwen4
 from serve.model_download import is_tiel_model, reject_retired_model
 
 MEMORY_POLICY_VERSION = 1
@@ -31,7 +32,7 @@ TIEL_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
                  "presence_penalty": 0.0, "frequency_penalty": 0.0, "repetition_penalty": 1.0}
 MODEL_NAMES = {"qwen35moe": "qwen3.6-35b-a3b", "lfm2moe": "lfm2.5-24b-a2b",
                "gemma4": "gemma-4-26b-a4b-it", "clover_moe": "clover-35b-a3b-preview",
-               "inkling2_loop": "inkling-2-mini"}
+               "inkling2_loop": "inkling-2-mini", qwen4.ARCH: qwen4.MODEL}
 INKLING_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
                     "repetition_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0}
 
@@ -150,7 +151,8 @@ def migrate_generation_settings(cfg: dict) -> tuple[dict, bool]:
             sampling == {"temperature": 0}:
         sampling = {}
     defaults = dict({"lfm2moe": LFM2_SAMPLING, "gemma4": GEMMA4_SAMPLING,
-                     "clover_moe": CLOVER_SAMPLING, "inkling2_loop": INKLING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING))
+                     "clover_moe": CLOVER_SAMPLING, "inkling2_loop": INKLING_SAMPLING,
+                     qwen4.ARCH: qwen4.THINKING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING))
     if is_tiel_model(cfg.get("model_name")):
         defaults = dict(TIEL_SAMPLING)
     # Preserve the upstream spelling as well as the canonical spelling.
@@ -220,7 +222,7 @@ def migrate_chunk_settings(cfg: dict) -> tuple[dict, bool]:
 def check_vision_options(cfg: dict) -> str:
     """Validate launcher preferences independently of installed image assets."""
     text_only = cfg.get("arch") == "lfm2moe"
-    mode = cfg.get("vision_mode", "no" if text_only else "gpu")
+    mode = cfg.get("vision_mode", "no" if text_only or cfg.get("arch") == qwen4.ARCH else "gpu")
     if mode not in ("gpu", "cpu", "no"):
         raise ValueError("vision_mode must be gpu, cpu or no")
     if "vision_tokens" in cfg:
@@ -384,7 +386,20 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
                                        "--clover-accept", "--clover-accept-ratio", "--clover-accept-delta"})
     if arch != "clover_moe" and clover_options:
         raise ValueError("Clover-only engine options: " + ", ".join(sorted(clover_options)))
-    if arch == "inkling2_loop":
+    if arch == qwen4.ARCH:
+        if cfg.get("backend", "cuda") not in qwen4.BACKENDS:
+            raise ValueError("The Qwen4 integration requires CUDA or Windows HIP")
+        supported = {"--model", "--max-context", "--kv-type", "--chunk", "--vram-reserve-mib", "--cpu-threads",
+                     "--kv-grow", "--kv-whole", "--no-kv-grow", "--vision", "--mtp", "--draft-model"}
+        if seen - supported:
+            raise ValueError("Unsupported Qwen4 engine options: " + ", ".join(sorted(seen - supported)))
+        if kv not in (None, "auto", "fp16", "int8"):
+            raise ValueError("Qwen4 supports --kv-type auto, fp16 or int8")
+        qwen4.mtp_pack(cfg, allow_uninstalled=allow_uninstalled)
+        context = config.value_of(cfg, "max_context")
+        if context not in (None, "auto") and context > qwen4.CONTEXT_LIMIT:
+            raise ValueError(f"Qwen4 currently supports at most {qwen4.CONTEXT_LIMIT} context tokens")
+    elif arch == "inkling2_loop":
         supported = {"--model", "--draft-model", "--max-context", "--kv-type", "--chunk", "--expert-vram",
                      "--vram-reserve-mib", "--cpu-threads"}
         if seen - supported:
@@ -446,8 +461,8 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
             raise ValueError("Clover does not support --kv-type fp16")
     elif kv == "fp16":
         raise ValueError("Qwen3.6 does not support --kv-type fp16")
-    if arch not in ("gemma4", "inkling2_loop") and "--draft-model" in seen:
-        raise ValueError("--draft-model is supported by Gemma 4 and Inkling 2 Mini")
+    if arch not in ("gemma4", "inkling2_loop", qwen4.ARCH) and "--draft-model" in seen:
+        raise ValueError("--draft-model is supported by Gemma 4, Inkling 2 Mini and Qwen4")
     if config.value_of(cfg, "lookup_draft"):
         defaults = {"gemma4": GEMMA4_SAMPLING}.get(arch, DEFAULT_SAMPLING)
         temperature = (cfg.get("sampling") or {}).get("temperature", defaults["temperature"])

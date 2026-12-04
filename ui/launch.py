@@ -20,9 +20,10 @@ PROFILES = {"qwen36": ("qwen3.6-35b-a3b", "config.json"),
             "lfm2": ("lfm2.5-24b-a2b", "config-lfm2.json"),
             "clover": ("clover-35b-a3b-preview", "config-clover.json"),
             "tiel": ("tiel-coder-35b-a3b", "config-tiel-coder.json"),
-            "inkling2": ("inkling-2-mini", "config-inkling2.json")}
+            "inkling2": ("inkling-2-mini", "config-inkling2.json"),
+            "qwen4": ("qwen4-35b-a3b", "config-qwen4.json")}
 MODELS = {model: family for family, (model, _) in PROFILES.items()}
-FAMILY_ALIASES = {"tiel-coder": "tiel", "inkling-2-mini": "inkling2"}
+FAMILY_ALIASES = {"tiel-coder": "tiel", "inkling-2-mini": "inkling2", "qwen4-35b-a3b": "qwen4"}
 INTEL_PROFILES = {"qwen36": ("b390-qwen36", "config-sycl.json", "server-state-sycl.json"),
                   "tiel": ("b390-tiel-coder", "config-tiel-coder-sycl.json", "server-state-tiel-coder-sycl.json"),
                   "gemma4": ("b390-gemma4", "config-gemma4-sycl.json", "server-state-gemma4-sycl.json"),
@@ -76,7 +77,7 @@ def profile_path(runtime, family, backend=None):
 def available_default_family(runtime):
     """Prefer an already downloaded supported model; never download during migration."""
     arches = {"qwen36": "qwen35moe", "gemma4": "gemma4", "lfm2": "lfm2moe",
-              "clover": "clover_moe", "tiel": "qwen35moe", "inkling2": "inkling2_loop"}
+              "clover": "clover_moe", "tiel": "qwen35moe", "inkling2": "inkling2_loop", "qwen4": "qwen4exp"}
     for family, (model, _) in PROFILES.items():
         path = profile_path(runtime, family)
         try:
@@ -87,6 +88,15 @@ def available_default_family(runtime):
             reject_retired_model(cfg.get("model_name"))
             if cfg.get("model_name", model) != model:
                 continue
+            if family == "qwen4":
+                from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready, resolve_executable
+                from serve.qwen4_runtime import runtime_available
+                if not runtime_available(cfg, resolve_executable(cfg)):
+                    continue
+                with_images = cfg.get("vision_mode") in ("cpu", "gpu")
+                if qwen4_artifacts_ready(cfg, path) and (not with_images or qwen4_projector_ready(cfg, path)):
+                    return family
+                continue
             args = cfg.get("args", [])
             if not isinstance(args, list) or "--model" not in args[:-1]:
                 continue
@@ -95,7 +105,7 @@ def available_default_family(runtime):
                 selected = Path(cfg.get("cwd") or ".") / selected
             if selected.is_file():
                 return family
-        except (OSError, ValueError, TypeError):
+        except (ImportError, OSError, ValueError, TypeError):
             continue
     return "qwen36"
 
@@ -329,9 +339,9 @@ class Launcher:
             settings = {}
         if not isinstance(settings, dict):
             settings = {}
-        self.api_port = port_number(args.api_port if args.api_port is not None else settings.get("api_port", 18085 if self.backend == "sycl" else 18080))
         self.port = port_number(args.port if args.port is not None else settings.get("port", 3005 if self.backend == "sycl" else 3000))
-        selected_family = args.model_family or settings.get("model_family", "qwen36")
+        saved_family = settings.get("model_family", "qwen36")
+        selected_family = args.model_family or saved_family
         if args.model_family:
             reject_retired_model(args.model_family)
         elif retired_model(selected_family) and self.backend != "sycl":
@@ -347,6 +357,11 @@ class Launcher:
         if self.family not in PROFILES:
             choices = ", ".join(PROFILES)
             raise ValueError(f"Unknown saved model family; choose --model-family from {choices}")
+        default_api_port = 18085 if self.backend == "sycl" else 18087 if self.family == "qwen4" else 18080
+        saved_qwen4 = saved_family in ("qwen4", "qwen4-35b-a3b")
+        changes_qwen4_profile = args.model_family is not None and saved_qwen4 != (self.family == "qwen4")
+        saved_api_port = default_api_port if changes_qwen4_profile else settings.get("api_port", default_api_port)
+        self.api_port = port_number(args.api_port if args.api_port is not None else saved_api_port)
         if self.family == "lfm2" and self.vision is not None:
             self.vision = "no"
         elif self.backend == "sycl" and self.vision == "cpu":
@@ -455,7 +470,8 @@ class Launcher:
     def save_api_process(self, process, config):
         name = {"qwen36": "server-state.json", "gemma4": "server-state-gemma4.json",
                 "lfm2": "server-state-lfm2.json", "clover": "server-state-clover.json",
-                "tiel": "server-state-tiel-coder.json", "inkling2": "server-state-inkling2.json"}[self.family]
+                "tiel": "server-state-tiel-coder.json", "inkling2": "server-state-inkling2.json",
+                "qwen4": "server-state-qwen4.json"}[self.family]
         if self.backend == "sycl":
             name = INTEL_PROFILES[self.family][2]
         target = self.runtime / name
@@ -481,7 +497,7 @@ class Launcher:
                 current_family = MODELS[health["model"]]
                 desired = "no" if current_family == "lfm2" else self.vision
                 configured = read_json(profile_path(self.runtime, current_family, self.backend))
-                if configured.get("vision_mode") != desired:
+                if configured.get("vision_mode", "no" if current_family == "qwen4" else None) != desired:
                     raise RuntimeError("Stop this installation's API and UI before changing its image selection, then rerun the installer; the running services were left unchanged")
             expected_model = health["model"]
             self.family = MODELS[expected_model]
@@ -682,12 +698,13 @@ def main():
     parser.add_argument("--work-dir", type=Path, help="state directory (default: source directory's sibling ending in -work)")
     parser.add_argument("--api-port", type=port_number, help="API port (default: saved selection or 18080)")
     parser.add_argument("--port", type=port_number, help="UI port (default: saved selection or 3000)")
-    parser.add_argument("--model-family", choices=(*PROFILES, *FAMILY_ALIASES), help="model for a new API (default: saved selection or qwen36)")
+    parser.add_argument("--model-family", choices=(*PROFILES, *FAMILY_ALIASES),
+                        help="model for a new API (default: saved selection or qwen36; standalone Qwen4 API defaults to port 18087)")
     parser.add_argument("--backend", choices=("auto", "cuda", "hip", "sycl"),
                         help="explicit sycl uses model-specific Intel runtimes, separate Intel configs and ui-sycl history/settings (API 18085/UI 3005); an installed compatible runtime is required")
     parser.add_argument("--intel-profile", choices=("generic", *(profile[0] for profile in INTEL_PROFILES.values())), help="requested Intel tuning profile; must match --model-family and requires --backend sycl; does not certify hardware")
     parser.add_argument("--vision", choices=("gpu", "cpu", "no"),
-                        help="explicit image selection for the selected model; omission preserves its configuration, Intel requires an image-capable GPU runtime, LFM stays text only")
+                        help="explicit image selection for the selected model; omission preserves its configuration, Intel requires an image-capable GPU runtime, LFM is text-only and Qwen4 initially defaults to no")
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
     parser.add_argument("--no-api-start", action="store_true", help="require an existing healthy API; never start it or force model loading")
     parser.add_argument("--configure-only", action="store_true", help="save selections without starting services or opening the browser")

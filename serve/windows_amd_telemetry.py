@@ -54,6 +54,9 @@ h.hipGetDeviceCount.argtypes = [c.POINTER(c.c_int)]
 h.hipDeviceGetName.argtypes = [c.c_char_p, c.c_int, c.c_int]
 h.hipDeviceTotalMem.argtypes = [c.POINTER(c.c_size_t), c.c_int]
 h.hipDeviceGetAttribute.argtypes = [c.POINTER(c.c_int), c.c_int, c.c_int]
+get_capability = getattr(h, "hipDeviceComputeCapability", None)
+if get_capability:
+    get_capability.argtypes = [c.POINTER(c.c_int), c.POINTER(c.c_int), c.c_int]
 get_luid = getattr(h, "hipDeviceGetLuid", None)
 if get_luid:
     get_luid.argtypes = [c.c_char_p, c.POINTER(c.c_uint), c.c_int]
@@ -68,6 +71,8 @@ for i in range(n.value):
     memory_ok = h.hipDeviceTotalMem(c.byref(total), i) == 0
     integrated = c.c_int()
     attribute_ok = h.hipDeviceGetAttribute(c.byref(integrated), 16, i) == 0
+    major, minor = c.c_int(), c.c_int()
+    capability_ok = get_capability and get_capability(c.byref(major), c.byref(minor), i) == 0
     luid = c.create_string_buffer(8)
     mask = c.c_uint()
     luid_ok = get_luid and get_luid(luid, c.byref(mask), i) == 0
@@ -75,6 +80,7 @@ for i in range(n.value):
     cards.append({"index": i, "name": name.value.decode("utf-8", "replace"),
                   "mem_total": total.value if memory_ok and total.value else None,
                   "integrated": bool(integrated.value) if attribute_ok else None,
+                  "compute_capability": [major.value, minor.value] if capability_ok else None,
                   "luid": "%08x:%08x" % (hi, lo) if luid_ok and (lo or hi) else None,
                   "node_mask": mask.value if luid_ok else None,
                   "runtime_dll": actual_dll, "comgr_dlls": actual_comgr})

@@ -63,7 +63,7 @@ $runtimeTokens = $null
 $runtimeErrors = $null
 $runtimeAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'install.ps1'), [ref]$runtimeTokens, [ref]$runtimeErrors)
 if ($runtimeErrors.Count) { throw "Installer syntax errors: $runtimeErrors" }
-foreach ($name in @('Get-TinyStrataHipRuntimeFiles', 'Get-TinyStrataHipImports', 'Install-TinyStrataHipRuntime', 'Initialize-TinyStrataRuntime')) {
+foreach ($name in @('Get-TinyStrataHipRuntimeFiles', 'Get-TinyStrataHipImports', 'Install-TinyStrataHipRuntime', 'Initialize-TinyStrataRuntime', 'New-TinyStrataNativeGeneration')) {
     $definition = $runtimeAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing installer function $name" }
     Invoke-Expression $definition.Extent.Text
@@ -83,6 +83,26 @@ function Expand-TinyStrataRuntimeArchive {
 }
 
 try {
+    $sourceRoot = Split-Path -Parent $PSScriptRoot
+    $plan = Get-Content -LiteralPath (Join-Path $sourceRoot 'cmake/windows-api-hip.json') -Raw | ConvertFrom-Json
+    $previousBuild = Join-Path $runtimeFixture 'previous-build'
+    Write-RuntimeFixture $previousBuild 'tinystrata.exe' 'previous HIP engine'
+    Write-RuntimeFixture $previousBuild '.tinystrata-hip-vmm.txt' 'obsolete native proof'
+    $workRoot = Join-Path $runtimeFixture 'generation-work'
+    $legacy = New-TinyStrataNativeGeneration -WorkRoot $workRoot -Backend hip -FromDirectory $previousBuild
+    Assert-Runtime (-not (Test-Path -LiteralPath (Join-Path $legacy 'qwen4-tools'))) 'legacy generation does not require Qwen4 tools'
+    Write-RuntimeFixture $previousBuild 'tinystrata-qwen4.exe' 'previous Qwen4 HIP engine'
+    $previousTools = Join-Path $previousBuild 'qwen4-tools'
+    foreach ($name in $plan.qwen4_tools) { Write-RuntimeFixture $previousTools $name "previous $name" }
+    Write-RuntimeFixture $previousTools 'unrelated.py' 'not in the build plan'
+    $generation = New-TinyStrataNativeGeneration -WorkRoot $workRoot -Backend hip -FromDirectory $previousBuild -SourceRoot $sourceRoot
+    $tools = Join-Path $generation 'qwen4-tools'
+    Assert-Runtime ((@((Get-ChildItem -LiteralPath $tools -File).Name | Sort-Object) -join ';') -ceq (@($plan.qwen4_tools | Sort-Object) -join ';')) 'reused Qwen4 HIP build retains exactly the declared helper files'
+    foreach ($name in $plan.qwen4_tools) {
+        Assert-Runtime ((Get-FileHash -LiteralPath (Join-Path $previousTools $name)).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $tools $name)).Hash) "reused Qwen4 HIP tool $name retains its bytes"
+    }
+    Assert-Runtime (-not (Test-Path -LiteralPath (Join-Path $generation '.tinystrata-hip-vmm.txt'))) 'new generation does not copy old native proof'
+
     $sdk = Join-Path $runtimeFixture 'selected SDK with spaces'
     $other = Join-Path $runtimeFixture 'other-sdk'
     $engine = Join-Path $runtimeFixture 'engine'

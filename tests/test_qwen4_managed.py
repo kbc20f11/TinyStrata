@@ -1,0 +1,195 @@
+"""Runtime policy regressions for the managed Qwen4 adapter."""
+from pathlib import Path
+import os
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from serve import qwen4_runtime
+from serve.backend import configure_backend
+from serve.frontend import openai_to_messages
+from serve.model_profiles import fresh_profile_defaults
+from serve.server import Service, child_env, engine_args
+from serve.tinyconfig import validate
+
+
+class Qwen4RuntimeTest(unittest.TestCase):
+    def config(self):
+        cfg = fresh_profile_defaults(qwen4_runtime.MODEL, qwen4_runtime.ARCH)
+        cfg.pop("model_source")
+        cfg.update(backend="cuda", qwen4_pack="pack", qwen4_engram="engram.gguf")
+        cfg["args"] += ["--model", "main.gguf"]
+        return cfg
+
+    def test_automatic_capacity_follows_the_common_vram_classes(self):
+        gib = 1 << 30
+        for size, context in ((8, 65536), (12, 131072), (16, 262144), (24, 262144)):
+            with self.subTest(size=size):
+                self.assertEqual(qwen4_runtime.auto_context(size * gib - (200 << 20)), context)
+
+    def test_runtime_gate_matches_the_built_cuda_architectures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / "tinystrata-qwen4.exe"
+            executable.touch()
+            tools = executable.parent / "qwen4-tools"
+            tools.mkdir()
+            for name in ("prepare_qwen4.py", "iq_pack.py", *qwen4_runtime.MTP_TOOLS):
+                (tools / name).touch()
+            with patch("serve.qwen4_runtime.find_spec", return_value=object()):
+                for capability in ((7, 5), (8, 0), (8, 6), (8, 9), (12, 0)):
+                    with self.subTest(capability=capability):
+                        device = SimpleNamespace(ok=lambda: True, compute_capability=lambda: capability)
+                        with patch("serve.telemetry.gpu_reader", return_value=device):
+                            if capability in ((7, 5), (8, 0)):
+                                with self.assertRaisesRegex(ValueError, "SM86, SM89 or SM120"):
+                                    qwen4_runtime.validate_runtime(self.config(), executable)
+                            else:
+                                qwen4_runtime.validate_runtime(self.config(), executable)
+
+    def test_automatic_int8_and_growth_with_explicit_fp16_and_whole_overrides(self):
+        cfg = self.config()
+        validate(cfg, allow_uninstalled=True)
+        with patch("serve.qwen4_runtime._device", return_value=None):
+            args = engine_args(cfg)
+        self.assertEqual(args[args.index("--kv") + 1], "int8")
+        self.assertEqual(args[args.index("--prefill") + 1], "auto:4096")
+        self.assertIn("--kv-grow", args)
+        self.assertEqual(child_env(cfg)["TINYSTRATA_Q4_KV_FREE_FIRST"], "1")
+        cfg["args"][cfg["args"].index("--kv-type") + 1] = "fp16"
+        cfg["args"] += ["--kv-whole"]
+        with patch("serve.qwen4_runtime._device", return_value=None):
+            args = engine_args(cfg)
+        self.assertEqual(args[args.index("--kv") + 1], "fp16")
+        self.assertIn("--no-kv-grow", args)
+        self.assertEqual(child_env(cfg)["STRATA_KV_GROW"], "0")
+
+    def test_windows_hip_gate_reads_the_visible_rdna4_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / "tinystrata-qwen4.exe"
+            executable.write_bytes(b"amdhip64_7.dll")
+            tools = executable.parent / "qwen4-tools"
+            tools.mkdir()
+            for name in ("prepare_qwen4.py", "iq_pack.py", *qwen4_runtime.MTP_TOOLS):
+                (tools / name).touch()
+            cfg = {**self.config(), "backend": "hip", "exe": str(executable), "hip_ordinal": 1}
+
+            def cards(env):
+                if env.get("HIP_VISIBLE_DEVICES") == "1":
+                    return [{"index": 0, "compute_capability": [12, 0], "mem_total": 16 << 30}]
+                return [{"index": 0, "compute_capability": [10, 3], "mem_total": 36 << 30}]
+
+            with patch("serve.qwen4_runtime.os", SimpleNamespace(name="nt", environ={})), \
+                    patch("serve.hip_runtime.runtime_environment", side_effect=lambda cfg, env: env), \
+                    patch("serve.windows_amd_telemetry.hip_cards", side_effect=cards), \
+                    patch("serve.qwen4_runtime.find_spec", return_value=object()):
+                qwen4_runtime.validate_runtime(cfg, executable)
+                validate(cfg, allow_uninstalled=True)
+                args = engine_args(cfg)
+                self.assertEqual(args[args.index("--max-context") + 1], "262144")
+                self.assertEqual(args[args.index("--kv") + 1], "int8")
+                self.assertEqual(args[args.index("--prefill") + 1], "auto")
+                for changed in ({"hip_ordinal": 0}, {"gpu": [0, 1]}, {"env": {"HIP_VISIBLE_DEVICES": "0"}}):
+                    with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "gfx1200/gfx1201"):
+                        qwen4_runtime.validate_runtime({**cfg, **changed}, executable)
+                executable.write_bytes(b"cudart64_13.dll")
+                self.assertFalse(qwen4_runtime.runtime_available(cfg, executable))
+
+    def test_hip_backend_preserves_the_qwen4_kv_contract(self):
+        cfg = configure_backend(self.config(), "hip", explicit_kv="fp16")
+        validate(cfg, allow_uninstalled=True)
+        self.assertEqual(configure_backend(cfg)["args"], cfg["args"])
+        with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
+            configure_backend(cfg, "hip", explicit_kv="fp8")
+
+    def test_explicit_mtp_depth_and_custom_pack(self):
+        cfg = self.config()
+        with tempfile.TemporaryDirectory(prefix="Qwen4 検証-") as folder:
+            pack = Path(folder) / "ドラフト"
+            pack.mkdir()
+            for name in qwen4_runtime.MTP_PACK_FILES:
+                (pack / name).touch()
+            cfg["cwd"] = folder
+            cfg["args"] += ["--draft-model", pack.name, "--mtp", "0"]
+            for depth in range(4):
+                cfg["args"][-1] = str(depth)
+                with self.subTest(depth=depth), patch("serve.qwen4_runtime._device", return_value=None):
+                    validate(cfg, allow_uninstalled=True)
+                    args = engine_args(cfg)
+                    self.assertEqual(args[args.index("--spec") + 1], str(depth + 1 if depth else 2))
+                    self.assertEqual(args[args.index("--suffix-draft") + 1], "0")
+                    with patch.dict(os.environ, {}, clear=True):
+                        env = child_env(cfg)
+                    expected = "1" if depth == 1 else None
+                    self.assertEqual(env.get("STRATA_Q4_ROUTER_FAST"), expected)
+                    self.assertEqual(env.get("STRATA_ROUTE_WIN"), expected)
+                    with patch.dict(os.environ, {}, clear=True):
+                        hip_env = child_env({**cfg, "backend": "hip"})
+                        hip_override = child_env({**cfg, "backend": "hip", "env": {"STRATA_VERIFY_DEVICE_HITS": "0"}})
+                    self.assertNotIn("STRATA_Q4_ROUTER_FAST", hip_env)
+                    hip_expected = "1" if depth in (1, 2) else None
+                    self.assertEqual(hip_env.get("STRATA_ROUTE_WIN"), hip_expected)
+                    self.assertEqual(hip_env.get("STRATA_VERIFY_DEVICE_HITS"), "1" if depth == 1 else None)
+                    self.assertEqual(hip_override["STRATA_VERIFY_DEVICE_HITS"], "0")
+                    if depth:
+                        self.assertEqual(args[args.index("--mtp") + 1], str(pack.resolve()))
+                        self.assertEqual(args[args.index("--mtp-max-t") + 1], str(depth + 1))
+                        self.assertEqual(args[args.index("--mtp-hnorm") + 1], "stream")
+                    else:
+                        self.assertNotIn("--mtp", args)
+            cfg["args"][-1] = "4"
+            with self.assertRaisesRegex(ValueError, "0 through 3"):
+                validate(cfg, allow_uninstalled=True)
+            cfg["args"][-1] = "1"
+            cfg["env"] = {"TINYSTRATA_QWEN4_MTP_HEAD_Q4": "1"}
+            cfg["env"].update(STRATA_Q4_ROUTER_FAST="0", STRATA_ROUTE_WIN="0")
+            self.assertEqual(child_env(cfg)["STRATA_Q4_ROUTER_FAST"], "0")
+            self.assertEqual(child_env(cfg)["STRATA_ROUTE_WIN"], "0")
+            with self.assertRaisesRegex(ValueError, "requires draft_vocab.bin"):
+                validate(cfg, allow_uninstalled=True)
+            (pack / "draft_vocab.bin").touch()
+            with patch("serve.qwen4_runtime._device", return_value=None):
+                args = engine_args(cfg)
+            self.assertEqual(args[args.index("--mtp-q4") + 1], "head")
+            (pack / "experts.bin").unlink()
+            with self.assertRaisesRegex(ValueError, "pack is incomplete"):
+                validate(cfg, allow_uninstalled=True)
+
+    def test_fresh_managed_defaults_choose_gpu_vision_and_shortlisted_mtp1(self):
+        cfg = fresh_profile_defaults(qwen4_runtime.MODEL, qwen4_runtime.ARCH)
+        self.assertEqual(cfg["vision_mode"], "gpu")
+        cfg["args"] += ["--model", "main.gguf"]
+        self.assertEqual(qwen4_runtime.mtp_depth(cfg), 1)
+        self.assertTrue(qwen4_runtime.managed_mtp(cfg))
+        self.assertTrue(qwen4_runtime.mtp_q4_head(cfg))
+        validate(cfg, allow_uninstalled=True)
+        with self.assertRaisesRegex(ValueError, "managed Qwen4 MTP pack is missing"):
+            qwen4_runtime.mtp_pack(cfg)
+        with tempfile.TemporaryDirectory() as folder, patch("serve.qwen4_runtime._device", return_value=None):
+            cfg["qwen4_mtp_pack"] = folder
+            for name in (*qwen4_runtime.MTP_PACK_FILES, qwen4_runtime.MTP_SHORTLIST):
+                (Path(folder) / name).touch()
+            args = engine_args(cfg)
+            self.assertEqual(args[args.index("--mtp") + 1], str(Path(folder).resolve()))
+            self.assertEqual(args[args.index("--mtp-q4") + 1], "head")
+            cfg["args"] += ["--mtp", "0"]
+            self.assertNotIn("--mtp", engine_args(cfg))
+
+    def test_native_high_is_not_translated_to_xhigh(self):
+        svc = object.__new__(Service)
+        svc.template_tokens = {}
+        svc.model = qwen4_runtime.MODEL
+        svc.call_format = "function"
+        svc.default_enable_thinking = True
+        for level, expected in (("low", "low"), ("medium", "high"), ("high", "high"),
+                                ("xhigh", "xhigh"), ("none", None)):
+            with self.subTest(level=level):
+                req = {"reasoning_effort": level, "messages": [{"role": "user", "content": "test"}]}
+                _, _, kwargs = openai_to_messages(req)
+                options = svc.template_defaults(kwargs, req)
+                self.assertEqual(options.get("reasoning_effort"), expected)
+                self.assertEqual(options["enable_thinking"], expected is not None)
+
+
+if __name__ == "__main__":
+    unittest.main()

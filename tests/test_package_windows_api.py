@@ -4,16 +4,23 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import zipfile
+
+from installer import portable_api, portable_hip
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "package-windows-api.py"
 SPEC = importlib.util.spec_from_file_location("package_windows_api", SCRIPT)
 packager = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(packager)
+GPU_SPEC = importlib.util.spec_from_file_location(
+    "package_windows_gpu_api", SCRIPT.with_name("package-windows-gpu-api.py"))
+gpu_packager = importlib.util.module_from_spec(GPU_SPEC)
+GPU_SPEC.loader.exec_module(gpu_packager)
 
 
 class ApiPackageTest(unittest.TestCase):
@@ -28,6 +35,7 @@ class ApiPackageTest(unittest.TestCase):
         self.version = {"revision": "a" * 40, "date": "2026-12-03T10:00:00+09:00", "subject": "Pack the API"}
         for folder, names in (
             (self.bin, packager.NATIVE_FILES),
+            (self.bin / "qwen4-tools", packager.QWEN4_TOOLS),
             (self.cuda / "x64", packager.CUDA_DLLS),
             (self.crt / "x64" / "Microsoft.VC145.CRT", packager.CRT_REQUIRED[:-1]),
             (self.crt / "x64" / "Microsoft.VC145.OpenMP", packager.CRT_REQUIRED[-1:]),
@@ -49,8 +57,14 @@ class ApiPackageTest(unittest.TestCase):
             "binaries": {name: {"sass": packager.CUDA_BUILD_PLAN["binaries"][name].copy(),
                                 "sha256": hashlib.sha256((self.bin / name).read_bytes()).hexdigest()}
                          for name in packager.NATIVE_FILES},
+            "qwen4_tools": {name: hashlib.sha256((self.bin / "qwen4-tools" / name).read_bytes()).hexdigest()
+                            for name in packager.QWEN4_TOOLS},
         }
         self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        self.enterContext(mock.patch.dict(
+            packager.CUDA_BUILD_PLAN,
+            qwen4_draft_vocab_sha256=self.receipt["qwen4_tools"]["draft_vocab.bin"],
+        ))
         self.embedded = self.root / "python.zip"
         with zipfile.ZipFile(self.embedded, "w") as archive:
             archive.writestr("python.exe", "fixture")
@@ -72,12 +86,15 @@ class ApiPackageTest(unittest.TestCase):
         self.assertIn("win_amd64", guest_dependencies)
         self.assertIn("cp312", guest_dependencies)
         self.assertIn(str(packager.ROOT / "requirements.txt"), guest_dependencies)
+        self.assertIn(str(packager.ROOT / "cmake" / "qwen4-requirements.txt"), guest_dependencies)
         with zipfile.ZipFile(self.output) as archive:
             names = set(archive.namelist())
             for filename in packager.NATIVE_FILES + packager.CRT_REQUIRED:
                 self.assertIn(f"TinyStrata-work/build/{filename}", names)
             for filename in packager.CUDA_DLLS:
                 self.assertIn(f"TinyStrata-work/runtime/{filename}", names)
+            for filename in packager.QWEN4_TOOLS:
+                self.assertIn(f"TinyStrata-work/build/qwen4-tools/{filename}", names)
             self.assertIn("TinyStrata/serve/server.py", names)
             self.assertIn("TinyStrata/cuda-build.json", names)
             self.assertIn("TinyStrata/licenses/TinyStrata/ggml/LICENSE", names)
@@ -122,6 +139,162 @@ class ApiPackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing native machine code for tinystrata-vision.exe"):
             self.build()
         self.assertFalse(self.output.exists())
+
+    def test_rejects_modified_qwen4_packer(self):
+        (self.bin / "qwen4-tools" / "iq_pack.py").write_bytes(b"modified packer")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for Qwen4 tool iq_pack.py"):
+            self.build()
+
+    def test_rejects_unpinned_draft_vocabulary_even_with_a_matching_receipt(self):
+        altered = b"another vocabulary"
+        (self.bin / "qwen4-tools" / "draft_vocab.bin").write_bytes(altered)
+        self.receipt["qwen4_tools"]["draft_vocab.bin"] = hashlib.sha256(altered).hexdigest()
+        self.receipt_path.write_text(json.dumps(self.receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+
+class HipApiPackageTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.native = self.root / "native"
+        self.output = self.root / "tinystrata-hip.zip"
+        self.version = {"revision": "a" * 40}
+        self.plan = dict(gpu_packager.HIP_PLAN)
+        for relative in (
+            *[f"bin/{name}" for name in self.plan["binaries"]],
+            *[f"bin/qwen4-tools/{name}" for name in self.plan["qwen4_tools"]],
+            *[f"redist/{name}" for name in packager.CRT_REQUIRED],
+            *[f"share/licenses/{name}" for name in packager.NATIVE_NOTICES],
+        ):
+            file = self.native / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(relative, encoding="utf-8")
+        self.report = dict(
+            revision=self.version["revision"],
+            rocm=self.plan["rocm"],
+            architectures=self.plan["architectures"].copy(),
+            binaries={name: dict(architectures=self.plan["architectures"].copy(),
+                                 sha256=gpu_packager.sha256(self.native / "bin" / name))
+                      for name in self.plan["binaries"]},
+            qwen4_tools={name: gpu_packager.sha256(self.native / "bin" / "qwen4-tools" / name)
+                         for name in self.plan["qwen4_tools"]},
+        )
+        self.plan["qwen4_draft_vocab_sha256"] = self.report["qwen4_tools"]["draft_vocab.bin"]
+        plan_file = self.root / "windows-api-hip.json"
+        plan_file.write_text(json.dumps(self.plan), encoding="utf-8")
+        self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN", self.plan))
+        self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN_FILE", plan_file))
+
+    def stage(self, root):
+        (self.native / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+
+        def fake_python(target, archive, *, qwen4):
+            self.assertTrue(qwen4)
+            target.mkdir()
+            (target / "python.exe").touch()
+
+        with (mock.patch.object(gpu_packager.base, "source_version", return_value=self.version),
+              mock.patch.object(gpu_packager.base, "prepare_python", side_effect=fake_python)):
+            gpu_packager.stage(root, self.native, "hip", None)
+
+    def test_packages_the_qwen4_receipt_packer_and_licenses(self):
+        gpu_packager.base.write_package(self.output, self.stage)
+        with zipfile.ZipFile(self.output) as archive:
+            names = set(archive.namelist())
+            self.assertIn("TinyStrata-work/build-hip/tinystrata-qwen4.exe", names)
+            for name in self.plan["qwen4_tools"]:
+                self.assertIn(f"TinyStrata-work/build-hip/qwen4-tools/{name}", names)
+            self.assertIn("TinyStrata/licenses/TinyStrata/strata-qwen4/LICENSE", names)
+            self.assertIn("TinyStrata/licenses/TinyStrata/strata-qwen4/ggml/LICENSE", names)
+            self.assertEqual(json.loads(archive.read("TinyStrata/hip-build.json")), self.report)
+        with mock.patch.object(gpu_packager.subprocess, "run") as verify:
+            gpu_packager.verify_archive(self.output)
+        self.assertEqual([Path(call.args[0][2]).name for call in verify.call_args_list],
+                         ["portable_api.py", "prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"])
+
+    def test_rejects_modified_qwen4_packer_and_keeps_the_previous_zip(self):
+        self.output.write_bytes(b"previous good archive")
+        (self.native / "bin" / "qwen4-tools" / "prepare_qwen4_mtp.py").write_bytes(b"modified packer")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for Qwen4 tool prepare_qwen4_mtp.py"):
+            gpu_packager.base.write_package(self.output, self.stage)
+        self.assertEqual(self.output.read_bytes(), b"previous good archive")
+
+    def test_requires_both_rdna4_code_objects_in_the_qwen4_receipt(self):
+        self.report["binaries"]["tinystrata-qwen4.exe"]["architectures"] = ["gfx1200"]
+        with self.assertRaisesRegex(ValueError, "both RDNA 4 targets for tinystrata-qwen4.exe"):
+            gpu_packager.base.write_package(self.output, self.stage)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_unpinned_hip_draft_vocabulary_even_with_a_matching_receipt(self):
+        changed = self.native / "bin" / "qwen4-tools" / "draft_vocab.bin"
+        changed.write_bytes(b"another vocabulary")
+        self.report["qwen4_tools"]["draft_vocab.bin"] = gpu_packager.sha256(changed)
+        with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
+            gpu_packager.base.write_package(self.output, self.stage)
+        self.assertFalse(self.output.exists())
+
+    def test_installer_checks_qwen4_tools_and_accepts_a_legacy_hip_package(self):
+        target = self.root / "staged"
+        target.mkdir()
+        self.stage(target)
+        app = target / "TinyStrata"
+        engines = target / "TinyStrata-work" / "build-hip"
+        with (mock.patch.object(portable_api, "APP", app),
+              mock.patch.object(portable_api, "HIP_BUILD", engines),
+              mock.patch.dict(sys.modules, portable_hip=portable_hip)):
+            portable_api.verify_package("hip", "hip")
+            packer = engines / "qwen4-tools" / "iq_pack.py"
+            original_packer = packer.read_bytes()
+            packer.write_bytes(b"modified packer")
+            with self.assertRaisesRegex(ValueError, "Invalid SHA-256 for iq_pack.py"):
+                portable_api.verify_package("hip", "hip")
+            packer.write_bytes(original_packer)
+            vocab = engines / "qwen4-tools" / "draft_vocab.bin"
+            vocab.write_bytes(b"another vocabulary")
+            self.report["qwen4_tools"]["draft_vocab.bin"] = gpu_packager.sha256(vocab)
+            (app / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "draft vocabulary does not match the pinned source"):
+                portable_api.verify_package("hip", "hip")
+            recipe = app / "hip-runtime-assets.json"
+            plan = json.loads(recipe.read_text(encoding="utf-8"))
+            plan["qwen4_tools"].remove("draft_vocab.bin")
+            plan.pop("qwen4_draft_vocab_sha256")
+            self.report["qwen4_tools"].pop("draft_vocab.bin")
+            recipe.write_text(json.dumps(plan), encoding="utf-8")
+            (app / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+            (engines / "qwen4-tools" / "draft_vocab.bin").unlink()
+            portable_api.verify_package("hip", "hip")
+            plan["binaries"].remove("tinystrata-qwen4.exe")
+            plan.pop("qwen4_tools")
+            recipe.write_text(json.dumps(plan), encoding="utf-8")
+            self.report["binaries"].pop("tinystrata-qwen4.exe")
+            self.report.pop("qwen4_tools")
+            (app / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "unverified Qwen4 engine"):
+                portable_api.verify_package("hip", "hip")
+            (engines / "tinystrata-qwen4.exe").unlink()
+            portable_api.verify_package("hip", "hip")
+
+    def test_qwen4_launcher_selects_the_rdna4_card_and_its_own_executable(self):
+        build = self.native / "bin"
+        adapters = [{"luid": 2, "vendor_id": 0x1002, "device_id": 0x7590},
+                    {"luid": 1, "vendor_id": 0x1002, "device_id": 0x164E}]
+        devices = [{"index": 0, "luid": 1, "integrated": True, "mem_total": 32 << 30},
+                   {"index": 1, "luid": 2, "integrated": False, "mem_total": 16 << 30}]
+        with (mock.patch.object(portable_api, "HIP_BUILD", build),
+              mock.patch.dict(sys.modules, portable_hip=portable_hip),
+              mock.patch("serve.hip_runtime.runtime_environment", return_value={}),
+              mock.patch("serve.windows_gpu_memory.dxgi_adapters", return_value=adapters),
+              mock.patch("serve.windows_amd_telemetry.hip_cards", return_value=devices)):
+            args = portable_api.hip_launch_args("qwen4", None)
+            self.assertEqual(args[args.index("--exe") + 1], str(build / "tinystrata-qwen4.exe"))
+            self.assertEqual(args[args.index("--gpu") + 1], "1")
+            with self.assertRaisesRegex(ValueError, "No supported Radeon RDNA 4 GPU"):
+                portable_api.hip_launch_args("qwen4", 0)
 
 
 if __name__ == "__main__":

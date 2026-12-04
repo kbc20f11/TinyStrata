@@ -26,9 +26,13 @@ TinyStrata は Strata を基盤に、限られた VRAM でも 30B 級の MoE モ
 
 ## 対象モデル
 
-一般的なグラフィックボードを搭載した PC での速度・省メモリ性・回答品質のバランスを重視し、[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) を既定のモデルとしています。比較的小さな MoE モデルに注力し、**Gemma 4 26B-A4B-it、LFM2.5-24B-A2B、Clover-35B-A3B-Preview、Tiel Coder 35B-A3B にも対応しています**。
+一般的なグラフィックボードを搭載した PC での速度・省メモリ性・回答品質のバランスを重視し、[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) を既定のモデルとしています。比較的小さな MoE モデルに注力し、**Qwen4 35B-A3B、Gemma 4 26B-A4B-it、LFM2.5-24B-A2B、Clover-35B-A3B-Preview、Tiel Coder 35B-A3B にも対応しています**。
 
 **Qwen3.6-35B-A3B UD-IQ3_XXS** は、固定版の [Unsloth MTP GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf) を使います。ダウンロードは 2 ファイル、合計約 **15.0 GB** です。MTP の重みを含む言語モデルが **14.1 GB**、ビジョンプロジェクタ（`mmproj-F16.gguf`）が **0.9 GB** です。
+
+**Qwen4 35B-A3B UD-IQ3_XXS** は推論や長文の読み取りに適したモデルです。Qwen4 対応の Windows ランタイムで「モデル管理」からダウンロードし、チャットのモデル選択から使えます。モデル本体と F16 ビジョンプロジェクタは合計 **約29.63 GB** です。TinyStrata はトークナイザーとエンジン用データ、本体に含まれる MTP の重みをローカルで準備します。新規プロファイルの既定は **MTP1・GPU での画像入力・INT8 KV** です。VRAM **8／12／16 GB 以上**に対してコンテキスト上限を **64K／128K／256K** に設定し、必要に応じて KV の実領域を増やします。 [固定版の Unsloth 配布ファイル](benchmark/results/qwen4-merge-validation-20261204.md#pinned-artifacts)
+
+Windows 向けのビルド対象は CUDA の SM86・SM89・SM120 と Radeon RDNA 4 の `gfx1200`・`gfx1201` です。RTX 3060 12 GB、RX 9060 XT 16 GB、RTX PRO 4000 Blackwell SFF 24 GB では実モデルを検証しました。GPU や導入経路ごとの検証範囲は記録を参照してください。 [Qwen4 の検証とベンチマーク](benchmark/results/qwen4-merge-validation-20261204.md)
 
 **Gemma 4 26B-A4B-it QAT Q4_0** は、[Google 公式の本体・ビジョンプロジェクタ](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) と、[対応する Unsloth の QAT MTP アシスタント](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/blob/7b92b5b28818151e8669af2e45e88d6086f490dd/mtp-gemma-4-26B-A4B-it.gguf) を使います。ダウンロードは 3 ファイル、合計 **15.886 GB** です。本体が **14.439 GB**、プロジェクタが **1.195 GB**、アシスタントが **0.252 GB** です。
 
@@ -165,6 +169,8 @@ API のみの構成では `run-api.bat` を使います。
 モデルのダウンロードとファイルの削除は **モデル** タブで行います。チャットのモデル選択欄には、インストール済みのモデルだけを表示します。削除する前に確認画面が開きます。 使用中のモデルを削除するには、先に別のモデルへ切り替えてください。他のモデルが使用する共有ファイルは残します。
 
 思考設定はモデルごとに切り替わります。Qwen3.6・Clover・Gemma 4 は **オン／オフ**を選べ、初期値は**オン**です。LFM2.5 は常に**オン**です。Tiel Coder は **オフ／低／中／高**を選べ、初期値は**中**です（高の API 値は `xhigh`）。UI はモデルごとに選択を保存します。Tiel の段階指定は [Sharp テンプレート](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates#setting-reasoning-effort)が指示文を追加する機能で、トークン数の上限ではなく、高ほど正しい回答になる保証もありません。
+
+Qwen4 の思考は **オフ／低／高／高 (xhigh)** を選べ、公式設定に合わせて初期値は**高**です。 [Qwen4 のモデルカード](https://huggingface.co/Qwen/Qwen4-35B-A3B)
 
 UI の設定をまだ保存していない場合、ウェブ検索は**既定でオン**になります。検索サービスを未設定の場合は、**API キー不要の DDGS**を使います。入力欄の **チャット設定** の隣にある **ウェブ検索** のチェックを外すとオフになり、このブラウザでは再起動後も対応モデル共通で設定を保持します。保存済みのオン／オフ・検索サービス・API キーは変更しません。検索サービス・API キー・同時実行数はチャット設定で指定します。Python 実行はモデルが必要としたときにいつでも利用できます。生成が完了した Python コードブロックは、**Pythonを実行**ボタンから手動でも実行できます。
 
@@ -426,6 +432,8 @@ API は、デフォルトで `http://127.0.0.1:18080` で待ち受けます。�
 Qwen と Clover では `run-api.bat --vision gpu` で GPU（新規構成の既定）、`--vision cpu` で CPU による画像処理を選べます。`--vision no` は画像を無効にし、`--vision-tokens N` は画像トークン数の上限（既定 4096）を指定します。選択は保存され、次回以降は省略しても維持されます。
 
 API はモデルファイルをインストールする前でも起動できます。Qwen を選択している場合、`POST /v1/model/download` に空の JSON ボディ（`{}`）を指定すると、固定の [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS 言語モデル](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf)（MTP の重みを含む 14.1 GB）と、その[ビジョンプロジェクタ](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf)（0.9 GB）、合計約 **15.0 GB** をダウンロードします。両方のファイルの SHA-256 チェックサムを検証し、トークナイザーを抽出して読み込みます。`GET /v1/model/download` で進捗を確認でき、中断したダウンロードは再開できます。ダウンロードを繰り返し要求した場合は、実行中のジョブを再利用します。`POST /v1/model/download/cancel` で転送や検証をキャンセルできます。ダウンロード完了は推論の準備完了を意味しません。ダウンロード状態が `ready` になり、`/health` が `loaded: true`（画像が有効なら `images: true` も）を返すまで待ってください。
+
+Qwen4 対応のランタイムでは、同じダウンロード API に `{"model":"qwen4-35b-a3b"}` を送ると Qwen4 を取得できます。単独で起動する場合は `run-api.bat --model-family qwen4` を使います。`--vision no` でテキスト専用に、`--mtp 0` で MTP を無効にできます。
 
 Windows のセットアップはエンジンと GPU ランタイムライブラリを準備し、モデルは自動ダウンロードしません。「モデル」タブか API からダウンロードしてください。API のみの構成では、`-DownloadModel` でセットアップ時のダウンロードを指定できます。既存の構成では、選択済みのローカルモデルを変更するまで使い続けます。
 
