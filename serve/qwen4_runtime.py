@@ -69,6 +69,10 @@ def mtp_depth(cfg: dict) -> int:
     return depth
 
 
+def mtp_q4_head(cfg: dict) -> bool:
+    return (cfg.get("env") or {}).get("TINYSTRATA_QWEN4_MTP_HEAD_Q4") == "1"
+
+
 def mtp_pack(cfg: dict) -> Path | None:
     if mtp_depth(cfg) == 0:
         return None
@@ -80,6 +84,8 @@ def mtp_pack(cfg: dict) -> Path | None:
         pack = Path(cfg.get("cwd") or ".") / pack
     if not all((pack / name).is_file() for name in MTP_PACK_FILES):
         raise ValueError(f"The Qwen4 MTP pack is incomplete: {pack}")
+    if mtp_q4_head(cfg) and not (pack / "draft_vocab.bin").is_file():
+        raise ValueError("The Q4 draft head requires draft_vocab.bin in the Qwen4 MTP pack")
     return pack.resolve()
 
 
@@ -102,6 +108,8 @@ def engine_args(cfg: dict) -> list[str]:
                "--ple-io", "direct", "--eos-ids", "248044,248046"]
     if draft := mtp_pack(cfg):
         command += ["--mtp", str(draft), "--mtp-max-t", window, "--mtp-hnorm", "stream"]
+        if mtp_q4_head(cfg):
+            command += ["--mtp-q4", "head"]
     if pack := cfg.get("qwen4_pack"):
         command += ["--pack", pack, "--expert-profile", str(Path(pack) / "expert-profile-40x256.bin")]
     if engram := cfg.get("qwen4_engram"):

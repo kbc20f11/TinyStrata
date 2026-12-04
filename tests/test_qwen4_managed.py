@@ -87,6 +87,13 @@ class Qwen4RuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0 through 3"):
                 validate(cfg, allow_uninstalled=True)
             cfg["args"][-1] = "1"
+            cfg["env"] = {"TINYSTRATA_QWEN4_MTP_HEAD_Q4": "1"}
+            with self.assertRaisesRegex(ValueError, "requires draft_vocab.bin"):
+                validate(cfg, allow_uninstalled=True)
+            (pack / "draft_vocab.bin").touch()
+            with patch("serve.qwen4_runtime._device", return_value=None):
+                args = engine_args(cfg)
+            self.assertEqual(args[args.index("--mtp-q4") + 1], "head")
             (pack / "experts.bin").unlink()
             with self.assertRaisesRegex(ValueError, "pack is incomplete"):
                 validate(cfg, allow_uninstalled=True)
