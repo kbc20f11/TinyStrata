@@ -40,6 +40,23 @@ In the first pair, both formats recovered all required facts from the short reco
 
 Qwen4 keeps INT8 as the application default. This CUDA comparison covers SM120 on the RTX PRO 4000 Blackwell SFF. The candidate revision was `4f5ab4583d4f` with executable SHA-256 `faacc2306f0a3ddea3811b726c3b48d41d184af8210a816fb54c263fc7f153d0`.
 
+## Three Qwen4 CUDA decode candidates (2026-12-05)
+
+The RTX PRO 4000 Blackwell SFF ran all four arms from one SM120 candidate executable on the physical 24 GB card, using driver 621.47 and the same Windows and CUDA environment as above. It used current Qwen4 UD-IQ3_XXS, INT8 KV, MTP1, GPU Vision and the 256K context. The control and each single-change arm ran the canonical v3 workloads from four fresh API starts. The launch order rotated each round. Text rates pool actual tokens and time, and image completion is the median.
+
+| Arm | Generation tok/s | Change | 4K input tok/s | 16K input tok/s | Image complete (s) |
+|---|---:|---:|---:|---:|---:|
+| Control | 136.42 | — | 2,727.89 | 3,169.10 | 3.060 |
+| Stage Q8 HC up-projection | 136.68 | +0.19% | 2,716.77 | 3,154.18 | 3.069 |
+| Fuse QSA gate and Q8_1 quantization | 135.78 | -0.47% | 2,707.25 | 3,136.44 | 3.050 |
+| Fuse router and resident Expert plan | 135.02 | -1.03% | 2,716.45 | 3,147.15 | 3.052 |
+
+The native log confirmed all three dispatches. Every arm retained 10,240 GPU Experts and matched the control's KV allocation. Across all 36 timed requests per candidate, content, reasoning, stop reasons and generated token counts matched the paired control. The first round also checked factual extraction from the 16K dossier, image facts, rejection and recovery from a malformed image, and conversation prefix reuse.
+
+Across the four rounds, the paired generation differences ranged from -0.99% to +0.91% for Q8 HC staging, -2.89% to +0.41% for QSA gate fusion, and -2.73% to +0.07% for resident-plan fusion. The measurements did not show a consistent speedup, so TinyStrata kept the existing CUDA path. The Q8 projection and resident-plan arms exercised one- and two-row windows. This comparison covers the single-client Blackwell MTP1 workload. [Strata Q8 projection](https://github.com/Niko1221/Strata/pull/7834) · [PolyStrata QSA gate](https://github.com/simplexai-labs/PolyStrata/commit/316008cc) · [Strata resident plan](https://github.com/Niko1221/Strata/commit/a389331b9) · [Basalt resident plan](https://github.com/jesdga95/basalt/commit/a10bb0e0)
+
+Source baseline `6c90ae971839`, candidate executable SHA-256 `2559fc479c3661e9c1f1b047c697d336aa5e4560859ba20598e9c1ce4bc0cf59`. The cases and image hashes match the v3 remeasurement above.
+
 ## V3 measurements
 
 The two earlier MTP0 profiles ran the standard workload from four fresh API starts each. Both resolved to INT8 with a 262,144-token capacity and zero draft tokens. The GPU vision profile kept its encoder resident during the text cases.
