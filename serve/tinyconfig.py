@@ -393,8 +393,8 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
                      "--kv-grow", "--kv-whole", "--no-kv-grow", "--vision", "--mtp", "--draft-model"}
         if seen - supported:
             raise ValueError("Unsupported Qwen4 engine options: " + ", ".join(sorted(seen - supported)))
-        if kv not in (None, "auto", "fp16", "int8"):
-            raise ValueError("Qwen4 supports --kv-type auto, fp16 or int8")
+        if kv not in (None, *qwen4.KV_TYPES):
+            raise ValueError("Qwen4 supports --kv-type " + ", ".join(qwen4.KV_TYPES))
         qwen4.mtp_pack(cfg, allow_uninstalled=allow_uninstalled)
         context = config.value_of(cfg, "max_context")
         if context not in (None, "auto") and context > qwen4.CONTEXT_LIMIT:

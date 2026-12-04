@@ -141,6 +141,11 @@ class BenchmarkProfileMigration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'MTP1'):
             bench.validate_qwen4_engine(bench.engine_snapshot({**info, 'mtp': 0}),
                                         {**health, 'images': True}, cfg)
+        cfg['args'] = ['--kv-type', 'fp8']
+        self.assertEqual(bench.validate_qwen4_engine(bench.engine_snapshot({**info, 'kv': 'fp8'}),
+                                                    {**health, 'images': True}, cfg), 32768)
+        with self.assertRaisesRegex(ValueError, 'FP8 KV'):
+            bench.validate_qwen4_engine(bench.engine_snapshot(info), {**health, 'images': True}, cfg)
         bench.validate_qwen4_drafts({'drafts_offered': 7, 'drafts_accepted': 5}, allow_drafts=True)
         bench.validate_qwen4_drafts({'drafts_offered': 0, 'drafts_accepted': 0}, allow_drafts=False)
         for offered, accepted, allow in ((1, 0, False), (0, 1, True), (True, 0, True), (None, 0, True)):

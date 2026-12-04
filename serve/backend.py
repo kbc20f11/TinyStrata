@@ -132,7 +132,7 @@ def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: s
         clover = cfg.get("arch") == "clover_moe"
         formats = ("auto", "fp16", "fp8") if inkling else ("auto", "int8", "fp8", "fp8-mma")
         if cfg.get("arch") == qwen4_runtime.ARCH:
-            formats = ("auto", "int8", "fp16")
+            formats = qwen4_runtime.KV_TYPES
         elif clover:
             formats += ("clover-auto",)
         if explicit_kv is not None and explicit_kv not in formats:

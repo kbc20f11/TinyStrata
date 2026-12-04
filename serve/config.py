@@ -75,8 +75,10 @@ def check(key: str, value, cfg: dict):
                 raise ValueError("clover-auto requires Clover on CUDA or HIP")
             return value
         if key == "kv_type" and cfg.get("arch") == "qwen4exp":
-            if value not in ("auto", "int8", "fp16"):
-                raise ValueError("Qwen4 supports auto, int8 or fp16 KV")
+            from serve.qwen4_runtime import KV_TYPES
+
+            if value not in KV_TYPES:
+                raise ValueError("Qwen4 supports KV types " + ", ".join(KV_TYPES))
             return value
         if key == "kv_type" and cfg.get("backend") == "hip":
             if cfg.get("arch") == "inkling2_loop" and value not in ("auto", "fp16", "fp8"):

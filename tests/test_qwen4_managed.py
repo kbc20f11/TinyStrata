@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from serve import qwen4_runtime
+from serve import config, qwen4_runtime
 from serve.backend import configure_backend
 from serve.frontend import openai_to_messages
 from serve.model_profiles import fresh_profile_defaults
@@ -46,6 +46,12 @@ class Qwen4RuntimeTest(unittest.TestCase):
                                     qwen4_runtime.validate_runtime(self.config(), executable)
                             else:
                                 qwen4_runtime.validate_runtime(self.config(), executable)
+                                fp8, _ = config.apply(self.config(), {"kv_type": "fp8"})
+                                if capability == (8, 6):
+                                    with self.assertRaisesRegex(ValueError, "FP8 KV requires an SM89 or SM120"):
+                                        qwen4_runtime.validate_runtime(fp8, executable)
+                                else:
+                                    qwen4_runtime.validate_runtime(fp8, executable)
 
     def test_automatic_int8_and_growth_with_explicit_fp16_and_whole_overrides(self):
         cfg = self.config()
@@ -96,11 +102,16 @@ class Qwen4RuntimeTest(unittest.TestCase):
                 self.assertFalse(qwen4_runtime.runtime_available(cfg, executable))
 
     def test_hip_backend_preserves_the_qwen4_kv_contract(self):
-        cfg = configure_backend(self.config(), "hip", explicit_kv="fp16")
-        validate(cfg, allow_uninstalled=True)
-        self.assertEqual(configure_backend(cfg)["args"], cfg["args"])
-        with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
-            configure_backend(cfg, "hip", explicit_kv="fp8")
+        for mode in ("fp16", "fp8"):
+            with self.subTest(mode=mode):
+                cfg = configure_backend(self.config(), "hip", explicit_kv=mode)
+                validate(cfg, allow_uninstalled=True)
+                self.assertEqual(configure_backend(cfg)["args"], cfg["args"])
+                with patch("serve.qwen4_runtime._hip_device", return_value={"mem_total": 16 << 30}):
+                    args = engine_args(cfg)
+                self.assertEqual(args[args.index("--kv") + 1], mode)
+        with self.assertRaisesRegex(ValueError, "auto, int8, fp16, fp8"):
+            configure_backend(cfg, "hip", explicit_kv="fp8-mma")
 
     def test_explicit_mtp_depth_and_custom_pack(self):
         cfg = self.config()

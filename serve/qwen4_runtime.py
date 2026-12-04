@@ -13,6 +13,7 @@ MODEL = "qwen4-35b-a3b"
 CUDA_CAPABILITIES = {(8, 6), (8, 9), (12, 0)}
 HIP_CAPABILITY = [12, 0]  # HIP reports the same major/minor for gfx1200 and gfx1201.
 BACKENDS = ("cuda", "hip")
+KV_TYPES = ("auto", "int8", "fp16", "fp8")
 CONTEXT_LIMIT = 262144
 MTP_MAX_DEPTH = 3
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
@@ -89,6 +90,15 @@ def validate_runtime(cfg: dict, exe: Path | None) -> None:
     if not runtime_available(cfg, exe):
         raise ValueError("Qwen4 requires its matching engine, packer files and NumPy on an SM86, SM89 or SM120 CUDA GPU "
                          "or a gfx1200/gfx1201 Windows HIP GPU")
+    if kv_format(cfg) == "fp8" and cfg.get("backend", "cuda") == "cuda":
+        reader = _device(cfg)
+        if reader is None or reader.compute_capability() == (8, 6):
+            raise ValueError("Qwen4 FP8 KV requires an SM89 or SM120 CUDA GPU")
+
+
+def kv_format(cfg: dict) -> str:
+    requested = config.value_of(cfg, "kv_type")
+    return "int8" if requested in (None, "auto") else requested
 
 
 def auto_context(total_vram: int | None) -> int:
@@ -152,7 +162,6 @@ def engine_args(cfg: dict) -> list[str]:
     args = cfg["args"]
     # These paths are populated after the model bundle and derived pack are verified.
     model = args[args.index("--model") + 1]
-    kv = config.value_of(cfg, "kv_type")
     context = config.value_of(cfg, "max_context")
     if context in (None, "auto"):
         if cfg.get("backend") == "hip":
@@ -167,7 +176,7 @@ def engine_args(cfg: dict) -> list[str]:
         chunk = "auto" if cfg.get("backend") == "hip" else "auto:4096"
     depth = mtp_depth(cfg)
     window = str(depth + 1 if depth else 2)
-    command = ["--native", model, "--kv", "int8" if kv in (None, "auto") else kv,
+    command = ["--native", model, "--kv", kv_format(cfg),
                "--max-context", str(context),
                "--prefill", str(chunk),
                "--expert-cache", "auto", "--spec", window, "--suffix-draft", "0", "--lookup-chain", "0",

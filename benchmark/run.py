@@ -904,13 +904,14 @@ def validate_inkling_engine(info, cfg, output_limit, *, controlled=False):
 def validate_qwen4_engine(info, health, cfg):
     has_images = bool(image_encoder(cfg))
     depth = qwen4_runtime.mtp_depth(cfg)
+    kv = qwen4_runtime.kv_format(cfg)
     if (health.get('model') != qwen4_runtime.MODEL or health.get('loaded') is not True or
             health.get('images') is not has_images or info.get('images') is not has_images or
             bool(info.get('vision')) != has_images or info.get('arch') != qwen4_runtime.ARCH or
-            info.get('kv') != 'int8' or info.get('mtp') != depth or
+            info.get('kv') != kv or info.get('mtp') != depth or
             info.get('mtp_max') != (depth + 1 if depth else 0) or
             info.get('drafting') != ('mtp' if depth else 'off') or info.get('lookup_draft') != 0):
-        raise ValueError(f'Native Qwen4 did not match the managed Vision mode, INT8 KV and MTP{depth}: {info}')
+        raise ValueError(f'Native Qwen4 did not match the managed Vision mode, {kv.upper()} KV and MTP{depth}: {info}')
     capacity = info.get('max_context')
     if type(capacity) is not int or not 0 < capacity <= qwen4_runtime.CONTEXT_LIMIT or health.get('max_context') != capacity:
         raise ValueError(f'Unexpected Qwen4 READY context: {capacity!r}')
