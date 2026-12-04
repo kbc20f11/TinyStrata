@@ -667,3 +667,103 @@ index 18a1983cf..05d72e439 100644
 
      def bytes(self, name) -> np.ndarray:
          g, t, mm, _ = self.where[name]
+diff --git a/engine/include/strata/kernels/router_top10.hpp b/engine/include/strata/kernels/router_top10.hpp
+--- a/engine/include/strata/kernels/router_top10.hpp
++++ b/engine/include/strata/kernels/router_top10.hpp
+@@ -17,9 +17,8 @@
+ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+                   void* stream);
+
+-/// Tests (S6, HIP only): one router kernel by name - 0 the portable kernel, 1 the AMD fast kernel (the default there
+-/// for 64 < n_expert <= 512, k <= 32; bitwise the same results), 2 the fast kernel forced onto its serial-sum path.
+-/// False (nothing launched) on CUDA builds or outside that geometry.
++/// Tests an explicit router implementation: 0 portable, 1 fast, 2 fast with the serial sum forced.
++/// The CUDA variants are available for Qwen4's 256-expert, top-8 shape. Unsupported shapes return false.
+ bool router_top10_variant(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+                           void* stream, int variant);
+
+diff --git a/engine/src/kernels/cuda/router_top10.cu b/engine/src/kernels/cuda/router_top10.cu
+--- a/engine/src/kernels/cuda/router_top10.cu
++++ b/engine/src/kernels/cuda/router_top10.cu
+@@ -53,6 +53,10 @@
+ //     version was O(k*n) with a serial `exp` inside.
+ #include "strata/kernels/router_top10.hpp"
+
++#if !defined(__HIPCC__)
++#include "strata/core/geometry.hpp"
++#include <cstring>
++#endif
+ #include <cuda_runtime.h>
+
+ #include <cmath>
+@@ -263,7 +267,6 @@
+ }
+ #endif  // STRATA_HIP_GFX906
+
+-#if defined(__HIPCC__)
+ // ---- S6, AMD: the same router, BIT-IDENTICAL, without its serial parts. Measured on RDNA4 (gfx1201) the kernel
+ // above took 39 us per call in decode (16% of the GPU's decode time): the ascending double sum is 512 dependent FP64
+ // adds (~50 cycles each there), the ten selection passes are 20 block barriers, and the renormalisation re-reads its
+@@ -383,7 +386,7 @@
+ }
+
+ void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights, void* stream,
+-                    int mode) {   // mode 0: router_top10_kernel, 1: the HIP fast kernel, 2: the fast kernel's serial path
++                    int mode) {   // mode 0: portable, 1: fast, 2: fast with its serial-sum fallback forced
+     int threads = n_expert < RT_MAX_THREADS ? n_expert : RT_MAX_THREADS;
+     threads = (threads + 31) & ~31;
+     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
+@@ -401,22 +404,24 @@
+     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
+         logits, n_tokens, n_expert, k, ids, weights);
+ }
++
++#if !defined(__HIPCC__)
++bool qwen4_router_shape(int n_expert, int k) {
++    return n_expert == 256 && k == 8 && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0;
++}
+ #endif
+
+ }  // namespace
+
+ bool router_top10_variant(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+                           void* stream, int variant) {
+-#if defined(__HIPCC__)
++#if !defined(__HIPCC__)
++    if (!qwen4_router_shape(n_expert, k)) return false;
++#endif
+     if (n_tokens <= 0 || n_expert <= 64 || n_expert > 512 || k <= 0 || k > 32) return false;
+     if (variant < 0 || variant > 2) return false;
+     launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, variant);
+     return cudaGetLastError() == cudaSuccess;
+-#else
+-    (void) logits; (void) n_tokens; (void) n_expert; (void) k; (void) ids; (void) weights; (void) stream;
+-    (void) variant;
+-    return false;
+-#endif
+ }
+
+ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+@@ -447,6 +452,22 @@
+             return;
+         }
+     }
++#else
++    // Asofwar's exact CUDA dispatch (MoMoE 65a149e3), initially scoped to opt-in Qwen4 trials.
++    static const bool fast_qwen4 = [] {
++        const char* value = std::getenv("STRATA_Q4_ROUTER_FAST");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    if (fast_qwen4 && n_tokens > 0 && qwen4_router_shape(n_expert, k)) {
++        launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1);
++        const cudaError_t e = cudaGetLastError();
++        if (e != cudaSuccess) {
++            std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
++            std::exit(1);
++        }
++        if (stream == nullptr && cudaDeviceSynchronize() != cudaSuccess) std::exit(1);
++        return;
++    }
+ #endif
+     if (n_tokens <= 0 || n_expert <= 0 || k <= 0) return;
+     if (k > 64) {

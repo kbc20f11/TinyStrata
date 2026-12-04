@@ -1,5 +1,6 @@
 """Runtime policy regressions for the managed Qwen4 adapter."""
 from pathlib import Path
+import os
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -77,6 +78,11 @@ class Qwen4RuntimeTest(unittest.TestCase):
                     args = engine_args(cfg)
                     self.assertEqual(args[args.index("--spec") + 1], str(depth + 1 if depth else 2))
                     self.assertEqual(args[args.index("--suffix-draft") + 1], "0")
+                    with patch.dict(os.environ, {}, clear=True):
+                        env = child_env(cfg)
+                    expected = "1" if depth == 1 else None
+                    self.assertEqual(env.get("STRATA_Q4_ROUTER_FAST"), expected)
+                    self.assertEqual(env.get("STRATA_ROUTE_WIN"), expected)
                     if depth:
                         self.assertEqual(args[args.index("--mtp") + 1], str(pack.resolve()))
                         self.assertEqual(args[args.index("--mtp-max-t") + 1], str(depth + 1))
@@ -88,6 +94,9 @@ class Qwen4RuntimeTest(unittest.TestCase):
                 validate(cfg, allow_uninstalled=True)
             cfg["args"][-1] = "1"
             cfg["env"] = {"TINYSTRATA_QWEN4_MTP_HEAD_Q4": "1"}
+            cfg["env"].update(STRATA_Q4_ROUTER_FAST="0", STRATA_ROUTE_WIN="0")
+            self.assertEqual(child_env(cfg)["STRATA_Q4_ROUTER_FAST"], "0")
+            self.assertEqual(child_env(cfg)["STRATA_ROUTE_WIN"], "0")
             with self.assertRaisesRegex(ValueError, "requires draft_vocab.bin"):
                 validate(cfg, allow_uninstalled=True)
             (pack / "draft_vocab.bin").touch()

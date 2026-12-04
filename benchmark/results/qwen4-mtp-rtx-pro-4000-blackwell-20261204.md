@@ -25,9 +25,8 @@ These single-start diagnostics use the six canonical generation requests with de
 |---|---:|---:|
 | Shortlisted draft vocabulary | 114.90 | 13.25 / 1.44 |
 | Shortlisted Q4 draft head | 119.92 | 13.07 / 1.13 |
-| Q4 draft head with fused verifier activations | 118.09 | 13.26 / 1.16 |
-| Q4 draft head with narrow INT8 Tensor Core projections | 117.55 | 13.33 / 1.15 |
-| Q4 draft head with batched routing | 117.66 | 13.32 / 1.16 |
+
+The three verifier tuning rows originally reported here were invalid. The benchmark launcher removes inherited tuning variables, so those settings never reached the engine. The draft-head variants above used the managed profile's environment and were active.
 
 The follow-up used four fresh starts each for depth 0 and the shortlisted Q4 depth 1 arm. With GPU Vision resident, generation increased from **91.17 to 117.91 tok/s (+29.3%)**. All 24 sampled generation requests matched depth 0 token for token. The selected arm accepted 1,272 of 1,776 drafts (71.6%), with 13.29 ms in target verification and 1.15 ms in drafting per window. The actual 1.71 tokens committed per window would require about 12.19 ms per window to reach 140 tok/s. The measured wall time was about 14.47 ms per window.
 
@@ -35,10 +34,41 @@ The selected arm also matched depth 0 on a Japanese recovery-ticket exchange, a 
 
 The depth-1 verifier already groups target rows that route to the same Expert. Basalt's draft scheduling and its 2,560-wide LM head kernel were reviewed. The scheduling change leaves the target math cost in place, and the head kernel would require a separate 2,048-wide implementation for this model. [Basalt snapshot](https://github.com/jesdga95/basalt/tree/59183ab50d5614fcc93497a2f79a9947c10e573e)
 
+## CUDA Expert routing follow-up
+
+The CUDA router from MoMoE computes the same top-eight Expert IDs and renormalized weights. It is enabled for this Qwen4 geometry when the managed runtime starts depth 1. That configuration also batches the routing work for the two verifier rows using Strata's existing route window. [MoMoE CUDA router](https://github.com/aflin/momoe/commit/65a149e3b1972d3e76e3607fe250015e0b797413)
+
+| Screening arm | Generation tok/s | Verify ms/window | Fixed-seed token parity |
+|---|---:|---:|---:|
+| Existing route, first start | 118.20 | 13.30 | Reference |
+| Fast CUDA router alone | 125.50 | 12.39 | 6/6 |
+| Batched routing alone | 125.30 | 12.42 | 6/6 |
+| Both routing changes, two starts | 130.30–130.60 | 11.86–11.92 | 12/12 |
+| Basalt-inspired QSA K/V Tensor Core projection | 111.85 | 13.68 | 0/6 |
+
+The model hash, Q4 draft head, seed, temperature, INT8 KV, GPU image encoder, and Expert placement were held constant within the comparisons. A focused GPU comparison also returned identical Expert IDs and weights for 1, 2, 3, 4, 8, and 8,192 rows, including ties and nonfinite logits. The Basalt-inspired projection ran on the 512-wide QSA K/V weights. The separate GDN z experiment did not record a candidate launch. [Basalt projection changes](https://github.com/jesdga95/basalt/commit/9b716a9e77b189029ca773b54aae22b2e108901f)
+
+A separate trial tested a narrower launch for the current Q8_0 hyper-connection down-projection. That single-start diagnostic increased the median from 131.25 to 132.65 tok/s with six matching sequences. It needs repeated measurements. The upstream draft PR optimizes the BF16 reader, while this Qwen4 model loads the Q8_0 route. Repacking the Q6_K target head used 397.9 MiB more VRAM and yielded 130.40 tok/s in the same screening group. [Strata HC PR](https://github.com/Niko1221/Strata/pull/7709)
+
+Basalt added a 2,048-wide build of its fused HC reader during this comparison. Its RTX 5090 MTP results changed from 347 to 357 tok/s in conversation, 496 to 523 in structured output, and 303 to 306 in prose. Its kernel expects planar HC8 weights and Blackwell-specific TMA. A TinyStrata evaluation would need a byte-preserving conversion of the existing GGUF Q8_0 weights, per-device setup, and parity for the current activation and q8_1 writer before a speed comparison. [Basalt HC source](https://github.com/jesdga95/basalt/commit/14ce5c122c) · [Basalt RTX 5090 results](https://github.com/jesdga95/basalt/commit/4dbca9ceb6e9578f4a7b2d20bc2d9c5a25036694)
+
+### Managed path comparison
+
+Four matched pairs of fresh starts used the same native binary, `1223ed5f1ff0fb79c1afd5a81674a89474739f602a3b0daf72c2ea3507d4aa2a`, and the six canonical v3 generation workloads. Run order was balanced and every request used seed 1234. Controls explicitly disabled both routing switches in the profile. The optimized runs resolved both switches through the normal managed path. Each table rate is the median of the four per-start medians.
+
+| Depth 1 | Generation tok/s | Verify / draft, ms per window | Drafts accepted |
+|---|---:|---:|---:|
+| Existing routing | 117.67 | 13.32 / 1.15 | 1,272 / 1,776 |
+| Fast CUDA router and batched routing | 130.50 | 11.93 / 1.15 | 1,272 / 1,776 |
+
+Generation increased by **10.9%**. The four paired gains ranged from 10.3% to 11.4%, with equal token IDs and stop reasons on all 24 matched requests. The Japanese recovery-ticket exchange reused the expected cached prefix. The greedy 16K extraction matched the source values, and the handover-form response matched the original location, temperature, threshold, owner, time, log ID, and required action. All four workflow outputs matched both the previous depth-1 routing path and the causal path. The long and image requests offered no draft tokens.
+
 ## Reproduction
 
-Run the staged `qwen4-tools/prepare_qwen4_mtp.py` with `--gguf` pointing to the first managed shard and `--out` naming a new output directory. The helper uses the packaged Python and NumPy. Then start the ordinary Qwen4 API with a separate managed configuration and the CUDA build above. Set `TINYSTRATA_QWEN4_MTP_SAMPLE=1`, `STRATA_SPEC_COUPLED=1`, and `STRATA_SPEC_PROB=0` for the sampled diagnostic, and pass `--mtp 1 --draft-model DIRECTORY`. Depths 2 and 3 use the same pack, and `--mtp 0` runs the comparison profile with drafting disabled.
+Run the staged `qwen4-tools/prepare_qwen4_mtp.py` with `--gguf` pointing to the first managed shard and `--out` naming a new output directory. The helper uses the packaged Python and NumPy. Then start the ordinary Qwen4 API with a separate managed configuration and the CUDA build above. Set `TINYSTRATA_QWEN4_MTP_SAMPLE` to `1`, `STRATA_SPEC_COUPLED` to `1`, and `STRATA_SPEC_PROB` to `0` in the profile's `env` object for the sampled diagnostic, and pass `--mtp 1 --draft-model DIRECTORY`. Depths 2 and 3 use the same pack, and `--mtp 0` runs the comparison profile with drafting disabled.
 
 To reproduce the shortlisted Q4 variant, put `draft_vocab.bin` in that directory and set `TINYSTRATA_QWEN4_MTP_HEAD_Q4` to the string `"1"` in the profile's `env` object. [Pinned Strata draft shortlist](https://github.com/Niko1221/Strata/blob/781d7d55abe30e99eb9394a8601f68536cf99f6c/terminal/data/draft_vocab.bin)
+
+Use the same binary and set both `STRATA_Q4_ROUTER_FAST` and `STRATA_ROUTE_WIN` to the string `"0"` in the control profile for the routing comparison.
 
 Depth 0 remains the ordinary default. This experiment has no real Ada, Radeon HIP, or RTX 3060 MTP coverage.
