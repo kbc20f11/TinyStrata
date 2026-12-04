@@ -1,4 +1,7 @@
 """Runtime policy regressions for the managed Qwen4 adapter."""
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +24,25 @@ class Qwen4RuntimeTest(unittest.TestCase):
         for size, context in ((8, 65536), (12, 131072), (16, 262144), (24, 262144)):
             with self.subTest(size=size):
                 self.assertEqual(qwen4_runtime.auto_context(size * gib - (200 << 20)), context)
+
+    def test_runtime_gate_rejects_an_ampere_card_with_a_complete_cuda_installation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / "tinystrata-qwen4.exe"
+            executable.touch()
+            tools = executable.parent / "qwen4-tools"
+            tools.mkdir()
+            for name in ("prepare_qwen4.py", "iq_pack.py"):
+                (tools / name).touch()
+            with patch("serve.qwen4_runtime.find_spec", return_value=object()):
+                for capability in ((8, 6), (8, 9), (12, 0)):
+                    with self.subTest(capability=capability):
+                        device = SimpleNamespace(ok=lambda: True, compute_capability=lambda: capability)
+                        with patch("serve.telemetry.gpu_reader", return_value=device):
+                            if capability == (8, 6):
+                                with self.assertRaisesRegex(ValueError, "Ada or Blackwell"):
+                                    qwen4_runtime.validate_runtime(self.config(), executable)
+                            else:
+                                qwen4_runtime.validate_runtime(self.config(), executable)
 
     def test_automatic_int8_and_growth_with_explicit_fp16_and_whole_overrides(self):
         cfg = self.config()

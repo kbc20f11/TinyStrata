@@ -7952,7 +7952,10 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                 if not live:
                     # A selected or already admitted switch owns the runtime.
                     # Completion of the old download must never steal it back.
-                    svc.models.prepare_download(original, path, projector, assistant, engram=engram)
+                    if engram is None:
+                        svc.models.prepare_download(original, path, projector, assistant)
+                    else:
+                        svc.models.prepare_download(original, path, projector, assistant, engram=engram)
                     return
                 return activate_current(path, projector, assistant, engram=engram)
         return activate_current(path, projector, assistant, engram=engram)
@@ -8264,6 +8267,12 @@ def main() -> int:
     if a.gpu is not None:
         cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
         cfg.pop("hip_ordinal", None)
+    if a.engine == "strata" and cfg.get("arch") == qwen4.ARCH:
+        from serve.model_setup import resolve_executable
+        try:
+            qwen4.validate_runtime(cfg, resolve_executable(cfg))
+        except ValueError as error:
+            ap.error(str(error))
     if a.engine == "strata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
         candidate = dict(cfg)

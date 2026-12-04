@@ -89,7 +89,10 @@ def available_default_family(runtime):
             if cfg.get("model_name", model) != model:
                 continue
             if family == "qwen4":
-                from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready
+                from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready, resolve_executable
+                from serve.qwen4_runtime import runtime_available
+                if not runtime_available(cfg, resolve_executable(cfg)):
+                    continue
                 with_images = cfg.get("vision_mode") in ("cpu", "gpu")
                 if qwen4_artifacts_ready(cfg, path) and (not with_images or qwen4_projector_ready(cfg, path)):
                     return family

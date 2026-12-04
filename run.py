@@ -264,6 +264,8 @@ def prepare(a) -> tuple[dict, Path]:
     native_backend = executable_backend(cfg["exe"], cfg.get("lib_dirs") or []) if cfg.get("exe") else None
     if native_backend and native_backend != cfg["backend"]:
         raise ValueError(f"The selected executable uses {native_backend}, but the configuration selects {cfg['backend']}; rebuild/install the matching backend")
+    if cfg.get("arch") == qwen4.ARCH:
+        qwen4.validate_runtime(cfg, resolve_executable(cfg))
     cfg = refresh_hip_device(cfg)
     cfg = configure_download(cfg, path)
     model = model_path(cfg)

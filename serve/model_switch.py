@@ -170,7 +170,7 @@ class ModelSwitcher:
             raise ModelControlError(404, str(error)) from None
         with self._lock:
             try:
-                target = self.profiles.resolve(name)
+                target = self.profiles.get(name).id
             except ValueError:
                 if name in self.svc.model_names():
                     return

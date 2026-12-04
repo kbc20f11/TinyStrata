@@ -118,8 +118,9 @@ class ModelProfiles:
             self._hardware["gpu"] = int(native_args[native_args.index("--device") + 1])
             self._hardware.setdefault("lib_dirs", [])
         self._engine = model_setup.resolve_executable(cfg)
-        qwen4_exe = (self._engine.with_name("tinystrata-qwen4" + self._engine.suffix)
-                     if self._engine is not None else None)
+        qwen4_exe = self._engine
+        if current_arch != qwen4.ARCH and self._engine is not None:
+            qwen4_exe = self._engine.with_name("tinystrata-qwen4" + self._engine.suffix)
         qwen4_available = qwen4.runtime_available(cfg, qwen4_exe)
         if current_arch == qwen4.ARCH and not qwen4_available:
             raise ValueError("Qwen4 requires its CUDA executable, pack preparation tools and NumPy on an Ada or Blackwell GPU")

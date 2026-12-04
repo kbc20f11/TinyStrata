@@ -21,7 +21,9 @@ def _device(cfg: dict):
 
     if cfg.get("backend", "cuda") != "cuda":
         return None
-    gpu = cfg.get("gpu", 0)
+    gpu = cfg.get("gpu")
+    if gpu in (None, "", [], ()):
+        gpu = 0
     if isinstance(gpu, (list, tuple)) and len(gpu) == 1:
         gpu = gpu[0]
     if not isinstance(gpu, int) or isinstance(gpu, bool):
@@ -41,6 +43,11 @@ def runtime_available(cfg: dict, exe: Path | None) -> bool:
     tools = exe.parent / "qwen4-tools"
     return all((tools / name).is_file() for name in ("prepare_qwen4.py", "iq_pack.py")) and \
         find_spec("numpy") is not None and supported_device(cfg)
+
+
+def validate_runtime(cfg: dict, exe: Path | None) -> None:
+    if not runtime_available(cfg, exe):
+        raise ValueError("Qwen4 requires an Ada or Blackwell CUDA GPU, its engine and packer files, and NumPy")
 
 
 def auto_context(total_vram: int | None) -> int:

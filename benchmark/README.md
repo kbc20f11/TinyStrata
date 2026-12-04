@@ -50,6 +50,8 @@ Run Qwen4 35B-A3B on a supported CUDA GPU with `--model qwen4` and an installed 
 
 [RTX PRO 4000 Blackwell SFF: Gemma KV and Inkling capacity comparison](results/rtx-pro-4000-blackwell-sff-20261128.md)
 
+[RTX PRO 4000 Blackwell SFF Qwen4 measurements](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
+
 Download the models to be measured using the normal installer/API first, then stop the regular TinyStrata API. In 64-bit PowerShell:
 
 ```powershell
@@ -274,6 +276,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUで、導入済みの `config-qwen4.json
 [RTX 3060でのInkling 2 Miniブランチ版の測定結果](results/inkling2-rtx3060-route-parity-20261125.md)
 
 [RTX PRO 4000 Blackwell SFFでのGemma KVとInklingの容量別比較](results/rtx-pro-4000-blackwell-sff-20261128.md)
+
+[RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
 通常のインストーラー／API で測定するモデルを先にダウンロードし、普段の TinyStrata API を終了します。64 ビット PowerShell で実行してください。
 
