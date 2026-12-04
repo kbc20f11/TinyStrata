@@ -1,10 +1,29 @@
 # Qwen4 35B-A3B on RTX PRO 4000 Blackwell SFF
 
-Windows 11, 24 GiB physical VRAM, CUDA 13.2.86. Both profiles use the pinned [Strata q4_lite engine](https://github.com/Niko1221/Strata/tree/781d7d55abe30e99eb9394a8601f68536cf99f6c) and [Unsloth UD-IQ3_XXS bundle](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3). The two required shards total 28.74 GB, with an extra 0.90 GB for the optional F16 projector. The derived local pack is separate from the downloaded files.
+Windows 11, 24 GiB physical VRAM, CUDA 13.2.86. The measurements use the pinned [Strata q4_lite engine](https://github.com/Niko1221/Strata/tree/781d7d55abe30e99eb9394a8601f68536cf99f6c) and [Unsloth UD-IQ3_XXS bundle](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3). The two required shards total 28.74 GB, with an extra 0.90 GB for the optional F16 projector. The derived local pack is separate from the downloaded files.
+
+## Managed MTP1 v3 remeasurement (2026-12-05)
+
+Four fresh API starts on an RTX PRO 4000 Blackwell SFF Edition (24,467 MiB VRAM, 70 W), with driver 621.47, CUDA 13.2.86, Windows 11 Pro build 26300, Ryzen 9 7945HX3D and 64 GiB of installed RAM. The SM120 engine was built from TinyStrata's current source for this measurement. The standard `tinystrata-bench-v3-qwen4` runner used the pinned model bundle above, application defaults, and an active GPU Vision encoder throughout each start. [Engine source](https://github.com/kbc20f11/TinyStrata/commit/542f19667faae452100dc2212ef19137ab8f1e55)
+
+| Completed starts | KV | Short generation | Context | Prefill chunk | Generation tok/s | 4K input tok/s | 16K input tok/s | Image first output / complete | Expert cache at startup and after 16K |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| 4/4 | INT8 | MTP1 | 256K | Auto | 134.46 | 2,717.31 | 3,115.02 | 1.06 s / 3.06 s | 13.20 GiB |
+
+The pooled generation result covers 3,072 tokens from 24 short requests. MTP accepted 1,272 of 1,776 proposals (71.6%). The 4K and 16K requests read exactly 4,096 and 16,384 new tokens per start. Long-input and image requests used causal decoding, and all four image responses reached `end_turn`. After 16K, committed KV grew from 16,384 to 24,576 rows and all 10,240 Experts remained resident in each start. The image columns are client wall-time medians.
+
+The earlier GPU Vision profile below used MTP0. Generation is 47.5% higher than that measurement, while 4K and 16K input are 1.4% and 1.6% higher, respectively. The remeasurement covers the physical 24 GB card at its full capacity.
+
+| Input or binary | SHA-256 |
+|---|---|
+| `cases.json` | `aa49a07349a72542a089222c755d4aa8203ab44b35e22fb3166838ef086eabde` |
+| `image.png` | `b6983fe5adacff8a4fc2f8b7b0cd3b235d8961550e9f9bca7a669396b3d33138` |
+| `tinystrata-qwen4.exe` | `af91ce55925af0d80798bc29082afcf59d644766d9be3263c056610a9767b31d` |
+| `tinystrata-vision.exe` | `054a8f9e56239d80f6e306b260ed8e848a5dd09a814b841aa6526f2e89c80113` |
 
 ## V3 measurements
 
-Each profile ran the standard workload from four fresh API starts. Both resolved to INT8 with a 262,144-token capacity and zero draft tokens. The GPU vision profile kept its encoder resident during the text cases.
+The two earlier MTP0 profiles ran the standard workload from four fresh API starts each. Both resolved to INT8 with a 262,144-token capacity and zero draft tokens. The GPU vision profile kept its encoder resident during the text cases.
 
 | Profile | Generation tok/s | 4K input tok/s | 16K input tok/s | Image first output / complete | Resident experts after 16K |
 |---|---:|---:|---:|---:|---:|
