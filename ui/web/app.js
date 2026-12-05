@@ -1164,7 +1164,7 @@ function markdown(text) {
 // ------------------------------------------------------------------ Chat
 // Model defaults omit sampling fields; explicit slider edits always send their
 // values. Recognize the old numeric sentinel only while migrating old settings.
-const DEFAULTS = {thinkingByModel: {}, thinkingBudget: null, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
+const DEFAULTS = {thinkingByModel: {}, thinkingBudget: 8192, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
                   chatList: true, whileBusy: "wait", webSearch: true, autoCompact: true};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 const serverSamplingDefaults = new Map();

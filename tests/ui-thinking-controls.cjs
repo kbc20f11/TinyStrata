@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const web=path.join(__dirname,'../ui/web'),app=fs.readFileSync(path.join(web,'app.js'),'utf8');
 const library=fs.readFileSync(path.join(web,'thinking-controls.js'),'utf8');
-const sampling=app.slice(app.indexOf('const OLD_DEFAULT_TEMPERATURE ='),app.indexOf('let settings ='));
+const sampling=app.slice(app.indexOf('const DEFAULTS ='),app.indexOf('let settings ='));
 const helpers=app.slice(app.indexOf('function effortForModel('),app.indexOf('function syncComposerControls('));
 const drawer=app.slice(app.indexOf('const checked = (id)'),app.indexOf('function renderLocalToolStatus('));
 const composer=app.slice(app.indexOf('$("composer-effort").onchange'),app.indexOf('function timeStr('));
@@ -42,12 +42,10 @@ function fixture(saved={thinking:'high'}){
   outputs(){},projectionLoaded:()=>false,samplingUntouched:()=>true,sharedOn:false,
   resourceOperation:null,busy:null,panel:null,pending:null,messages:[],toolSettingsSaving:false,
   renderLocalToolStatus(){},renderEmptyChat(){},StrataMath:{reset(){}},setBusy(){},updateAssistant(){},openDrawer(){},toast(){},
-  saveGlobalTools:async()=>{},saveShared:async()=>{},setChatList:async()=>{},releasePending(){},
-  DEFAULTS:{thinkingByModel:{},thinkingBudget:null,temperature:1,top_p:.95,top_k:20,max:'',seed:'',math:true,show:true,esp:true,mcp:true,autoCompact:true,chatList:true,whileBusy:'wait',webSearch:true}};
+  saveGlobalTools:async()=>{},saveShared:async()=>{},setChatList:async()=>{},releasePending(){}};
  vm.createContext(ctx);vm.runInContext(library,ctx);
- ctx.settings=ctx.StrataThinkingControls.migrate({...ctx.DEFAULTS,...saved});
  vm.runInContext(sampling+'\n'+helpers+'\n'+drawer+'\n'+composer+'\n'+shared+'\n'+reset+'\n'+apply,ctx);
- ctx.settings=ctx.migrateSampling(ctx.settings);
+ ctx.settings=ctx.StrataThinkingControls.migrate(ctx.migrateSampling({...vm.runInContext('DEFAULTS',ctx),...saved}));
  const defaults=[[1,.95,20],[0,1,64],[1,.95,64],[.1,1,50],[1,.95,20]];
  ids.forEach((model,i)=>ctx.receiveSamplingDefaults(model,{model_alias:model,default_generation_settings:{params:{temperature:defaults[i][0],top_p:defaults[i][1],top_k:defaults[i][2]}}}));
  ctx.syncComposerControls=()=>ctx.syncThinkingControls();
@@ -63,8 +61,8 @@ async function main(){
   equal(f.values(),effort?['none','low','medium','xhigh']:always?['on']:['none','on'],'model-native options');
   equal(f.radios(),f.values(),'drawer and composer use the same choices and order');
   equal(f.element('composer-effort').value,effort?'medium':'on','legacy factory high migrates to native defaults');
-  equal(f.ctx.thinkingPayload(),effort?{reasoning_effort:'medium'}:{chat_template_kwargs:{enable_thinking:true}},'request uses canonical native controls');
-  equal(f.ctx.sharedDefaults(f.ctx.settings),effort?{reasoning_effort:'medium'}:{enable_thinking:true},'shared defaults use boolean or effort, never on');
+  equal(f.ctx.thinkingPayload(),effort?{reasoning_effort:'medium',reasoning_budget_tokens:8192}:{chat_template_kwargs:{enable_thinking:true},reasoning_budget_tokens:8192},'request uses canonical native controls with the UI budget');
+  equal(f.ctx.sharedDefaults(f.ctx.settings),effort?{reasoning_effort:'medium',reasoning_budget_tokens:8192}:{enable_thinking:true,reasoning_budget_tokens:8192},'opt-in sharing includes the budget alongside the native control');
   equal(f.element('composer-effort').disabled,always,'always-on control is fixed');
  }
  ok(!Object.hasOwn(f.ctx.settings,'thinking'),'retired global preference removed');
@@ -88,33 +86,33 @@ async function main(){
  q4.model(qwen4,q4Metadata);
  equal(q4.values(),q4Metadata.options,'Qwen4 offers the four native choices in order');
  equal(q4.element('composer-effort').value,'high','Qwen4 defaults to its middle native effort');
- equal(q4.ctx.thinkingPayload(),{reasoning_effort:'high'},'Qwen4 sends native high and does not send medium');
+ equal(q4.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'Qwen4 sends native high with the default budget');
  q4.element('composer-effort').value='xhigh';await q4.element('composer-effort').onchange();
  const q4Reload=fixture(q4.storage.sampling);q4Reload.model(qwen4);
- equal(q4Reload.ctx.thinkingPayload(),{reasoning_effort:'xhigh'},'Qwen4 preserves a saved xhigh across reload without metadata');
+ equal(q4Reload.ctx.thinkingPayload(),{reasoning_effort:'xhigh',reasoning_budget_tokens:8192},'Qwen4 preserves a saved xhigh across reload without metadata');
 
  const withBudget=fixture(), input=withBudget.element('s-thinking-budget');
  const applyBudget=withBudget.element('s-apply');
  withBudget.model(qwen4);
  withBudget.ctx.loadDrawer();
- equal(input.value,'','a fresh drawer inherits the server thinking budget');
- equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high'},'an inherited budget is omitted from chat requests');
- input.value='8192';
+ equal(input.value,'8192','a fresh drawer displays the default thinking budget');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the first chat request uses the default without Apply');
+ input.value='4096';
  await applyBudget.onclick();
- equal(withBudget.storage.sampling.thinkingBudget,8192,'a typed budget is saved as a number');
- equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the chat request includes the budget and the selected effort');
- equal(withBudget.ctx.sharedDefaults(withBudget.ctx.settings),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the explicit shared defaults include the budget');
+ equal(withBudget.storage.sampling.thinkingBudget,4096,'a typed budget is saved as a number');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:4096},'the chat request includes the budget and the selected effort');
+ equal(withBudget.ctx.sharedDefaults(withBudget.ctx.settings),{reasoning_effort:'high',reasoning_budget_tokens:4096},'the explicit shared defaults include the budget');
  const budgetReload=fixture(withBudget.storage.sampling);
  budgetReload.model(qwen4);
  budgetReload.ctx.loadDrawer();
- equal(budgetReload.element('s-thinking-budget').value,'8192','the drawer restores a saved budget after reload');
- equal(budgetReload.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the saved budget survives reload in chat requests');
+ equal(budgetReload.element('s-thinking-budget').value,'4096','the drawer restores a saved budget after reload');
+ equal(budgetReload.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:4096},'the saved budget survives reload in chat requests');
  let toolSaves=0;
  withBudget.ctx.saveGlobalTools=async()=>{toolSaves++;};
  for(const invalid of ['-1','1.5','9007199254740992']){
   input.value=invalid;
   await applyBudget.onclick();
-  equal(withBudget.storage.sampling.thinkingBudget,8192,'invalid input cannot replace the saved budget');
+  equal(withBudget.storage.sampling.thinkingBudget,4096,'invalid input cannot replace the saved budget');
  }
  equal(toolSaves,0,'invalid input is rejected before settings are saved');
  input.value='0';
@@ -122,24 +120,33 @@ async function main(){
  equal(withBudget.storage.sampling.thinkingBudget,0,'zero is saved as an explicit unlimited thinking budget');
  equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:0},'the request preserves zero instead of inheriting');
  withBudget.element('s-reset').onclick();
- equal(input.value,'','reset stages the inherited thinking budget');
+ equal(input.value,'8192','reset stages the factory thinking budget');
  equal(withBudget.storage.sampling.thinkingBudget,0,'reset does not save before Apply');
+ await applyBudget.onclick();
+ equal(withBudget.storage.sampling.thinkingBudget,8192,'applying reset restores the factory thinking budget');
+ input.value='';
  await applyBudget.onclick();
  equal(withBudget.storage.sampling.thinkingBudget,null,'applying a blank budget clears the local override');
  equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high'},'clearing the budget omits it from chat requests again');
  equal(withBudget.ctx.sharedDefaults(withBudget.ctx.settings),{reasoning_effort:'high'},'clearing also omits the budget from shared defaults');
+ const inherited=fixture(withBudget.storage.sampling);
+ inherited.ctx.loadDrawer();
+ equal(inherited.element('s-thinking-budget').value,'','saved server inheritance survives reload');
+ ok(!Object.hasOwn(inherited.ctx.thinkingPayload(),'reasoning_budget_tokens'),'previously saved inheritance still defers to the server');
+ const uncapped=fixture({thinkingBudget:0});
+ equal(uncapped.ctx.thinkingPayload().reasoning_budget_tokens,0,'an existing uncapped preference survives reload');
 
  for(const metadata of [null,{}, {mode:'effort',default:'max',options:['none','max']},{mode:'toggle',default:'on',options:['none','on','max']}])
   equal(T.contract(ids[4],metadata).options,['none','low','medium','xhigh'],'invalid/older metadata has known-model fallback');
  f.model(ids[0]);f.element('composer-effort').value='none';await f.element('composer-effort').onchange();
  f.model(ids[4]);f.element('composer-effort').value='xhigh';await f.element('composer-effort').onchange();
- equal(f.ctx.thinkingPayload(),{reasoning_effort:'xhigh'},'High is xhigh on the actual request');
+ equal(f.ctx.thinkingPayload(),{reasoning_effort:'xhigh',reasoning_budget_tokens:8192},'High is xhigh on the actual request');
  f.model(ids[0]);equal(f.element('composer-effort').value,'none','switching restores Qwen preference');
- equal(f.ctx.thinkingPayload(),{chat_template_kwargs:{enable_thinking:false}},'toggle off is explicit false');
+ equal(f.ctx.thinkingPayload(),{chat_template_kwargs:{enable_thinking:false},reasoning_budget_tokens:8192},'toggle off remains explicit false with a budget');
  f.model(ids[2]);equal(f.element('composer-effort').value,'on','Gemma does not inherit Qwen off');
  const reload=fixture(f.storage.sampling);reload.model(ids[4]);equal(reload.element('composer-effort').value,'xhigh','reload restores model-specific explicit choice');
  f.model(ids[3]);f.element('composer-effort').value='none';await f.element('composer-effort').onchange();
- equal(f.ctx.thinkingPayload(),{chat_template_kwargs:{enable_thinking:true}},'invalid programmatic LFM off cannot escape always-on');
+ equal(f.ctx.thinkingPayload(),{chat_template_kwargs:{enable_thinking:true},reasoning_budget_tokens:8192},'invalid programmatic LFM off cannot escape always-on');
  f.model(ids[4]);const selectNodes=[...f.element('composer-effort').options],radioNodes=[...f.element('s-thinking').children],before=f.mutations();
  for(let i=0;i<50;i++)f.ctx.syncThinkingControls();
  ok(f.element('composer-effort').options.every((node,i)=>node===selectNodes[i]),'polls retain select option identity');
