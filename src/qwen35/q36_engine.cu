@@ -509,6 +509,29 @@ __global__ void k_route_scatter(const int32_t* ids, int n_ent, int K_, int32_t* 
     inv[e] = r;   // entry e's sorted row: where its down product lands
 }
 
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+// Each Expert's rows are emitted in ascending original entry order. A slot's
+// position within the MMQ tile is identical across runs of the same prompt.
+__global__ void k_route_scatter_stable(const int32_t* ids, int n_ent, int top_k,
+                                       const int32_t* bounds, int32_t* src, int32_t* inverse) {
+    const int expert = blockIdx.x;
+    const int lane = threadIdx.x;
+    int base = bounds[expert];
+    const int end = bounds[expert + 1];
+    for (int start = 0; start < n_ent && base < end; start += 32) {
+        const int entry = start + lane;
+        const bool match = entry < n_ent && ids[entry] == expert;
+        const unsigned mask = __ballot_sync(0xffffffffu, match);
+        if (match) {
+            const int row = base + __popc(mask & ((1u << lane) - 1u));
+            src[row] = entry / top_k;
+            inverse[entry] = row;
+        }
+        base += __popc(mask);
+    }
+}
+#endif
+
 /// The greedy pick of one logits row: out = argmax (lowest id on ties).  Stage 1: `gridDim.x` blocks each write the
 /// best of their stride into (pv, pi); stage 2 (one block, n = the stage-1 block count) reads those.
 __global__ void k_argmax(const float* x, int n, int32_t* out, float* pv, int32_t* pi, bool stage2) {
@@ -926,6 +949,8 @@ struct Model {
 };
 
 constexpr size_t kMmqTail = 4096;
+constexpr int kIq3Xxs = 18;
+
 size_t gcd_sz(size_t a, size_t b) { return b ? gcd_sz(b, a % b) : a; }
 size_t lcm_sz(size_t a, size_t b) { return a / gcd_sz(a, b) * b; }
 size_t block_bytes(int type) {
@@ -938,6 +963,24 @@ size_t row_bytes(int type, int64_t n) {
     if (!strata::block_geometry((uint32_t) type, be, bb)) return 0;
     return (size_t) (n / be) * (size_t) bb;
 }
+
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+bool has_tiel_mmq_layout(const Model& model) {
+    // Match Tiel Coder UD-IQ3_XXS main-layer weights. Keep other IQ3_XXS
+    // model layouts on their existing native path.
+    constexpr int kIq2S = 22, kIq4Xs = 23;
+    if (model.clover || model.g.n_expert != 256 || model.g.n_ff != 512 ||
+        model.top_k != 8 || model.layers.size() != 40)
+        return false;
+    const auto layers_with_type = [&](int down_type) {
+        return std::count_if(model.layers.begin(), model.layers.end(), [&](const Layer& layer) {
+            return layer.L.gu_type == kIq2S && layer.L.d_type == down_type && layer.L.tail_off == 0 &&
+                   layer.stride % block_bytes(kIq2S) == 0 && layer.stride % block_bytes(down_type) == 0;
+        });
+    };
+    return layers_with_type(kIq3Xxs) == 37 && layers_with_type(kIq4Xs) == 3;
+}
+#endif
 
 float bf16_to_f32(uint16_t b) {
     const uint32_t u = (uint32_t) b << 16;
@@ -1384,6 +1427,7 @@ struct Engine {
     bool use_mmq = false;
     bool main_only_mmq = false, mtp_mmq = false;
     bool auto_main_mmq_pending = false, auto_main_mmq_selected = false, auto_main_mmq_mtp = false;
+    bool stable_tiel_mmq = false;
     size_t auto_main_mmq_workspace = 0;
     int mmq_min_t = 9; // Legacy/Clover keep T>kGemmT; new main-only Qwen mode protects short prompts.
     bool native_stream = false;       // stream full Expert layers, retaining native grouped arithmetic
@@ -1754,6 +1798,7 @@ struct Engine {
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
         const char* main_mmq_setting = std::getenv("TINYSTRATA_Q36_MAIN_MMQ");
         const bool main_mmq_auto = !main_mmq_setting || std::strcmp(main_mmq_setting, "auto") == 0;
+        stable_tiel_mmq = use_mmq && main_mmq_auto && P::cuda_ada_or_newer(gpu_cc) && has_tiel_mmq_layout(*m);
         main_only_mmq = main_mmq_setting && std::strcmp(main_mmq_setting, "1") == 0;
         if (main_only_mmq && !m->clover) {
             mmq_min_t = 128;
@@ -1764,22 +1809,23 @@ struct Engine {
             }
         }
 #endif
-        auto mmq_ok = [&](const Layer& L) {
-            // The integrated MMQ prompt path is not validated for IQ3_XXS down
-            // projections: repeated Unsloth UD-IQ3_XXS prompts differed on CUDA.
-            // Keep these models on the native grouped kernels for a stable
-            // baseline. Decode already uses those kernels, so it is unaffected.
-            if (L.L.d_type == 18) return false;
+        auto mmq_ok = [&](const Layer& L, bool stable_iq3_down) {
+            // Atomic scatter let rows change MMQ tile positions across
+            // runs. Allow IQ3_XXS down only with Tiel's stable prompt sort.
+            if (L.L.d_type == kIq3Xxs && !stable_iq3_down) return false;
             return MMQ::supported(L.L.gu_type) && MMQ::supported(L.L.d_type) && MMQ::fits(L.L.gu_type, 2 * g.n_ff) &&
                    MMQ::fits(L.L.d_type, g.n_embd);
         };
-        for (const Layer& L : m->layers) use_mmq = use_mmq && mmq_ok(L);
+        for (const Layer& L : m->layers) use_mmq = use_mmq && mmq_ok(L, stable_tiel_mmq);
         const bool main_mmq_supported = use_mmq;
         if (m->has_mtp) {
-            mtp_mmq = use_mmq && mmq_ok(m->mtp);
+            mtp_mmq = !stable_tiel_mmq && use_mmq && mmq_ok(m->mtp, false);
             if (!main_only_mmq) use_mmq = mtp_mmq;
         }
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+        // For Tiel, postpone allocation until all main Experts are placed,
+        // even when the caller has disabled MTP.
+        if (stable_tiel_mmq) use_mmq = false;
         // Legacy all-layer MMQ and explicit overrides keep their allocation
         // order. A new automatic mixed route waits until actual placement is
         // known, so its workspace cannot reduce the hybrid Expert cache.
@@ -2883,7 +2929,14 @@ struct Engine {
             CK(cudaMemsetAsync(rcnt, 0, (size_t) ne * 4, st));
             k_route_count<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, rcnt);
             k_route_scan<<<1, 32, 0, st>>>(rcnt, ne, rbounds, rcur, rmax);
-            k_route_scatter<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, Kp, rcur, ent_dst, ent_tok, rinv);
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            if (stable_tiel_mmq) {
+                k_route_scatter_stable<<<ne, 32, 0, st>>>(ids, (int) n_ent, Kp, rbounds, ent_tok, rinv);
+            } else
+#endif
+            {
+                k_route_scatter<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, Kp, rcur, ent_dst, ent_tok, rinv);
+            }
             CK(cudaMemcpyAsync(hpin + 10, rmax, 4, cudaMemcpyDeviceToHost, st));
             if (lhy(li)) CK(cudaMemcpyAsync(h_cnt + li * g.n_expert, rcnt, (size_t) ne * 4, cudaMemcpyDeviceToHost, st));
             CK(cudaStreamSynchronize(st));
@@ -4467,6 +4520,7 @@ struct Engine {
         mctx = std::move(context);
         main_only_mmq = use_mmq = auto_main_mmq_selected = true;
         mtp_mmq = auto_main_mmq_mtp;
+        if (stable_tiel_mmq) std::fprintf(stderr, "tinystrata: Tiel MMQ prefill uses stable Expert row order\n");
         auto_main_mmq_workspace = (size_t) total_bytes;
         std::fprintf(stderr, "tinystrata: automatic per-layer MMQ enabled: GPU-resident main Experts, minimum %d rows, "
                              "%zu MiB workspace, %zu MiB reserve/fixup headroom; no permanent staging pair\n",
