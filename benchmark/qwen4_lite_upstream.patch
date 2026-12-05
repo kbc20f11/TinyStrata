@@ -1120,3 +1120,241 @@ diff --git a/engine/src/prefill/qsa_nr_parity.cu b/engine/src/prefill/qsa_nr_par
                  rms_rope_rows(dk1, 512, 256, dk1, 512, dwk, T, 2, 256, eps, 100, rs, nullptr);
                  rms_rope_rows(di1, 512, 128, di1, 512, dwi, T, 4, 128, eps, 100, rs, nullptr);
              });
+diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
+--- a/engine/src/kernels/cuda/iq_kernels.cu
++++ b/engine/src/kernels/cuda/iq_kernels.cu
+@@ -7581,16 +7581,17 @@
+ // rows in such chunks), so every weight superblock is dequantized ONCE per chunk into shared memory (WK 256: an IQ
+ // superblock through dq_dispatch; WK 128: two Q2_0 blocks, or four IQ4_NL blocks); the activations stream through a
+ // BM x 128 tile.  8 warps of 32 x 32 per m-tile (2 x 2 fragments), FP32 accumulators for the chunk's m-tiles in registers.
+-template<int WK, bool Q20, bool IQNL = false>
++template<int WK, bool Q20, bool IQNL = false, bool Direct = false>
+ __global__ void __launch_bounds__(WG_THREADS) gemm_iq_f16_grouped_kernel(int ty, const uint8_t* __restrict__ W,
+                                                                          size_t expert_bytes, size_t row_bytes, int K,
+                                                                          const __half* __restrict__ X, int ldx,
+                                                                          const int32_t* __restrict__ bounds, int ch_per_e,
+-                                                                         float* __restrict__ Y, int ldy) {
++                                                                         float* __restrict__ Y, int ldy,
++                                                                         const uint64_t* __restrict__ expert_ptrs = nullptr) {
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700   // the sm_60 pass of a multi-arch build has no nvcuda::wmma (the host never launches these there)
+     using namespace nvcuda;
+     constexpr int LDW = WK + 8, LDX = WG_XK + 8;
+-    extern __shared__ __align__(16) unsigned char wg_smem[];
++    extern __shared__ __align__(32) unsigned char wg_smem[];
+     __half* sw = reinterpret_cast<__half*>(wg_smem);            // [BN][LDW]
+     __half* sx = sw + WG_BN * LDW;                               // [BM][LDX]
+     const int e = blockIdx.y / ch_per_e, ch = blockIdx.y % ch_per_e;
+@@ -7599,7 +7600,9 @@
+     const int crow = min(WG_MT * WG_BM, r1 - c0);
+     const int nmt = (crow + WG_BM - 1) / WG_BM;
+     const int n0 = blockIdx.x * WG_BN;
+-    const uint8_t* we = W + (size_t) e * expert_bytes;
++    const uint8_t* we;
++    if constexpr (Direct) we = reinterpret_cast<const uint8_t*>(expert_ptrs[e]) + expert_bytes;
++    else we = W + (size_t) e * expert_bytes;
+     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+     const int wm = warp >> 2, wn = warp & 3;                     // rows wm*32, cols wn*32 of an m-tile
+     wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[WG_MT][2][2];
+@@ -7972,6 +7975,41 @@
+                                                                                   (const __half*) X, ldx, bounds, mt, Y, ldy);
+     return cudaGetLastError() == cudaSuccess;
+ }
++
++#if !defined(STRATA_USE_HIP)
++namespace {
++constexpr size_t kQwen4DirectSmem = (WG_BN * (256 + 8) + WG_BM * (WG_XK + 8)) * sizeof(__half);
++}
++
++bool prepare_qwen4_expert_f16_direct() {
++    int device = 0, major = 0, minor = 0;
++    if (cudaGetDevice(&device) != cudaSuccess ||
++        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
++        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess ||
++        10 * major + minor < 89)
++        return false;
++    return cudaFuncSetAttribute(gemm_iq_f16_grouped_kernel<256, false, false, true>,
++                                cudaFuncAttributeMaxDynamicSharedMemorySize,
++                                static_cast<int>(kQwen4DirectSmem)) == cudaSuccess;
++}
++
++bool supports_qwen4_expert_f16_direct(int type, int out, int k) {
++    return out > 0 && out % WG_BN == 0 && k > 0 && k % 256 == 0 && is_iq(type) && iq_row_bytes(type, k) > 0;
++}
++
++bool qwen4_expert_f16_direct(int type, const uint64_t* blobs, size_t offset, int out, int k, const void* x,
++                            const int32_t* bounds, int experts, int max_rows, float* y, void* stream) {
++    if (!blobs || !bounds || !x || !y || (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y)) % 16 != 0 ||
++        !supports_qwen4_expert_f16_direct(type, out, k) || experts <= 0 || max_rows <= 0)
++        return false;
++    const int blocks = (max_rows + WG_MT * WG_BM - 1) / (WG_MT * WG_BM);
++    if (static_cast<int64_t>(experts) * blocks > 65535) return false;
++    const dim3 grid(out / WG_BN, experts * blocks);
++    gemm_iq_f16_grouped_kernel<256, false, false, true><<<grid, WG_THREADS, kQwen4DirectSmem, (cudaStream_t) stream>>>(
++        type, nullptr, offset, iq_row_bytes(type, k), k, static_cast<const __half*>(x), k, bounds, blocks, y, out, blobs);
++    return cudaGetLastError() == cudaSuccess;
++}
++#endif
+ }  // namespace strata::kernels
+ #else
+ namespace strata::kernels {
+diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -302,6 +302,15 @@
+     return on;
+ }
+ }  // namespace
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++namespace strata::kernels {
++bool prepare_qwen4_expert_f16_direct();
++bool supports_qwen4_expert_f16_direct(int type, int out, int k);
++bool qwen4_expert_f16_direct(int type, const uint64_t* blobs, size_t offset, int out, int k, const void* x,
++                            const int32_t* bounds, int experts, int max_rows, float* y, void* stream);
++}
++#endif
++
+ namespace strata::prefill {
+ namespace {
+
+@@ -1657,6 +1666,12 @@
+     // kernels' activations); fr_rec: one plan record per expert position of the layer; fr_scr: the grouped kernels' scratch.
+     void* fr_xq = nullptr;
+     uint8_t* fr_rec = nullptr;
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++    uint64_t* q4_direct_blobs = nullptr;
++    int32_t* q4_direct_bounds = nullptr;
++    bool q4_direct_unavailable = false;
++    bool q4_direct_logged = false;
++#endif
+     void* fr_scr = nullptr;
+     int64_t fr_xq_rows = 0;
+     // OWN-I8 (STRATA_EXPERT_I8=1, native_expert_i8): kI8RecBytes of device memory - the group tables of one launch (blob pointers, row bounds, the
+@@ -1853,6 +1868,10 @@
+     if (impl_->copy) cudaStreamDestroy(impl_->copy);
+     if (impl_->fr_xq) cudaFree(impl_->fr_xq);
+     if (impl_->fr_rec) cudaFree(impl_->fr_rec);
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++    if (impl_->q4_direct_blobs) cudaFree(impl_->q4_direct_blobs);
++    if (impl_->q4_direct_bounds) cudaFree(impl_->q4_direct_bounds);
++#endif
+     if (impl_->fr_scr) cudaFree(impl_->fr_scr);
+     if (impl_->i8_rec) cudaFree(impl_->i8_rec);
+     if (impl_->kv_copy) cudaStreamDestroy(impl_->kv_copy);
+@@ -7479,6 +7498,85 @@
+                             m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
+                             return true;
+                         };
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++                        static const bool direct_qwen4_enabled = [] {
++                            const char* option = std::getenv("TINYSTRATA_QWEN4_DIRECT_F16_PREFILL");
++                            return option == nullptr || std::strcmp(option, "0") != 0;
++                        }();
++                        const bool try_direct_qwen4 =
++                            direct_qwen4_enabled && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0 &&
++                            T <= 1024 && !use_mmq && !stream_all && !i8_l && !fz_staged && !fused_l &&
++                            !m.pp && lay.native && !had_gu && !had_d && layer_res &&
++                            rows_cpu == 0 && rows_local == T * K && order_peer.empty() && m.group_cap == 0 &&
++#if STRATA_EXPERT_NIBBLE_BUILT
++                            !nib_l.on &&
++#endif
++                            !m.q4_direct_unavailable;
++                        const auto direct_qwen4_run = [&](size_t first, size_t last) -> bool {
++                            namespace KQ = strata::kernels;
++                            const auto& f = lay.fmt[(size_t) l];
++                            const size_t gu_row = KQ::iq_row_bytes(f.gu_type, N);
++                            const size_t down_row = KQ::iq_row_bytes(f.d_type, kFF);
++                            if (f.tail_off || f.n_embd != N || f.n_ff != kFF || f.gu_row != gu_row || f.d_row != down_row ||
++                                f.up_off != kFF * gu_row || f.down_off != 2 * f.up_off ||
++                                f.bytes != f.down_off + N * down_row ||
++                                !KQ::supports_qwen4_expert_f16_direct(f.gu_type, kFF2, N) ||
++                                !KQ::supports_qwen4_expert_f16_direct(f.d_type, N, kFF))
++                                return false;
++
++                            std::array<uint64_t, 256> blobs;
++                            std::array<int32_t, 257> bounds;
++                            const size_t experts = last - first;
++                            if (experts > blobs.size()) return false;
++                            int32_t end = m.off[(size_t) order[first]];
++                            if (end < 0) return false;
++                            int32_t max_rows = 0;
++                            for (size_t i = 0; i < experts; ++i) {
++                                const int e = order[first + i];
++                                const int32_t rows = m.cnt[(size_t) e];
++                                if (m.off[(size_t) e] != end || rows <= 0) return false;
++                                blobs[i] = reinterpret_cast<uint64_t>(m.cache->device_slot(layer_res[e]));
++                                bounds[i] = end;
++                                end += rows;
++                                max_rows = std::max(max_rows, rows);
++                            }
++                            if (end > rows_local) return false;
++                            bounds[experts] = end;
++                            if (!m.q4_direct_blobs) {
++                                if (!KQ::prepare_qwen4_expert_f16_direct() ||
++                                    cudaMalloc(reinterpret_cast<void**>(&m.q4_direct_blobs), sizeof(blobs)) != cudaSuccess ||
++                                    cudaMalloc(reinterpret_cast<void**>(&m.q4_direct_bounds), sizeof(bounds)) != cudaSuccess) {
++                                    (void) cudaGetLastError();
++                                    if (m.q4_direct_blobs) {
++                                        cudaFree(m.q4_direct_blobs);
++                                        m.q4_direct_blobs = nullptr;
++                                    }
++                                    m.q4_direct_unavailable = true;
++                                    return false;
++                                }
++                            }
++                            if (m.up_ring.h2d(m.q4_direct_blobs, blobs.data(), experts * sizeof(blobs[0]), m.cs) != cudaSuccess ||
++                                m.up_ring.h2d(m.q4_direct_bounds, bounds.data(), (experts + 1) * sizeof(bounds[0]), m.cs) != cudaSuccess)
++                                return false;
++                            pt.mark(kPfGemmGU, cs);
++                            if (!KQ::qwen4_expert_f16_direct(
++                                    f.gu_type, m.q4_direct_blobs, 0, kFF2, N, m.Xs, m.q4_direct_bounds,
++                                    (int) experts, max_rows, m.GU, m.cs))
++                                return false;
++                            const int64_t begin = bounds[0];
++                            swiglu_split_f16(m.GU + begin * kFF2, m.Hh + begin * kFF, end - begin, kFF, false, m.cs);
++                            pt.mark(kPfGemmD, cs);
++                            if (!KQ::qwen4_expert_f16_direct(
++                                    f.d_type, m.q4_direct_blobs, f.down_off, N, kFF, m.Hh, m.q4_direct_bounds,
++                                    (int) experts, max_rows, m.Dm, m.cs))
++                                return false;
++                            if (!m.q4_direct_logged) {
++                                std::fprintf(stderr, "strata prefill: direct quantized Qwen4 Expert FP16 resident runs\n");
++                                m.q4_direct_logged = true;
++                            }
++                            return true;
++                        };
++#endif
+                         if (ws_layer) {
+                             // STRATA_MMQ_WS: the layer's gate/up in one launch, H of all its rows in one pass, its down
+                             // in one launch (no expert of the layer is staged or streamed: nothing to wait for or give
+@@ -7496,6 +7594,10 @@
+                         } else if (!stream_all) {
+                             size_t staged = 0;
+                             size_t pending = 0;
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++                            size_t direct_done_until = 0;
++                            size_t direct_tried_until = 0;
++#endif
+                             // P4-SMALL: the layer's tables from the routed experts' row bounds (absolute, uploaded above), once; every
+                             // batch of experts below reads its own experts' tiles out of them (the streamed path's fused::group, from bounds)
+                             if (fz_staged && !order.empty()) fused::group_bounds(m.bounds_dev, (int) order.size(), m.GU, m.cs);
+@@ -7520,6 +7622,20 @@
+                                 const int32_t e = order[j];
+                                 if (stage_of[j] < 0) {
+                                     ++stats_.experts_resident;
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++                                    if (j < direct_done_until) continue;
++                                    if (try_direct_qwen4 && !m.q4_direct_unavailable && j >= direct_tried_until) {
++                                        // Keep staged Experts on the original walk and constrain SwiGLU to the
++                                        // resident rows, whose gate and up are split rather than interleaved.
++                                        size_t last = j + 1;
++                                        while (last < order.size() && layer_res[order[last]] >= 0) ++last;
++                                        direct_tried_until = last;
++                                        if (last - j >= 4 && direct_qwen4_run(j, last)) {
++                                            direct_done_until = last;
++                                            continue;
++                                        }
++                                    }
++#endif
+                                     if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
+                                                  m.host_res[(size_t) l * m.g->n_expert + e])) return false;
+                                 } else {
