@@ -175,6 +175,8 @@ class TokenCountTests(unittest.TestCase):
 
     def test_model_switch_lease_and_profile_validation_apply(self):
         svc = self.svc
+        released = threading.Event()
+
         class Guard:
             busy = False
             leases = 0
@@ -187,6 +189,7 @@ class TokenCountTests(unittest.TestCase):
                     yield
                 finally:
                     self.leases -= 1
+                    released.set()
             def check_model(self, req):
                 if req.get("model") not in (None, svc.model, "profile-alias"):
                     raise ModelControlError(409, "model is not active")
@@ -194,6 +197,8 @@ class TokenCountTests(unittest.TestCase):
         code, body = self.post(self.req(model="profile-alias"))
         self.assertEqual(code, 200, body)
         self.assertEqual(body["model"], svc.model)
+        # The client can receive the response before the server releases the lease.
+        self.assertTrue(released.wait(timeout=3), "token count did not release the model-switch lease")
         self.assertEqual(guard.leases, 0)
         code, body = self.post(self.req(model="inactive"))
         self.assertEqual(code, 409, body)
