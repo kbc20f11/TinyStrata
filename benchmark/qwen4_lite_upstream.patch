@@ -1216,7 +1216,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
  namespace strata::prefill {
  namespace {
 
-@@ -1657,6 +1666,12 @@
+@@ -1657,6 +1666,13 @@
      // kernels' activations); fr_rec: one plan record per expert position of the layer; fr_scr: the grouped kernels' scratch.
      void* fr_xq = nullptr;
      uint8_t* fr_rec = nullptr;
@@ -1225,11 +1225,12 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 +    int32_t* q4_direct_bounds = nullptr;
 +    bool q4_direct_unavailable = false;
 +    bool q4_direct_logged = false;
++    bool q4_direct_stream_logged = false;
 +#endif
      void* fr_scr = nullptr;
      int64_t fr_xq_rows = 0;
      // OWN-I8 (STRATA_EXPERT_I8=1, native_expert_i8): kI8RecBytes of device memory - the group tables of one launch (blob pointers, row bounds, the
-@@ -1853,6 +1868,10 @@
+@@ -1853,6 +1869,10 @@
      if (impl_->copy) cudaStreamDestroy(impl_->copy);
      if (impl_->fr_xq) cudaFree(impl_->fr_xq);
      if (impl_->fr_rec) cudaFree(impl_->fr_rec);
@@ -1240,7 +1241,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      if (impl_->fr_scr) cudaFree(impl_->fr_scr);
      if (impl_->i8_rec) cudaFree(impl_->i8_rec);
      if (impl_->kv_copy) cudaStreamDestroy(impl_->kv_copy);
-@@ -7479,6 +7498,85 @@
+@@ -7479,6 +7499,99 @@
                              m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
                              return true;
                          };
@@ -1249,44 +1250,50 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 +                            const char* option = std::getenv("TINYSTRATA_QWEN4_DIRECT_F16_PREFILL");
 +                            return option == nullptr || std::strcmp(option, "0") != 0;
 +                        }();
++                        const bool qwen4_direct_chunk = stream_all ? (T >= 1024 && T <= 4096) : T <= 1024;
 +                        const bool try_direct_qwen4 =
-+                            direct_qwen4_enabled && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0 &&
-+                            T <= 1024 && !use_mmq && !stream_all && !i8_l && !fz_staged && !fused_l &&
++                            direct_qwen4_enabled && qwen4_direct_chunk &&
++                            std::strcmp(strata::core::kGeometryName, "q4_lite") == 0 &&
++                            !use_mmq && !i8_l && !fz_staged && !fused_l &&
 +                            !m.pp && lay.native && !had_gu && !had_d && layer_res &&
 +                            rows_cpu == 0 && rows_local == T * K && order_peer.empty() && m.group_cap == 0 &&
 +#if STRATA_EXPERT_NIBBLE_BUILT
 +                            !nib_l.on &&
 +#endif
 +                            !m.q4_direct_unavailable;
-+                        const auto direct_qwen4_run = [&](size_t first, size_t last) -> bool {
++                        enum class DirectRun { Declined, Computed, Failed };
++                        const auto direct_qwen4_run = [&](size_t first, size_t last) -> DirectRun {
 +                            namespace KQ = strata::kernels;
 +                            const auto& f = lay.fmt[(size_t) l];
 +                            const size_t gu_row = KQ::iq_row_bytes(f.gu_type, N);
 +                            const size_t down_row = KQ::iq_row_bytes(f.d_type, kFF);
-+                            if (f.tail_off || f.n_embd != N || f.n_ff != kFF || f.gu_row != gu_row || f.d_row != down_row ||
++                            const uintptr_t matrices = reinterpret_cast<uintptr_t>(m.Xs) | reinterpret_cast<uintptr_t>(m.GU) |
++                                                       reinterpret_cast<uintptr_t>(m.Hh) | reinterpret_cast<uintptr_t>(m.Dm);
++                            if (!m.Xs || !m.GU || !m.Hh || !m.Dm || (matrices & 15) ||
++                                f.tail_off || f.n_embd != N || f.n_ff != kFF || f.gu_row != gu_row || f.d_row != down_row ||
 +                                f.up_off != kFF * gu_row || f.down_off != 2 * f.up_off ||
 +                                f.bytes != f.down_off + N * down_row ||
 +                                !KQ::supports_qwen4_expert_f16_direct(f.gu_type, kFF2, N) ||
 +                                !KQ::supports_qwen4_expert_f16_direct(f.d_type, N, kFF))
-+                                return false;
++                                return DirectRun::Declined;
 +
 +                            std::array<uint64_t, 256> blobs;
 +                            std::array<int32_t, 257> bounds;
 +                            const size_t experts = last - first;
-+                            if (experts > blobs.size()) return false;
++                            if (experts > blobs.size()) return DirectRun::Declined;
 +                            int32_t end = m.off[(size_t) order[first]];
-+                            if (end < 0) return false;
++                            if (end < 0) return DirectRun::Declined;
 +                            int32_t max_rows = 0;
 +                            for (size_t i = 0; i < experts; ++i) {
 +                                const int e = order[first + i];
 +                                const int32_t rows = m.cnt[(size_t) e];
-+                                if (m.off[(size_t) e] != end || rows <= 0) return false;
++                                if (m.off[(size_t) e] != end || rows <= 0) return DirectRun::Declined;
 +                                blobs[i] = reinterpret_cast<uint64_t>(m.cache->device_slot(layer_res[e]));
 +                                bounds[i] = end;
 +                                end += rows;
 +                                max_rows = std::max(max_rows, rows);
 +                            }
-+                            if (end > rows_local) return false;
++                            if (end > rows_local) return DirectRun::Declined;
 +                            bounds[experts] = end;
 +                            if (!m.q4_direct_blobs) {
 +                                if (!KQ::prepare_qwen4_expert_f16_direct() ||
@@ -1298,35 +1305,43 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 +                                        m.q4_direct_blobs = nullptr;
 +                                    }
 +                                    m.q4_direct_unavailable = true;
-+                                    return false;
++                                    return DirectRun::Declined;
 +                                }
 +                            }
-+                            if (m.up_ring.h2d(m.q4_direct_blobs, blobs.data(), experts * sizeof(blobs[0]), m.cs) != cudaSuccess ||
-+                                m.up_ring.h2d(m.q4_direct_bounds, bounds.data(), (experts + 1) * sizeof(bounds[0]), m.cs) != cudaSuccess)
-+                                return false;
++                            const auto fail = [&](const char* operation, cudaError_t status = cudaSuccess) {
++                                err = operation;
++                                const auto drained = cudaStreamSynchronize(m.cs);
++                                if (status == cudaSuccess) status = drained;
++                                if (status != cudaSuccess) err += std::string(": ") + cudaGetErrorString(status);
++                                return DirectRun::Failed;
++                            };
++                            auto status = m.up_ring.h2d(m.q4_direct_blobs, blobs.data(), experts * sizeof(blobs[0]), m.cs);
++                            if (status == cudaSuccess)
++                                status = m.up_ring.h2d(m.q4_direct_bounds, bounds.data(), (experts + 1) * sizeof(bounds[0]), m.cs);
++                            if (status != cudaSuccess) return fail("prefill: Qwen4 resident Expert metadata upload", status);
 +                            pt.mark(kPfGemmGU, cs);
 +                            if (!KQ::qwen4_expert_f16_direct(
 +                                    f.gu_type, m.q4_direct_blobs, 0, kFF2, N, m.Xs, m.q4_direct_bounds,
 +                                    (int) experts, max_rows, m.GU, m.cs))
-+                                return false;
++                                return fail("prefill: Qwen4 direct Expert gate/up launch");
 +                            const int64_t begin = bounds[0];
 +                            swiglu_split_f16(m.GU + begin * kFF2, m.Hh + begin * kFF, end - begin, kFF, false, m.cs);
 +                            pt.mark(kPfGemmD, cs);
 +                            if (!KQ::qwen4_expert_f16_direct(
 +                                    f.d_type, m.q4_direct_blobs, f.down_off, N, kFF, m.Hh, m.q4_direct_bounds,
 +                                    (int) experts, max_rows, m.Dm, m.cs))
-+                                return false;
++                                return fail("prefill: Qwen4 direct Expert down launch");
 +                            if (!m.q4_direct_logged) {
 +                                std::fprintf(stderr, "strata prefill: direct quantized Qwen4 Expert FP16 resident runs\n");
 +                                m.q4_direct_logged = true;
 +                            }
-+                            return true;
++                            return DirectRun::Computed;
 +                        };
 +#endif
                          if (ws_layer) {
                              // STRATA_MMQ_WS: the layer's gate/up in one launch, H of all its rows in one pass, its down
                              // in one launch (no expert of the layer is staged or streamed: nothing to wait for or give
-@@ -7496,6 +7594,10 @@
+@@ -7496,6 +7609,10 @@
                          } else if (!stream_all) {
                              size_t staged = 0;
                              size_t pending = 0;
@@ -1337,7 +1352,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                              // P4-SMALL: the layer's tables from the routed experts' row bounds (absolute, uploaded above), once; every
                              // batch of experts below reads its own experts' tiles out of them (the streamed path's fused::group, from bounds)
                              if (fz_staged && !order.empty()) fused::group_bounds(m.bounds_dev, (int) order.size(), m.GU, m.cs);
-@@ -7520,6 +7622,20 @@
+@@ -7520,6 +7637,22 @@
                                  const int32_t e = order[j];
                                  if (stage_of[j] < 0) {
                                      ++stats_.experts_resident;
@@ -1349,7 +1364,9 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 +                                        size_t last = j + 1;
 +                                        while (last < order.size() && layer_res[order[last]] >= 0) ++last;
 +                                        direct_tried_until = last;
-+                                        if (last - j >= 4 && direct_qwen4_run(j, last)) {
++                                        const auto direct = last - j >= 4 ? direct_qwen4_run(j, last) : DirectRun::Declined;
++                                        if (direct == DirectRun::Failed) return false;
++                                        if (direct == DirectRun::Computed) {
 +                                            direct_done_until = last;
 +                                            continue;
 +                                        }
@@ -1358,3 +1375,44 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                                      if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
                                                   m.host_res[(size_t) l * m.g->n_expert + e])) return false;
                                  } else {
+@@ -7558,6 +7691,9 @@
+                                     if (!defer) give_back(consumed);
+                                 }
+                             };
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++                            size_t direct_tried_until = 0;
++#endif
+                             for (size_t j = 0; j < order.size(); ++j) {
+                                 const int32_t e = order[j];
+                                 release_to(e);
+@@ -7578,6 +7714,30 @@
+                                                            : (m.pp && m.pp->peer ? m.pp->peer->slot_ptr(l, e) : nullptr);   // over the cap: P2P
+                                     if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
+                                     ++stats_.experts_resident;
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++                                    if (try_direct_qwen4 && !m.q4_direct_unavailable && r0 && j >= direct_tried_until) {
++                                        // Even an unrouted ring entry has to be retired by release_to().
++                                        // Batch only resident experts before the next ring entry.
++                                        const int32_t next_ring_expert = k < kend ? seq[k].e : m.g->n_expert;
++                                        size_t last = j + 1;
++                                        while (last < order.size() && order[last] < next_ring_expert &&
++                                               layer_res[order[last]] >= 0)
++                                            ++last;
++                                        direct_tried_until = last;
++                                        const auto direct = last - j >= 4 ? direct_qwen4_run(j, last) : DirectRun::Declined;
++                                        if (direct == DirectRun::Failed) return false;
++                                        if (direct == DirectRun::Computed) {
++                                            stats_.experts_resident += static_cast<int64_t>(last - j - 1);
++                                            if (!m.q4_direct_stream_logged) {
++                                                std::fprintf(stderr, "strata prefill: direct Qwen4 Expert FP16 tiles for long resident runs\n");
++                                                m.q4_direct_stream_logged = true;
++                                            }
++                                            j = last - 1;
++                                            if (group_gather && gg_nslots == 0) give_back(consumed);
++                                            continue;
++                                        }
++                                    }
++#endif
+                                     if (!compute(j, bp, -1, r0 ? m.host_res[(size_t) l * m.g->n_expert + e] : -1)) return false;
+                                     if (group_gather && gg_nslots == 0) give_back(consumed);
+                                 }
