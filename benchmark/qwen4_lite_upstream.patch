@@ -1197,6 +1197,221 @@ diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_
  }  // namespace strata::kernels
  #else
  namespace strata::kernels {
+@@ -7980,3 +8018,214 @@
+ }
+ }  // namespace strata::kernels
+ #endif
++
++#if defined(__HIPCC__)
++// RDNA 4 routed Experts with one or two token tiles per WMMA wave.
++
++namespace strata::kernels {
++namespace {
++
++constexpr int kQwen4WmmaTile = 16;
++constexpr int kQwen4WaveSize = 32;
++constexpr int kQwen4WavesPerBlock = 4;
++constexpr int kQwen4WmmaThreads = kQwen4WaveSize * kQwen4WavesPerBlock;
++constexpr int kQwen4OutputTile = kQwen4WmmaTile * kQwen4WavesPerBlock;
++
++#if !defined(STRATA_HIP_GFX906) && STRATA_HIP_UNSLOTH_WMMA_GFX12
++using Qwen4Wmma = hip_unsloth::WmmaWave32<_Float16>;
++using Qwen4Fragment = Qwen4Wmma::frag_t;
++
++__device__ __forceinline__ Qwen4Fragment qwen4_signed_grid_fragment(uint32_t lo, uint32_t hi,
++                                                                   uint8_t signs, float scale) {
++    Qwen4Fragment result;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        result[j] = (_Float16)(scale * ((lo >> (8 * j)) & 255u) * ((signs & (1u << j)) ? -1.f : 1.f));
++        result[j + 4] = (_Float16)(scale * ((hi >> (8 * j)) & 255u) * ((signs & (16u << j)) ? -1.f : 1.f));
++    }
++    return result;
++}
++
++__device__ __forceinline__ Qwen4Fragment qwen4_weight_fragment(const block_iq3_xxs* blocks, int k) {
++    const auto& block = blocks[k / QK_K];
++    const int group = k % QK_K / 32;
++    const int sub = k % 32 / 8;
++    const uint16_t* packed = reinterpret_cast<const uint16_t*>(block.qs + QK_K / 4) + 2 * group;
++    const uint32_t aux = uint32_t(packed[0]) | (uint32_t(packed[1]) << 16);
++    const uint8_t signs = ksigns_iq2xs[(aux >> (7 * sub)) & 127u];
++    const float scale = __half2float(block.d) * (0.5f + (aux >> 28)) * 0.5f;
++    const uint8_t* q = block.qs + 8 * group + 2 * sub;
++    return qwen4_signed_grid_fragment(iq3xxs_grid[q[0]], iq3xxs_grid[q[1]], signs, scale);
++}
++
++__device__ __forceinline__ Qwen4Fragment qwen4_weight_fragment(const block_iq3_s* blocks, int k) {
++    const auto& block = blocks[k / QK_K];
++    const int group = k % QK_K / 32, sub = k % 32 / 8;
++    const uint32_t flags = block.qh[group] >> (2 * sub);
++    const uint8_t* q = block.qs + 8 * group + 2 * sub;
++    const uint32_t lo = q[0] | ((flags & 1u) << 8), hi = q[1] | ((flags & 2u) << 7);
++    const float scale = __half2float(block.d) * (1 + 2 * ((block.scales[group / 2] >> (4 * (group % 2))) & 15));
++    return qwen4_signed_grid_fragment(iq3s_grid[lo], iq3s_grid[hi], block.signs[4 * group + sub], scale);
++}
++
++__device__ __forceinline__ Qwen4Fragment qwen4_weight_fragment(const block_iq4_xs* blocks, int k) {
++    const auto& block = blocks[k / QK_K];
++    const int group = k % QK_K / 32;
++    const int scale_lo = (block.scales_l[group / 2] >> (4 * (group % 2))) & 15;
++    const int scale_hi = (block.scales_h >> (2 * group)) & 3;
++    const float scale = __half2float(block.d) * ((scale_lo | (scale_hi << 4)) - 32);
++    const uint8_t* q = block.qs + 16 * group + k % 16;
++    const int shift = k % 32 < 16 ? 0 : 4;
++    Qwen4Fragment result;
++#pragma unroll
++    for (int j = 0; j < 8; ++j) result[j] = (_Float16)(scale * kvalues_iq4nl[(q[j] >> shift) & 15]);
++    return result;
++}
++
++__device__ __forceinline__ Qwen4Fragment qwen4_weight_fragment(const block_q4_K* blocks, int k) {
++    const auto& block = blocks[k / QK_K];
++    const int group = k % QK_K / 32;
++    uint8_t scale_code, min_code;
++    get_scale_min_k4(group, block.scales, scale_code, min_code);
++    const float scale = __low2float(block.dm) * scale_code;
++    const float offset = __high2float(block.dm) * min_code;
++    const uint8_t* q = block.qs + 32 * (group / 2) + k % 32;
++    const int shift = (group % 2) * 4;
++    Qwen4Fragment result;
++#pragma unroll
++    for (int j = 0; j < 8; ++j) result[j] = (_Float16)(scale * ((q[j] >> shift) & 15) - offset);
++    return result;
++}
++#endif
++
++#if !defined(STRATA_HIP_GFX906) && STRATA_HIP_UNSLOTH_WMMA_GFX12
++__device__ __forceinline__ void qwen4_store_output(
++    float* y, int token, int end, int out, int tile_weight, int half, hip_unsloth::f32x8_t acc) {
++    if (token >= end) return;
++    float* token_out = y + size_t(token) * out + tile_weight;
++#pragma unroll
++    for (int i = 0; i < 8; ++i) token_out[hip_unsloth::wmma_d_row(i, half)] = acc[i];
++}
++#endif
++
++// Each Expert runs one warp per output tile. The paired version
++// reuses the dequantized operand for two independent 16-token tiles.
++template <typename Block, int TokenTiles>
++__global__ __launch_bounds__(kQwen4WmmaThreads) void qwen4_expert_f16_wmma(
++    const uint64_t* __restrict__ blobs, size_t offset, const _Float16* __restrict__ x,
++    const int32_t* __restrict__ bounds, int out, int k, float* __restrict__ y) {
++#if !defined(STRATA_HIP_GFX906) && STRATA_HIP_UNSLOTH_WMMA_GFX12
++    const int expert = blockIdx.z;
++    const int begin = bounds[expert];
++    const int end = bounds[expert + 1];
++    const int tile_token = begin + int(blockIdx.y) * kQwen4WmmaTile * TokenTiles;
++    const int wave = threadIdx.x / kQwen4WaveSize;
++    const int tile_weight = int(blockIdx.x) * kQwen4OutputTile + wave * kQwen4WmmaTile;
++    if (tile_token >= end || tile_weight >= out) return;
++
++    const int lane = threadIdx.x % kQwen4WaveSize;
++    const int row = lane % kQwen4WmmaTile;
++    const int half = lane / kQwen4WmmaTile;
++    const int token = tile_token + row;
++    const int weight = tile_weight + row;
++    const int lane_k = hip_unsloth::wmma_k_offset(half);
++    const auto* weights = reinterpret_cast<const Block*>(blobs[expert] + offset);
++    const auto* packed_row = weights + size_t(weight) * (k / QK_K);
++    const auto* activation = x + size_t(token < end ? token : tile_token) * k;
++    if constexpr (TokenTiles == 2) {
++        const int next_tile = tile_token + kQwen4WmmaTile;
++        // Uniform within each wave. A lone or final unpaired tile uses the original loop.
++        if (next_tile < end) {
++            const int next_token = next_tile + row;
++            const auto* next_activation = x + size_t(next_token < end ? next_token : next_tile) * k;
++            hip_unsloth::f32x8_t first{};
++            hip_unsloth::f32x8_t second{};
++            for (int col = 0; col < k; col += kQwen4WmmaTile) {
++                const auto a = qwen4_weight_fragment(packed_row, col + lane_k);
++                const auto b = Qwen4Wmma::load_frag(activation + col + lane_k);
++                const auto b_next = next_token < end
++                    ? Qwen4Wmma::load_frag(next_activation + col + lane_k) : Qwen4Wmma::zero_frag();
++                first = Qwen4Wmma::mma(a, b, first);
++                second = Qwen4Wmma::mma(a, b_next, second);
++            }
++            qwen4_store_output(y, token, end, out, tile_weight, half, first);
++            qwen4_store_output(y, next_token, end, out, tile_weight, half, second);
++            return;
++        }
++    }
++
++    hip_unsloth::f32x8_t accumulator{};
++    for (int col = 0; col < k; col += kQwen4WmmaTile) {
++        const auto a = qwen4_weight_fragment(packed_row, col + lane_k);
++        const auto b = token < end ? Qwen4Wmma::load_frag(activation + col + lane_k) : Qwen4Wmma::zero_frag();
++        accumulator = Qwen4Wmma::mma(a, b, accumulator);
++    }
++    qwen4_store_output(y, token, end, out, tile_weight, half, accumulator);
++#endif
++}
++
++}  // namespace
++
++bool prepare_qwen4_expert_f16_direct() {
++#if defined(STRATA_HIP_GFX906)
++    return false;
++#else
++    int device = 0;
++    cudaDeviceProp props{};
++    return cudaGetDevice(&device) == cudaSuccess && cudaGetDeviceProperties(&props, device) == cudaSuccess &&
++           gfx_arch_is_gfx12_wmma(props.gcnArchName) && props.warpSize == kQwen4WaveSize;
++#endif
++}
++
++bool supports_qwen4_expert_f16_direct(int type, int out, int k) {
++#if defined(STRATA_HIP_GFX906)
++    return false;
++#else
++    return out > 0 && out % kQwen4WmmaTile == 0 && k > 0 && k % QK_K == 0 &&
++           (type == 12 || type == 18 || type == 21 || type == 23);
++#endif
++}
++
++bool qwen4_expert_f16_direct(int type, const uint64_t* blobs, size_t offset, int out, int k, const void* x,
++                            const int32_t* bounds, int experts, int max_rows, float* y, void* stream) {
++    if (!blobs || !bounds || !x || !y || (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y)) % 16 != 0 ||
++        !supports_qwen4_expert_f16_direct(type, out, k) || experts <= 0 || experts > 256 || max_rows <= 0)
++        return false;
++    static const bool pair_tiles = [] {
++        const char* option = std::getenv("TINYSTRATA_QWEN4_DIRECT_HIP_TOKEN_TILES");
++        return option == nullptr || (option[0] == '2' && option[1] == '\0');
++    }();
++    const bool paired = pair_tiles && max_rows > kQwen4WmmaTile;
++    const int rows_per_block = paired ? 2 * kQwen4WmmaTile : kQwen4WmmaTile;
++    const auto blocks_y = (static_cast<uint64_t>(max_rows) + rows_per_block - 1) / rows_per_block;
++    if (blocks_y > 65535) return false;
++    if (paired) {
++        static const bool logged = [] {
++            std::fprintf(stderr, "strata prefill: RDNA4 direct Expert WMMA uses two token tiles when possible\n");
++            return true;
++        }();
++        (void)logged;
++    }
++    const dim3 grid((out - 1) / kQwen4OutputTile + 1, static_cast<unsigned>(blocks_y), experts);
++    const auto launch = [&](auto block) {
++        using Block = std::remove_pointer_t<decltype(block)>;
++        auto cs = static_cast<cudaStream_t>(stream);
++        if (paired)
++            qwen4_expert_f16_wmma<Block, 2><<<grid, kQwen4WmmaThreads, 0, cs>>>(
++                blobs, offset, static_cast<const _Float16*>(x), bounds, out, k, y);
++        else
++            qwen4_expert_f16_wmma<Block, 1><<<grid, kQwen4WmmaThreads, 0, cs>>>(
++                blobs, offset, static_cast<const _Float16*>(x), bounds, out, k, y);
++    };
++    switch (type) {
++        case 12: launch(static_cast<block_q4_K*>(nullptr)); break;
++        case 18: launch(static_cast<block_iq3_xxs*>(nullptr)); break;
++        case 21: launch(static_cast<block_iq3_s*>(nullptr)); break;
++        case 23: launch(static_cast<block_iq4_xs*>(nullptr)); break;
++        default: return false;
++    }
++    return cudaGetLastError() == cudaSuccess;
++}
++
++}  // namespace strata::kernels
++#endif
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
@@ -1204,7 +1419,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      return on;
  }
  }  // namespace
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +namespace strata::kernels {
 +bool prepare_qwen4_expert_f16_direct();
 +bool supports_qwen4_expert_f16_direct(int type, int out, int k);
@@ -1220,7 +1435,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      // kernels' activations); fr_rec: one plan record per expert position of the layer; fr_scr: the grouped kernels' scratch.
      void* fr_xq = nullptr;
      uint8_t* fr_rec = nullptr;
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +    uint64_t* q4_direct_blobs = nullptr;
 +    int32_t* q4_direct_bounds = nullptr;
 +    bool q4_direct_unavailable = false;
@@ -1234,29 +1449,49 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      if (impl_->copy) cudaStreamDestroy(impl_->copy);
      if (impl_->fr_xq) cudaFree(impl_->fr_xq);
      if (impl_->fr_rec) cudaFree(impl_->fr_rec);
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +    if (impl_->q4_direct_blobs) cudaFree(impl_->q4_direct_blobs);
 +    if (impl_->q4_direct_bounds) cudaFree(impl_->q4_direct_bounds);
 +#endif
      if (impl_->fr_scr) cudaFree(impl_->fr_scr);
      if (impl_->i8_rec) cudaFree(impl_->i8_rec);
      if (impl_->kv_copy) cudaStreamDestroy(impl_->kv_copy);
-@@ -7479,6 +7499,99 @@
+@@ -7479,6 +7499,123 @@
                              m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
                              return true;
                          };
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +                        static const bool direct_qwen4_enabled = [] {
 +                            const char* option = std::getenv("TINYSTRATA_QWEN4_DIRECT_F16_PREFILL");
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                            return option == nullptr || std::strcmp(option, "1") == 0;
++#else
 +                            return option == nullptr || std::strcmp(option, "0") != 0;
++#endif
 +                        }();
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                        static const bool trace_hip_direct = [] {
++                            const char* option = std::getenv("TINYSTRATA_QWEN4_DIRECT_F16_TRACE");
++                            return option != nullptr && std::strcmp(option, "1") == 0;
++                        }();
++                        int hip_direct_groups = 0;
++                        int64_t hip_direct_rows = 0;
++                        const bool qwen4_direct_chunk = T >= 128 && T <= 1024;
++                        // Routed CPU rows follow the local GPU prefix and have a separate completion path.
++                        const bool qwen4_direct_local_rows = rows_local > 0 && rows_local + rows_cpu == T * K;
++#else
 +                        const bool qwen4_direct_chunk = stream_all ? (T >= 1024 && T <= 4096) : T <= 1024;
++#endif
 +                        const bool try_direct_qwen4 =
 +                            direct_qwen4_enabled && qwen4_direct_chunk &&
 +                            std::strcmp(strata::core::kGeometryName, "q4_lite") == 0 &&
 +                            !use_mmq && !i8_l && !fz_staged && !fused_l &&
 +                            !m.pp && lay.native && !had_gu && !had_d && layer_res &&
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                            qwen4_direct_local_rows && order_peer.empty() && m.group_cap == 0 &&
++#else
 +                            rows_cpu == 0 && rows_local == T * K && order_peer.empty() && m.group_cap == 0 &&
++#endif
 +#if STRATA_EXPERT_NIBBLE_BUILT
 +                            !nib_l.on &&
 +#endif
@@ -1331,6 +1566,10 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
 +                                    f.d_type, m.q4_direct_blobs, f.down_off, N, kFF, m.Hh, m.q4_direct_bounds,
 +                                    (int) experts, max_rows, m.Dm, m.cs))
 +                                return fail("prefill: Qwen4 direct Expert down launch");
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                            ++hip_direct_groups;
++                            hip_direct_rows += end - begin;
++#endif
 +                            if (!m.q4_direct_logged) {
 +                                std::fprintf(stderr, "strata prefill: direct quantized Qwen4 Expert FP16 resident runs\n");
 +                                m.q4_direct_logged = true;
@@ -1341,22 +1580,22 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                          if (ws_layer) {
                              // STRATA_MMQ_WS: the layer's gate/up in one launch, H of all its rows in one pass, its down
                              // in one launch (no expert of the layer is staged or streamed: nothing to wait for or give
-@@ -7496,6 +7609,10 @@
+@@ -7496,6 +7633,10 @@
                          } else if (!stream_all) {
                              size_t staged = 0;
                              size_t pending = 0;
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +                            size_t direct_done_until = 0;
 +                            size_t direct_tried_until = 0;
 +#endif
                              // P4-SMALL: the layer's tables from the routed experts' row bounds (absolute, uploaded above), once; every
                              // batch of experts below reads its own experts' tiles out of them (the streamed path's fused::group, from bounds)
                              if (fz_staged && !order.empty()) fused::group_bounds(m.bounds_dev, (int) order.size(), m.GU, m.cs);
-@@ -7520,6 +7637,22 @@
+@@ -7520,6 +7661,22 @@
                                  const int32_t e = order[j];
                                  if (stage_of[j] < 0) {
                                      ++stats_.experts_resident;
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +                                    if (j < direct_done_until) continue;
 +                                    if (try_direct_qwen4 && !m.q4_direct_unavailable && j >= direct_tried_until) {
 +                                        // Keep staged Experts on the original walk and constrain SwiGLU to the
@@ -1375,21 +1614,21 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                                      if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
                                                   m.host_res[(size_t) l * m.g->n_expert + e])) return false;
                                  } else {
-@@ -7558,6 +7691,9 @@
+@@ -7558,6 +7715,9 @@
                                      if (!defer) give_back(consumed);
                                  }
                              };
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +                            size_t direct_tried_until = 0;
 +#endif
                              for (size_t j = 0; j < order.size(); ++j) {
                                  const int32_t e = order[j];
                                  release_to(e);
-@@ -7578,6 +7714,30 @@
+@@ -7578,12 +7738,42 @@
                                                             : (m.pp && m.pp->peer ? m.pp->peer->slot_ptr(l, e) : nullptr);   // over the cap: P2P
                                      if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
                                      ++stats_.experts_resident;
-+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_GPU_METAL)
++#if !defined(STRATA_GPU_METAL)
 +                                    if (try_direct_qwen4 && !m.q4_direct_unavailable && r0 && j >= direct_tried_until) {
 +                                        // Even an unrouted ring entry has to be retired by release_to().
 +                                        // Batch only resident experts before the next ring entry.
@@ -1416,3 +1655,15 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                                      if (!compute(j, bp, -1, r0 ? m.host_res[(size_t) l * m.g->n_expert + e] : -1)) return false;
                                      if (group_gather && gg_nslots == 0) give_back(consumed);
                                  }
+                             }
+                             release_to(m.g->n_expert);
+                         }
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                        if (trace_hip_direct && hip_direct_groups > 0)
++                            std::fprintf(stderr, "strata prefill: Qwen4 direct Expert FP16 groups=%d expert_rows=%lld backend=hip local_rows=%lld cpu_rows=%lld tokens=%lld\n",
++                                         hip_direct_groups, static_cast<long long>(hip_direct_rows),
++                                         static_cast<long long>(rows_local), static_cast<long long>(rows_cpu), static_cast<long long>(T));
++#endif
+                     }
+                     pt.mark(kPfCombine, cs);
+                     if (cpu_fut.valid()) {   // set_cpu_pool: the CPU's rows into Dm's tail, row_sd 1 (s_down is in them)
