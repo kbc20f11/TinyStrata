@@ -215,6 +215,17 @@ function projection(m,timeline){
  equal(body.textContent,'TWO','lazy open renders only the selected post-tool thought');
  ok(!body.dataset.pending,'lazy thought is marked rendered');
  equal(node.dataset.touched,'1','explicit toggle keeps reader control over collapse');
+
+ const follows=[];f.ctx.scrollDown=force=>follows.push(force);
+ body.scrollHeight=900;body.scrollTop=40;
+ f.handlers.get('toggle')({target:node});
+ equal([body.scrollTop,follows.length],[40,0],'opening a completed thought keeps both reading positions');
+ f.ctx.busy={msg:m,outputPhase:'reasoning'};node.dataset.reasoningActive='true';
+ f.handlers.get('toggle')({target:node});
+ equal([body.scrollTop,...follows],[900,true],'opening a live thought reveals its newest text in the chat');
+ body.scrollTop=60;node._auto=true;
+ f.handlers.get('toggle')({target:node});
+ equal([body.scrollTop,follows.length],[900,1],'automatically opened thought follows internally without overriding the chat reading position');
 }
 
 console.log(`PASS ${checks} reasoning chronology checks`);

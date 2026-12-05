@@ -2596,10 +2596,12 @@ function onTool(m, x) {
 // A single decorative block follows the real DOM insertion point. Keeping it
 // out of text nodes preserves copying and lets Markdown keep its normal layout.
 let terminalCursorRoot = null, terminalCursorElement = null, terminalCursorFrame = 0;
+let terminalCursorNestedHost = null;
 const terminalCursorResize = typeof ResizeObserver === "function" ? new ResizeObserver(queueTerminalCursor) : null;
 function clearTerminalCursor(scope = null) {
-  if (scope && terminalCursorRoot && !scope.contains(terminalCursorRoot)) return;
+  if (scope && terminalCursorRoot?.isConnected && !scope.contains(terminalCursorRoot)) return;
   terminalCursorRoot = null;
+  terminalCursorNestedHost = null;
   terminalCursorResize?.disconnect();
   if (terminalCursorFrame) cancelAnimationFrame(terminalCursorFrame);
   terminalCursorFrame = 0;
@@ -2661,13 +2663,21 @@ function positionTerminalCursor() {
   terminalCursorElement.style.left = `${rect.left - bounds.left + host.scrollLeft - host.clientLeft}px`;
   terminalCursorElement.style.top = `${rect.top - bounds.top + host.scrollTop - host.clientTop}px`;
   terminalCursorElement.style.fontSize = getComputedStyle(textElement).fontSize;
-  host.appendChild(terminalCursorElement);
-  if (host !== root) terminalCursorResize?.observe(host);
+  if (terminalCursorElement.parentNode !== host) host.appendChild(terminalCursorElement);
+  const nestedHost = host === root ? null : host;
+  if (nestedHost !== terminalCursorNestedHost) {
+    if (terminalCursorNestedHost) terminalCursorResize?.unobserve(terminalCursorNestedHost);
+    terminalCursorNestedHost = nestedHost;
+    if (nestedHost) terminalCursorResize?.observe(nestedHost);
+  }
 }
 function setTerminalCursor(root) {
-  if (terminalCursorRoot !== root) terminalCursorResize?.disconnect();
-  terminalCursorRoot = root;
-  terminalCursorResize?.observe(root);
+  if (terminalCursorRoot !== root) {
+    terminalCursorResize?.disconnect();
+    terminalCursorNestedHost = null;
+    terminalCursorRoot = root;
+    terminalCursorResize?.observe(root);
+  }
   positionTerminalCursor();
   if (!root.isConnected) queueTerminalCursor();
 }
@@ -2678,12 +2688,16 @@ document.fonts?.addEventListener("loadingdone", queueTerminalCursor);
 
 function updateAssistant(el, m, streaming) {
   const readingScroll = readingToolOutput ? $("chat-scroll").scrollTop : null;
+  const thinkingNow = reasoningActive(m, streaming);
+  const previousThought = el.querySelector('details.think[open][data-reasoning-active="true"] .thinking');
+  // Take the reading position before appending the frame's new text.
+  const followThought = previousThought &&
+    previousThought.scrollHeight - previousThought.clientHeight - previousThought.scrollTop <= 2;
   // Reparenting the first thought into its timeline can reset native selection
   // even when its exact details/Text nodes survive. Restore those same nodes.
   const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
   const selected = selection && el.contains(selection.anchorNode) && el.contains(selection.focusNode)
     ? {anchor: selection.anchorNode, anchorOffset: selection.anchorOffset, focus: selection.focusNode, focusOffset: selection.focusOffset} : null;
-  clearTerminalCursor(el);
   const activeStream = streaming && !m.error && !m.stopped;
   const summary = el.querySelector(".context-summary");
   summary.hidden = !m.compaction;
@@ -2694,7 +2708,7 @@ function updateAssistant(el, m, streaming) {
     summary.setAttribute("aria-label", tr("context.summary", "Conversation summary"));
   }
   const det = el._primaryThought || (el._primaryThought = el.querySelector("details.think"));
-  const timeline = reasoningTimeline(m), thinkingNow = reasoningActive(m, streaming);
+  const timeline = reasoningTimeline(m);
   const bubble = el.querySelector(".st-bubble");
   if (timeline) det.hidden = true;
   else {
@@ -2719,8 +2733,17 @@ function updateAssistant(el, m, streaming) {
   for (const button of bubble.querySelectorAll("[data-code-copy], [data-preview-toggle], [data-preview-scripts]"))
     if (button.disabled !== !!streaming) button.disabled = !!streaming;
   const activeThought = timeline ? bubble.querySelector('details.think[data-reasoning-active="true"]') : det;
-  if (thinkingNow) { if (activeThought?.open) setTerminalCursor(activeThought.querySelector(".thinking")); }
+  const thoughtBody = thinkingNow && activeThought?.open ? activeThought.querySelector(".thinking") : null;
+  if (!(selected && !selection.isCollapsed)) {
+    // The final thought text can arrive in the same frame as an answer or tool.
+    if (followThought && previousThought.closest("details").open && el.contains(previousThought))
+      previousThought.scrollTop = previousThought.scrollHeight;
+    if (thoughtBody && thoughtBody !== previousThought)
+      thoughtBody.scrollTop = thoughtBody.scrollHeight;
+  }
+  if (thoughtBody) setTerminalCursor(thoughtBody);
   else if (activeStream && busy?.msg === m && busy.outputPhase === "content" && m.text) setTerminalCursor(bubble);
+  else clearTerminalCursor(el);
   el.querySelector(".meta-text").textContent = m.stats ? "" : m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
   renderTerminalStats(el, m, streaming);
@@ -2827,6 +2850,14 @@ $("chat").addEventListener("click", (e) => {
   }
   const mc = e.target.closest("[data-msg-copy]");
   if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
+  const thoughtSummary = e.target.closest("details.think > summary");
+  if (thoughtSummary) {
+    // A stream update can arrive before the asynchronous native toggle event.
+    const details = thoughtSummary.parentElement;
+    details._auto = false;
+    details.dataset.touched = "1";
+    return;
+  }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
   const sum = e.target.closest(".tool-call > summary");
   if (sum) {
@@ -2848,8 +2879,11 @@ $("chat").addEventListener("toggle", (e) => {
   if (d.open && body.dataset.pending) { writeReasoningText(body, reasoningText(messages[+d.closest(".st-msg").dataset.i], d)); delete body.dataset.pending; }
   const m = messages[+d.closest(".st-msg").dataset.i];
   if (reasoningActive(m, true) && d.dataset.reasoningActive === "true") {
-    clearTerminalCursor(d.closest(".st-msg"));
-    if (d.open) setTerminalCursor(body);
+    if (d.open) {
+      body.scrollTop = body.scrollHeight;
+      if (!automatic) scrollDown(true);
+      setTerminalCursor(body);
+    } else clearTerminalCursor(d.closest(".st-msg"));
   }
 }, true);
 
