@@ -5284,14 +5284,10 @@ class Service:
         elif self.model == qwen4.MODEL:
             # Qwen4 places the answer immediately after the closing thought tag.
             reasoning_close = THINK_END
-        if budget and max_new and max_new > 0:
-            # #984: a budget at or near max_tokens never fires before the reply is cut off while still thinking, so
-            # it has no answer.  Close the thinking early enough to leave room for one.
-            reserve = min(max(ANSWER_RESERVE_MIN, max_new // 4), max_new // 2)
-            if budget > max_new - reserve:
-                print(f"[strata] thinking capped at {max_new - reserve} of max_tokens {max_new} to leave room for "
-                      f"the answer (budget {budget})", flush=True)
-                budget = max(1, max_new - reserve)
+        # A leading newline also prevents Qwen4's bare close from looking like a quoted tag
+        # when the last generated character was a quote or a backtick.
+        budget_close = "\n" + reasoning_close if reasoning_close == THINK_END else reasoning_close
+        budget_wrap, answer_reserve = reasoning_wrap, 0
         parser = InklingOutputParser(tools) if self.call_format == "inkling2" else OutputParser(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
                               call_format=self.call_format,
                               opened=(self.call_format == "gemma" and
@@ -5421,9 +5417,21 @@ class Service:
                                                  f"exceeds the context ({ctx}); requests are never truncated")
                             max_new = min(max_new, room)
                             max_new = self.fit_clover_preview(len(ids), max_new, ctx, allow_clamp=can_fit, req=sampling)
-                            if budget:
-                                reserve = min(max(ANSWER_RESERVE_MIN, max_new // 4), max_new // 2)
-                                budget = min(budget, max(1, max_new - reserve))
+                        if budget and max_new > 0:
+                            # Count the dialect's closing text and any forced tool opening against thinking,
+                            # so the answer keeps its reserve even after a context clamp.
+                            answer_reserve = min(max(ANSWER_RESERVE_MIN, max_new // 4), max_new // 2)
+                            thinking_room = max_new - answer_reserve
+                            suffix = force or ""
+                            closing_cost = len(self.tok.encode(budget_wrap + suffix, parse_special=True))
+                            if closing_cost >= thinking_room:
+                                budget_wrap = budget_close
+                                closing_cost = len(self.tok.encode(budget_wrap + suffix, parse_special=True))
+                            limit = max(1, thinking_room - closing_cost)
+                            if budget > limit:
+                                print(f"[strata] thinking capped at {limit} of max_tokens {max_new} to leave room for "
+                                      f"the answer (budget {budget})", flush=True)
+                                budget = limit
                     except BaseException:
                         if par:
                             with self.status_lock:
@@ -5637,15 +5645,18 @@ class Service:
                         # thinking ended, after the blank line the template puts before a call.
                         if wrap:
                             budget = st["thinking_budget"] = None
-                            text = reasoning_wrap + (force or "")
+                            text = budget_wrap + (force or "")
                         elif self.call_format == "inkling2":
                             text = force
                         elif self.call_format == "harmony":
                             text = "<|start|>assistant" + force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
-                        force = None
                         extra = self.tok.encode(text, parse_special=True)
+                        if wrap and budget_wrap != budget_close and max_new - n - len(extra) < answer_reserve:
+                            # A partial tag or UTF-8 sequence can delay reaching a clean stopping point.
+                            extra = self.tok.encode(budget_close + (force or ""), parse_special=True)
+                        force = None
                         if max_new - n - len(extra) < 1:
                             break                       # no room left to answer: "length", as without a budget
                         if wrap:
