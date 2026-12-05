@@ -125,5 +125,45 @@ class MarkdownCode(unittest.TestCase):
             self.assertEqual(calls, [("read", {"path": "a.txt"})])
 
 
+class JoinedCallAfterQuote(unittest.TestCase):
+    def each(self, text, finish="stop"):
+        tools = [{**TOOLS[0], "parameters": {**TOOLS[0]["parameters"], "required": ["path"]}}]
+        for piece in (1, 7, len(text)):
+            parser = OutputParser(tools=tools, stream_tools=True)
+            events = []
+            for i in range(0, len(text), piece):
+                events.extend(parser.feed(text[i:i + piece]))
+            self.assertFalse(any(e.kind.startswith("tool_") for e in events))
+            yield events + parser.finish(finish)
+
+    def test_natural_stop_after_joined_call(self):
+        thinking = 'Use the query "station height"'
+        for events in self.each(thinking + "</think>" + qwen("read", path="height.txt")):
+            calls = [(e.call.name, e.call.arguments) for e in events if e.kind == "tool_call"]
+            self.assertEqual(calls, [("read", {"path": "height.txt"})])
+            self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), thinking)
+
+    def test_examples_and_invalid_or_truncated_calls_remain_reasoning(self):
+        thinking = 'Use the query "station height"'
+        tail = "</think>" + qwen("read", path="height.txt")
+        cases = (
+            ('The example starts with "' + tail + '"', "stop"),
+            ('Example: `' + thinking + tail + '`', "stop"),
+            ("Example:\n\n```xml\n" + thinking + tail + "\n```", "stop"),
+            (thinking + r'\"' + tail, "stop"),
+            (thinking + tail + "\nMore reasoning.", "stop"),
+            (thinking + tail[:-4], "stop"),
+            (thinking + tail, "length"),
+            (thinking + "</think>" + qwen("unknown", path="height.txt"), "stop"),
+            (thinking + "</think>" + qwen("read"), "stop"),
+            (thinking + tail.replace("</function>", ""), "stop"),
+        )
+        for text, finish in cases:
+            with self.subTest(text=text, finish=finish):
+                for events in self.each(text, finish):
+                    self.assertFalse(any(e.kind.startswith("tool_") for e in events))
+                    self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), text)
+
+
 if __name__ == "__main__":
     unittest.main()

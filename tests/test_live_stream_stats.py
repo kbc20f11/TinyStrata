@@ -137,6 +137,18 @@ class StreamStatistics(unittest.TestCase):
         self.assertTrue(any(item['choices'][0]['delta'].get('reasoning_content') for item in chunks if item))
         self.assertTrue(any(item['choices'][0]['delta'].get('tool_calls') for item in chunks if item))
 
+    def test_joined_call_after_closing_quote_finishes_as_tool_calls(self):
+        tool = {'name': 'lookup', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}}}
+        thinking = 'Look up "station height"'
+        script = thinking + '</think><tool_call>\n<function=lookup>\n<parameter=query>height</parameter>\n</function>\n</tool_call>'
+        chunks, _, _ = self.run_chunks(script, thinking=True, tools=[tool])
+        choices = [item['choices'][0] for item in chunks if item and item['choices']]
+        deltas = [choice['delta'] for choice in choices]
+        self.assertEqual(''.join(delta.get('reasoning_content', '') for delta in deltas), thinking)
+        calls = [call['function'] for delta in deltas for call in delta.get('tool_calls', [])]
+        self.assertEqual(calls, [{'name': 'lookup', 'arguments': '{"query": "height"}'}])
+        self.assertEqual(choices[-1]['finish_reason'], 'tool_calls')
+
     def test_cancel_reports_only_observed_tokens(self):
         chunks, _, _ = self.run_chunks('long response text', cancel_at=5)
         stats = [item['strata_stats'] for item in chunks if item and 'strata_stats' in item]

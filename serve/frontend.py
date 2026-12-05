@@ -1508,6 +1508,20 @@ class OutputParser:
             return None
         return after[0] not in "\r\n"
 
+    def _joined_call_after_quote(self, i: int) -> bool | None:
+        """Qwen can end a quoted phrase and emit `</think><tool_call>` without a newline."""
+        after = self.buf[i + len(THINK_END):]
+        if not self.schemas or not (after.startswith(CALL_START) or CALL_START.startswith(after)):
+            return False
+        snap = self._snap()
+        self._track(self.buf[:i])
+        line = re.sub(r"\\.", " ", self.line)
+        closing_quote = line.endswith('"') and line.count('"') % 2 == 0 and not self._in_code()
+        self._restore(snap)
+        if not closing_quote:
+            return False
+        return True if after.startswith(CALL_START) else None
+
     def _release(self, deliver: bool) -> list[Event]:
         """Settle the calls waiting in self.pending: events for real calls, or all of it back as reasoning text."""
         out = []
@@ -1984,17 +1998,26 @@ class OutputParser:
             if self.state == "rcall":
                 # #804: a `<tool_call>` inside the reasoning, with tools declared.  It is held whole (never streamed
                 # as a call) until it ends: a declared name is then a tool call, anything else stays reasoning text.
-                body = self.buf[len(CALL_START):]
+                joined = self.buf.startswith(THINK_END)
+                start = len(CALL_START) + (len(THINK_END) if joined else 0)
+                body = self.buf[start:]
                 end, think = call_end(body, hold=False), body.find(THINK_END)
                 if end >= 0 and (think < 0 or think >= end):
                     call = None
                     try:
-                        name = body[:end].strip()[len("<function="):].split(">", 1)[0].strip()
-                        if name in self.schemas:
-                            call = parse_tool_call(body[:end], self.schemas.get(name))
+                        block = body[:end].strip()
+                        name = block[len(FUNC_START):].split(">", 1)[0].strip()
+                        schema = self.schemas.get(name)
+                        complete = block.startswith(FUNC_START) and block.endswith(FUNC_END)
+                        if schema is not None and (not joined or complete):
+                            call = parse_tool_call(body[:end], schema)
+                            if joined:
+                                required = (schema.get("parameters") or {}).get("required")
+                                if isinstance(required, list) and not all(key in call.arguments for key in required):
+                                    call = None
                     except ValueError:
                         pass
-                    raw = self.buf[:len(CALL_START) + end + len(CALL_END)]
+                    raw = self.buf[:start + end + len(CALL_END)]
                     if call is not None or self.pending:
                         self.pending.append([raw, call])    # settled by what follows it (see __init__)
                     else:
@@ -2003,7 +2026,7 @@ class OutputParser:
                     self.state = "reasoning"
                 elif think >= 0:                     # the thinking ended inside it: it never was a call
                     out += self._release(False)
-                    out.append(Event("reasoning", self._track(self.buf[:len(CALL_START) + think])))
+                    out.append(Event("reasoning", self._track(self.buf[:start + think])))
                     self.buf = body[think:]
                     self.state = "reasoning"
                 elif len(body) > RCALL_MAX:          # a tag in the prose that never closes: stop holding the thinking back
@@ -2056,7 +2079,18 @@ class OutputParser:
                         out.append(Event("reasoning", self._track(self.buf[:i])))
                         self.buf = self.buf[i:]
                     return out
-                if quoted:                           # #537: a quoted `</think>` is reasoning text
+                if quoted:
+                    joined = self._joined_call_after_quote(i)
+                    if joined is not False:
+                        if i:
+                            out.append(Event("reasoning", self._track(self.buf[:i])))
+                            self.buf = self.buf[i:]
+                        if joined is None:
+                            return out
+                        # Use the reasoning lookahead so partial, invalid or quoted calls stay text.
+                        self.state = "rcall"
+                        continue
+                    # #537: a quoted `</think>` is reasoning text.
                     out.append(Event("reasoning", self._track(self.buf[:i + len(THINK_END)])))
                     self.buf = self.buf[i + len(THINK_END):]
                     continue
