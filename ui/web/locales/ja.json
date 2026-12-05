@@ -686,7 +686,7 @@
   "thinking.on": "オン",
   "thinking.minimal": "最小",
   "thinking.alwaysOn": "常にオン",
-  "thinking.high": "高 (xhigh)",
+  "thinking.high": "極高(xhigh)",
   "models.selectModel": "モデルを選択",
   "models.downloadFirst": "モデル管理からモデルをダウンロードしてください",
   "metrics.sharedRam": "GPU共有RAM",
