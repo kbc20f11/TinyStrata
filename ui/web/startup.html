@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#040b08">
+<title>TinyStrata</title>
+<link rel="icon" href="/web/terminal-logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/web/tokens.css">
+<link rel="stylesheet" href="/web/terminal-theme.css">
+<link rel="stylesheet" href="/web/startup.css">
+<script>
+  let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  try {
+    const saved = JSON.parse(localStorage.getItem("strata.themeMode"));
+    if (saved === "light" || saved === "dark") theme = saved;
+  } catch (_) {}
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#040b08" : "#fafbf8";
+</script>
+<script src="/web/i18n.js" defer></script>
+<script src="/web/startup.js" defer></script>
+</head>
+<body>
+  <main class="startup-card" aria-labelledby="startup-status">
+    <img class="startup-logo" src="/web/terminal-logo.svg" width="40" height="40" alt="">
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <div class="startup-heading">
+        <span id="startup-indicator" class="startup-indicator" aria-hidden="true"></span>
+        <h1 id="startup-status">TinyStrataを起動しています…</h1>
+      </div>
+      <p id="startup-detail" hidden></p>
+    </div>
+    <button class="startup-action" id="startup-retry" type="button" hidden>再試行</button>
+  </main>
+</body>
+</html>

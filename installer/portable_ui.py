@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-import msvcrt
 import os
 from pathlib import Path
 import subprocess
 import sys
-import webbrowser
 
 
 APP = Path(__file__).resolve().parent
@@ -16,26 +13,10 @@ ROOT = APP.parent
 WORK = ROOT / "TinyStrata-work"
 sys.path.insert(0, str(APP))
 
-from ui.launch import (Launcher, matching_ui_process, port_number, port_occupied,
+from ui.launch import (Launcher, launch_lock, matching_ui_process, port_number, port_occupied,
                        process_started, read_json, request_json, stop_owned_ui,
                        windows_ui_metadata)
 from ui.stdio import configure_utf8_stdio
-
-
-@contextmanager
-def launch_lock():
-    WORK.mkdir(parents=True, exist_ok=True)
-    with (WORK / ".tinystrata-ui-launch.lock").open("a+b") as stream:
-        stream.seek(0)
-        try:
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
-        except OSError as error:
-            raise RuntimeError("TinyStrata is already starting. Wait for the UI and try again.") from error
-        try:
-            yield
-        finally:
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def installed_backend():
@@ -142,27 +123,27 @@ def main():
     parser.add_argument("--api-port", type=port_number)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--stop", action="store_true")
+    parser.add_argument("--startup-retry", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.startup_retry and (not args.no_browser or args.stop):
+        parser.error("--startup-retry requires --no-browser and a normal startup")
     args.model_family = None
     os.environ.pop("STRATA_API_KEY", None)
     launcher = None
     try:
-        with launch_lock():
+        WORK.mkdir(parents=True, exist_ok=True)
+        with launch_lock(WORK / ".tinystrata-ui-launch.lock", wait=args.no_browser or args.stop) as acquired:
+            if not acquired:
+                if args.no_browser or args.stop:
+                    raise RuntimeError("TinyStrata is already starting. Wait for the UI and try again.")
+                return 0  # The first desktop launch owns the waiting page.
             args.backend = installed_backend()
             launcher = PortableLauncher(args)
             if args.stop:
                 launcher.stop()
                 return 0
             launcher.choose_ports(args)
-            launcher.ensure_api()
-            launcher.save_settings()
-            launcher.ensure_ui()
-            message = f"TinyStrata ready: {launcher.url} (API http://127.0.0.1:{launcher.api_port}/v1)"
-            launcher.log(message)
-            print(message, flush=True)
-            if not args.no_browser:
-                webbrowser.open(launcher.url)
-            return 0
+            return launcher.start(args, mode="portable")
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         message = f"TinyStrata UI: {error}"
         if launcher is not None:

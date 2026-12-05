@@ -22,7 +22,8 @@ PRIMP_VERSION = "2.0.2"
 # The published wheel omits the MIT notice. Copy its upstream notice from v2.0.2
 # (deedy5/primp at 5501d23b6b54d3c4eeb8a9fda58c1a98856e9236).
 PRIMP_LICENSE = "third_party/licenses/primp-MIT.txt"
-REQUIRED_UI = ("ui/server.py", "ui/web/index.html", "ui/requirements.txt")
+REQUIRED_UI = ("ui/server.py", "ui/startup.py", "ui/web/index.html", "ui/web/startup.html",
+               "ui/web/startup.css", "ui/web/startup.js", "ui/requirements.txt")
 REQUIRED_ARCHIVE = {
     "TinyStrata/portable_ui.py",
     "TinyStrata/ui/VERSION.json",

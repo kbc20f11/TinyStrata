@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 import http.client
 import json
@@ -23,6 +25,9 @@ PROFILES = {"qwen36": ("qwen3.6-35b-a3b", "config.json"),
             "inkling2": ("inkling-2-mini", "config-inkling2.json"),
             "qwen4": ("qwen4-35b-a3b", "config-qwen4.json")}
 MODELS = {model: family for family, (model, _) in PROFILES.items()}
+MODEL_LABELS = {"qwen36": "Qwen3.6", "qwen4": "Qwen4", "gemma4": "Gemma 4", "lfm2": "LFM2.5",
+                "clover": "Clover", "tiel": "Tiel Coder", "inkling2": "Inkling 2 Mini"}
+API_STARTUP_WAIT = 300
 FAMILY_ALIASES = {"tiel-coder": "tiel", "inkling-2-mini": "inkling2", "qwen4-35b-a3b": "qwen4"}
 INTEL_PROFILES = {"qwen36": ("b390-qwen36", "config-sycl.json", "server-state-sycl.json"),
                   "tiel": ("b390-tiel-coder", "config-tiel-coder-sycl.json", "server-state-tiel-coder-sycl.json"),
@@ -111,7 +116,7 @@ def available_default_family(runtime):
 
 
 UI_BACKEND_FILES = ("server.py", "launch.py", "stdio.py", "chat_history.py", "web_search.py", "tool_settings.py",
-                    "sandbox_runtime.py", "calculator.py", "web_page.py")
+                    "sandbox_runtime.py", "calculator.py", "web_page.py", "startup.py")
 
 
 def backend_revision(source):
@@ -132,6 +137,33 @@ def port_number(value):
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+@contextmanager
+def launch_lock(path, *, wait=False):
+    """Serialize startup from desktop shortcuts, headless callers and retries."""
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            lock = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            unlock = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            lock = lambda: fcntl.flock(stream.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            unlock = lambda: fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        try:
+            lock()
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            yield False
+        else:
+            try:
+                yield True
+            finally:
+                stream.seek(0)
+                unlock()
 
 
 def port_occupied(port):
@@ -371,6 +403,10 @@ class Launcher:
         self.python = self.runtime / ".venv" / "Scripts" / "python.exe"
         self.url = f"http://127.0.0.1:{self.port}"
         self._spawn_log_offsets = {}
+        self._startup_deadline = None
+        self._startup_api = None
+        self._startup_api_identity = None
+        self._startup_reason = None
 
     def log(self, message):
         with (self.state_dir / "launch.log").open("a", encoding="utf-8") as output:
@@ -484,14 +520,19 @@ class Launcher:
 
     def ensure_api(self, no_start=False):
         process = None
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + API_STARTUP_WAIT
         expected_model, _ = PROFILES[self.family]
         if port_occupied(self.api_port):
             try:
                 health = request_json(self.api_port, "/health")
             except Exception as error:
                 raise RuntimeError(f"API port {self.api_port} is occupied or unresponsive; it was left unchanged") from error
-            if not self.selected_api_identity(health):
+            # An existing API can be performing a user-requested model switch.
+            # Its current identity is still valid and chat can show that state.
+            identity = health
+            if isinstance(health, dict) and health.get("status") == "switching":
+                identity = {**health, "status": "ok"}
+            if not self.selected_api_identity(identity):
                 raise RuntimeError(f"API port {self.api_port} belongs to another application; it was left unchanged")
             if self.vision is not None:
                 current_family = MODELS[health["model"]]
@@ -508,17 +549,33 @@ class Launcher:
             # without downloaded weights. The UI leaves loading to the API's
             # usual authenticated requests; it never reads keys or POSTs /load.
             return
+        elif self.startup_api_running():
+            self.log("Waiting for the API process from the previous startup")
         else:
             if no_start:
                 raise RuntimeError(f"No TinyStrata API is running on port {self.api_port}; --no-api-start leaves it unchanged")
+            self._startup_reason = "configuration"
             config = profile_path(self.runtime, self.family, self.backend)
             if not self.creates_api_config and not config.is_file():
                 raise RuntimeError(f"Installed model configuration was not found: {config}. Run the installer first")
             self.prepare_api(config)
+            startup_phase = "starting"
+            if self._startup_deadline is not None:
+                prepared = read_json(config)
+                if not (prepared.get("model_bootstrap") or prepared.get("lazy_load")):
+                    startup_phase = "loading"
+            self._startup_reason = "api"
             process = self.spawn(None, ["-m", "serve.server", "--engine", "tinystrata", "--config", str(config),
                                  "--port", str(self.api_port), "--host", "127.0.0.1"], "api")
-            self.save_api_process(process, config)
-        while time.monotonic() < deadline:
+            self._startup_api = process
+            if process.poll() is None:
+                if self._startup_deadline is not None:
+                    if os.name == "nt":
+                        self._startup_api_identity = (process.pid, process_started(process.pid))
+                    self.publish_startup(startup_phase)
+                self.save_api_process(process, config)
+        long_wait_logged = False
+        while self._startup_deadline is not None or time.monotonic() < deadline:
             try:
                 health = request_json(self.api_port, "/health")
                 if not self.selected_api_identity(health):
@@ -534,10 +591,105 @@ class Launcher:
                 return
             except (OSError, ValueError, http.client.HTTPException):
                 pass
-            if process is not None and process.poll() is not None:
+            if (process is not None and process.poll() is not None or
+                    process is None and self._startup_api_identity and not self.startup_api_running()):
                 raise RuntimeError(f"TinyStrata exited before becoming ready; see {self.state_dir / 'api.stderr.log'}")
+            if not long_wait_logged and time.monotonic() >= deadline:
+                # Keep the lock and wait for this same API's startup watchdog.
+                # Returning early would let a retry spawn another GPU process
+                # while this one is still loading and has not bound its port.
+                self.log(f"Still waiting for the existing startup after {API_STARTUP_WAIT} seconds")
+                long_wait_logged = True
             time.sleep(.4)
-        raise RuntimeError(f"TinyStrata did not become ready within 300 seconds; see {self.state_dir / 'api.stderr.log'}")
+        raise RuntimeError(f"TinyStrata did not become ready within {API_STARTUP_WAIT} seconds; see {self.state_dir / 'api.stderr.log'}")
+
+    def publish_startup(self, phase, *, retry=None):
+        state = {"phase": phase, "port": self.port, "api_port": self.api_port,
+                 "model": MODEL_LABELS[self.family], "pid": os.getpid()}
+        if phase in ("starting", "loading"):
+            state["deadline"] = self._startup_deadline
+        if self._startup_api_identity and phase != "ready":
+            state["api_pid"], state["api_started"] = self._startup_api_identity
+        if phase == "failed" and self._startup_reason:
+            state["reason"] = self._startup_reason
+        if retry is not None:
+            state["retry"] = retry
+        self.write_state("startup.json", state)
+
+    def startup_api_running(self):
+        if self._startup_api is not None:
+            return self._startup_api.poll() is None
+        if self._startup_api_identity:
+            pid, started = self._startup_api_identity
+            try:
+                return process_started(pid) == started
+            except OSError:
+                return False
+        return False
+
+    def recover_startup_api(self):
+        if os.name != "nt":
+            return
+        try:
+            state = read_json(self.state_dir / "startup.json")
+            if (state["api_port"] == self.api_port and state["port"] == self.port and
+                    type(state["api_pid"]) is int and state["api_pid"] > 0 and isinstance(state["api_started"], str)):
+                self._startup_api_identity = (state["api_pid"], state["api_started"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        if not self.startup_api_running():
+            self._startup_api_identity = None
+
+    def start(self, args, *, mode):
+        no_start = getattr(args, "no_api_start", False)
+        retry = {"mode": mode}
+        if mode == "source":
+            for flag in ("model_family", "backend", "intel_profile", "vision", "no_api_start"):
+                if value := getattr(args, flag, None):
+                    retry["family" if flag == "model_family" else flag] = value
+
+        startup_retry = args.startup_retry
+        self.existing_ui()  # Refuse a foreign browser port before starting a model.
+        self.recover_startup_api()
+        if not startup_retry and (args.no_browser or no_start or port_occupied(self.api_port)):
+            self.ensure_api(no_start)
+            self.save_settings()
+            self.ensure_ui()
+            if not args.no_browser:
+                webbrowser.open(self.url)
+        else:
+            self._startup_deadline = time.time() + API_STARTUP_WAIT
+            self.publish_startup("starting")
+            opened = False
+            try:
+                self._startup_reason = "ui"
+                self.ensure_ui()
+                if not args.no_browser:
+                    opened = webbrowser.open(f"{self.url}/startup")
+                    if opened:
+                        self.log(f"Opened startup page in browser: {self.url}/startup")
+                self._startup_reason = "api"
+                self.ensure_api(no_start)
+                self._startup_reason = "settings"
+                self.save_settings()
+                self.publish_startup("ready")
+            except Exception as error:
+                can_retry = not self.startup_api_running()
+                self.publish_startup("failed", retry=retry if can_retry else None)
+                if not opened:
+                    raise
+                # The waiting page already reports this failure. Keep launcher
+                # diagnostics without also displaying a native error dialog.
+                message = f"TinyStrata UI: {error}"
+                self.log(message)
+                print(message, file=sys.stderr, flush=True)
+                return 0
+            finally:
+                self._startup_deadline = None
+        message = f"TinyStrata ready: {self.url} (API http://127.0.0.1:{self.api_port}/v1)"
+        self.log(message)
+        print(message, flush=True)
+        return 0
 
     def selected_api_identity(self, health):
         if not api_identity(health):
@@ -708,7 +860,10 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
     parser.add_argument("--no-api-start", action="store_true", help="require an existing healthy API; never start it or force model loading")
     parser.add_argument("--configure-only", action="store_true", help="save selections without starting services or opening the browser")
+    parser.add_argument("--startup-retry", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.startup_retry and (not args.no_browser or args.configure_only):
+        parser.error("--startup-retry requires --no-browser and a normal startup")
     launcher = None
     try:
         source = args.source_dir.expanduser().resolve()
@@ -732,18 +887,12 @@ def main():
             launcher.save_settings()
             print(f"TinyStrata UI settings saved: {launcher.state_dir / 'settings.json'}")
             return 0
-        launcher.existing_ui()  # Refuse a foreign UI port before starting a model.
-        launcher.ensure_api(args.no_api_start)
-        # Preserve the verified API's current family and ports for a desktop
-        # retry even when only the UI helper fails to start.
-        launcher.save_settings()
-        launcher.ensure_ui()
-        message = f"TinyStrata ready: {launcher.url} (API http://127.0.0.1:{launcher.api_port}/v1)"
-        launcher.log(message)
-        print(message, flush=True)
-        if not args.no_browser:
-            webbrowser.open(launcher.url)
-        return 0
+        with launch_lock(launcher.state_dir / ".tinystrata-ui-launch.lock", wait=args.no_browser) as acquired:
+            if acquired:
+                return launcher.start(args, mode="source")
+            if args.no_browser:
+                raise RuntimeError("TinyStrata is already starting. Wait for the UI and try again.")
+            return 0  # The first desktop launch owns the waiting page.
     except Exception as error:
         message = f"TinyStrata UI: {error}"
         if launcher is not None:

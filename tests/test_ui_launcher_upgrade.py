@@ -452,6 +452,98 @@ class LauncherUpgradeTests(unittest.TestCase):
                          ("gemma4", 19192, 19193))
         browser.assert_not_called()
 
+    def test_cold_desktop_opens_wait_page_before_checking_api(self):
+        item = self.launcher
+        args = argparse.Namespace(no_browser=False, startup_retry=False)
+        events = []
+
+        def record_browser(url):
+            state = launch.read_json(item.state_dir / "startup.json")
+            self.assertEqual(state["phase"], "starting")
+            self.assertEqual((state["port"], state["api_port"], state["pid"]), (item.port, item.api_port, os.getpid()))
+            events.append(url)
+            return True
+
+        with mock.patch.object(item, "existing_ui"), \
+             mock.patch.object(item, "ensure_ui", side_effect=lambda: events.append("ui")), \
+             mock.patch.object(item, "ensure_api", side_effect=lambda _: events.append("api")), \
+             mock.patch.object(item, "save_settings", side_effect=lambda: events.append("settings")), \
+             mock.patch.object(launch, "port_occupied", return_value=False), \
+             mock.patch.object(launch.webbrowser, "open", side_effect=record_browser):
+            self.assertEqual(item.start(args, mode="portable"), 0)
+        self.assertEqual(events, ["ui", f"{item.url}/startup", "api", "settings"])
+        self.assertEqual(launch.read_json(item.state_dir / "startup.json")["phase"], "ready")
+
+    def test_warm_desktop_opens_chat_without_wait_page(self):
+        item = self.launcher
+        args = argparse.Namespace(no_browser=False, startup_retry=False)
+        with mock.patch.object(item, "existing_ui"), mock.patch.object(item, "ensure_ui"), \
+             mock.patch.object(item, "ensure_api"), mock.patch.object(item, "save_settings"), \
+             mock.patch.object(launch, "port_occupied", return_value=True), \
+             mock.patch.object(launch.webbrowser, "open") as browser:
+            self.assertEqual(item.start(args, mode="source"), 0)
+        browser.assert_called_once_with(item.url)
+        self.assertFalse((item.state_dir / "startup.json").exists())
+
+    def test_browser_reports_failure_and_retry_reuses_the_same_tab(self):
+        item = self.launcher
+        args = argparse.Namespace(no_browser=False, startup_retry=False, model_family="clover", vision="gpu")
+        with mock.patch.object(item, "existing_ui"), mock.patch.object(item, "ensure_ui"), \
+             mock.patch.object(item, "ensure_api", side_effect=RuntimeError("private diagnostic")), \
+             mock.patch.object(launch, "port_occupied", return_value=False), \
+             mock.patch.object(launch.webbrowser, "open", return_value=True) as browser:
+            self.assertEqual(item.start(args, mode="source"), 0)
+        state = launch.read_json(item.state_dir / "startup.json")
+        self.assertEqual(state["phase"], "failed")
+        self.assertEqual(state["reason"], "api")
+        self.assertEqual(state["retry"], {"mode": "source", "family": "clover", "vision": "gpu"})
+        self.assertNotIn("private diagnostic", json.dumps(state))
+        browser.assert_called_once_with(f"{item.url}/startup")
+
+        args.no_browser = args.startup_retry = True
+        with mock.patch.object(item, "existing_ui"), mock.patch.object(item, "ensure_ui"), \
+             mock.patch.object(item, "ensure_api"), mock.patch.object(item, "save_settings"), \
+             mock.patch.object(launch.webbrowser, "open") as browser:
+            self.assertEqual(item.start(args, mode="source"), 0)
+        browser.assert_not_called()
+        self.assertEqual(launch.read_json(item.state_dir / "startup.json")["phase"], "ready")
+
+    def test_only_eager_api_start_publishes_model_loading(self):
+        item = self.launcher
+        config = launch.profile_path(item.runtime, item.family, item.backend)
+        config.parent.mkdir(parents=True)
+        health = {"status": "ok", "service": "tinystrata", "model": "clover-35b-a3b-preview", "loaded": False}
+        child = mock.Mock(pid=42)
+        child.poll.return_value = None
+        for settings, phase in [({}, "loading"), ({"model_bootstrap": True}, "starting"), ({"lazy_load": True}, "starting")]:
+            with self.subTest(settings=settings):
+                config.write_text(json.dumps(settings), encoding="utf-8")
+                item._startup_deadline = time.time() + 300
+                item._startup_api = item._startup_api_identity = None
+                with mock.patch.object(item, "prepare_api"), mock.patch.object(item, "spawn", return_value=child), \
+                     mock.patch.object(item, "save_api_process"), \
+                     mock.patch.object(item, "publish_startup") as publish, \
+                     mock.patch.object(launch, "process_started", return_value="test-started"), \
+                     mock.patch.object(launch, "port_occupied", return_value=False), \
+                     mock.patch.object(launch, "request_json", return_value=health):
+                    item.ensure_api()
+                    publish.assert_called_once_with(phase)
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup process identity")
+    def test_reattaches_after_launcher_exits_before_api_listens(self):
+        item = self.launcher
+        item.write_state("startup.json", {"phase": "loading", "port": item.port, "api_port": item.api_port,
+                                          "api_pid": 42, "api_started": "start-of-original-api"})
+        health = {"status": "ok", "service": "tinystrata", "model": "clover-35b-a3b-preview", "loaded": True}
+        with mock.patch.object(launch, "process_started", return_value="start-of-original-api") as started, \
+             mock.patch.object(launch, "port_occupied", return_value=False), \
+             mock.patch.object(launch, "request_json", return_value=health), \
+             mock.patch.object(item, "spawn") as spawn:
+            item.recover_startup_api()
+            item.ensure_api()
+        spawn.assert_not_called()
+        self.assertTrue(all(call == mock.call(42) for call in started.call_args_list))
+
     def test_health_reports_frozen_startup_revision(self):
         from ui import server
         with mock.patch.object(server, "backend_revision", return_value="startup-revision"):

@@ -21,6 +21,7 @@ from ui.chat_history import HistoryStore, handle_history
 from ui.calculator import calculate
 from ui.launch import backend_revision
 from ui.sandbox_runtime import RuntimeCache
+from ui.startup import StartupStatus
 from ui.tool_settings import ToolSettings
 from ui.web_search import SearchError, SearchService
 from ui.web_page import TIMEOUT as PAGE_TIMEOUT, PageError, PageService, WebRequestGate
@@ -58,6 +59,7 @@ class UIServer(ThreadingHTTPServer):
         self.web_gate = WebRequestGate()
         self.sandbox_runtime = RuntimeCache(self.data_dir / "python-runtime")
         super().__init__(("127.0.0.1", port), Handler)
+        self.startup = StartupStatus(ROOT, self.data_dir, self.server_port, api_port)
 
     def server_close(self):
         try:
@@ -108,6 +110,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.json_response(415, {"error": {"message": "Expected application/json"}})
                 return
             try:
+                if self.startup_status(path):
+                    return
                 if handle_history(self, path):
                     return
                 if self.local_tools(path):
@@ -152,6 +156,29 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+
+    def startup_status(self, path):
+        if path == "/local-ui/startup" and self.command in {"GET", "HEAD"}:
+            self.json_response(200, self.server.startup.status())
+            return True
+        if path != "/local-ui/startup/retry" or self.command != "POST":
+            return False
+        try:
+            if self.json_body(maximum=256):
+                raise ValueError("The retry request must be empty")
+        except ValueError as error:
+            self.json_response(400, {"error": {"message": str(error)}})
+            return True
+        try:
+            accepted = self.server.startup.retry()
+        except OSError:
+            self.json_response(503, {"error": {"message": "TinyStrata could not start again"}})
+        else:
+            if accepted:
+                self.json_response(202, {"phase": "starting"})
+            else:
+                self.json_response(409, {"error": {"message": "Retry is not available for this startup"}})
+        return True
 
     def json_body(self, maximum=131072):
         if self.headers.get("Transfer-Encoding", "identity").lower() != "identity":
@@ -270,6 +297,8 @@ class Handler(SimpleHTTPRequestHandler):
     def asset(self, path):
         if path == "/":
             relative = "index.html"
+        elif path == "/startup":
+            relative = "startup.html"
         elif path == "/sw.js":
             relative = "sw.js"       # Retire the earlier local chat UI's root worker.
         elif path.startswith("/web/"):
