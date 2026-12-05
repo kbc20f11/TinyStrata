@@ -7,15 +7,15 @@ only so the transfer protocol can be exercised with a local HTTP fixture.
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
-from io import BytesIO
-from itertools import islice
 import os
 from pathlib import Path
 import re
 import shutil
+from tempfile import SpooledTemporaryFile
 import threading
 import time
 from typing import Callable, Iterable
@@ -269,7 +269,8 @@ class FixedModelDownloader:
     """
 
     _ACTIVE = frozenset(("downloading", "verifying", "loading"))
-    _RANGE_BYTES = 32 * 1024 * 1024
+    _RANGE_BYTES = 128 * 1024 * 1024
+    _RANGE_BUFFER_BYTES = 4 * 1024 * 1024
     _RANGE_WORKERS = 4
     _PARALLEL_MIN_BYTES = 2 * 1024**3
     _PARALLEL_MIN_GAIN = 1.10
@@ -467,42 +468,56 @@ class FixedModelDownloader:
                 raise OSError("Model download ended early; retry to resume the retained partial file.")
         return time.perf_counter() - started
 
-    def _fetch_range(self, offset: int, end: int, stopped: threading.Event) -> bytes:
+    def _fetch_range(self, offset: int, end: int, output, stopped: threading.Event) -> None:
         self._check_cancelled()
         if stopped.is_set():
             raise _Cancelled()
-        with self._open_response(offset, end) as response, BytesIO() as output:
+        with self._open_response(offset, end) as response:
             _, size = self._response_bounds(response, offset, end)
             self._receive(response, output, size, stopped)
-            return output.getvalue()
 
     def _download_parallel(self, offset: int, stop: int) -> float:
         starts = iter(range(offset, stop, self._RANGE_BYTES))
         stopped = threading.Event()
         started = time.perf_counter()
         try:
-            with self.partial.open("ab") as output, ThreadPoolExecutor(
+            with self.partial.open("ab") as output, ExitStack() as buffers, ThreadPoolExecutor(
                     max_workers=self._RANGE_WORKERS, thread_name_prefix="model-range") as pool:
-                def submit(start):
-                    end = min(start + self._RANGE_BYTES, stop) - 1
-                    return pool.submit(self._fetch_range, start, end, stopped)
-
-                # Fetch ahead only this far. Write in offset order so every on-disk
-                # byte still forms a contiguous prefix, usable by the old resume path.
-                pending = deque(submit(start) for start in islice(starts, self._RANGE_WORKERS))
+                # A completed request frees a connection even if an earlier range is
+                # still coming in. Spool at most two ranges per connection to keep a
+                # slow range from blocking the queue or consuming large RAM buffers.
+                pending = deque()
+                active = set()
                 try:
-                    while pending:
+                    while True:
                         self._check_cancelled()
-                        block = pending.popleft().result()
-                        self._check_cancelled()
-                        output.write(block)
-                        del block
-                        start = next(starts, None)
-                        if start is not None:
-                            pending.append(submit(start))
+                        while len(active) < self._RANGE_WORKERS and len(pending) < 2 * self._RANGE_WORKERS:
+                            start = next(starts, None)
+                            if start is None:
+                                break
+                            end = min(start + self._RANGE_BYTES, stop) - 1
+                            buffer = buffers.enter_context(SpooledTemporaryFile(
+                                max_size=self._RANGE_BUFFER_BYTES, dir=self.directory))
+                            future = pool.submit(self._fetch_range, start, end, buffer, stopped)
+                            active.add(future)
+                            pending.append((future, buffer))
+                        if not active:
+                            break
+                        completed, _ = wait(active, return_when=FIRST_COMPLETED)
+                        active.difference_update(completed)
+                        # Append only complete, consecutive regions so .part remains
+                        # a durable prefix if this run is stopped or interrupted.
+                        while pending and pending[0][0].done():
+                            future, buffer = pending.popleft()
+                            future.result()
+                            self._check_cancelled()
+                            active.discard(future)
+                            buffer.seek(0)
+                            shutil.copyfileobj(buffer, output, self._chunk_size)
+                            buffer.close()
                 finally:
                     stopped.set()
-                    for future in pending:
+                    for future in active:
                         future.cancel()
         except Exception:
             # The live counter includes buffered ranges. After workers stop,
@@ -515,7 +530,11 @@ class FixedModelDownloader:
     def _transfer(self, offset: int) -> None:
         """Measure parallelism on useful bytes, then use the faster transport."""
         end = self.manifest.size
-        if end - offset < self._PARALLEL_MIN_BYTES:
+        remaining = end - offset
+        # One spooled range is briefly present in both files while it is appended.
+        # Leave the existing safety reserve intact when free space is tight.
+        if (remaining < self._PARALLEL_MIN_BYTES or shutil.disk_usage(self.directory).free <
+                remaining + self._reserve_bytes + self._RANGE_BYTES):
             self._download_single(offset)
             return
 

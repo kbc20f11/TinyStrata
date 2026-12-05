@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from serve.model_download import FixedModelDownloader, _Manifest, _RangeUnsuppor
 
 class SmallRanges(FixedModelDownloader):
     _RANGE_BYTES = 4096
+    _RANGE_BUFFER_BYTES = 1024
 
     def _transfer(self, offset):
         if self.manifest.size - offset < 2 * self._RANGE_BYTES:
@@ -31,6 +33,7 @@ class SmallRanges(FixedModelDownloader):
 
 class SmallAdaptive(FixedModelDownloader):
     _RANGE_BYTES = SmallRanges._RANGE_BYTES
+    _RANGE_BUFFER_BYTES = SmallRanges._RANGE_BUFFER_BYTES
     _PARALLEL_MIN_BYTES = 8 * _RANGE_BYTES
 
     def __init__(self, *args, **kwargs):
@@ -55,6 +58,7 @@ class RangeSource(ThreadingHTTPServer):
         self.bad_start = None
         self.bad_header = None
         self.hold_start = None
+        self.later_start = None
         self.release = threading.Event()
         self.later_served = threading.Event()
         self.requests = []
@@ -101,7 +105,8 @@ class RangeHandler(BaseHTTPRequestHandler):
             return
         with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.wfile.write(source.payload[start:end + 1])
-            if status == 206 and source.hold_start is not None and start > source.hold_start:
+            later_start = source.later_start if source.later_start is not None else source.hold_start
+            if status == 206 and later_start is not None and start > later_start:
                 source.later_served.set()
 
 
@@ -231,6 +236,20 @@ class ModelDownloadRanges(unittest.TestCase):
         self.assert_complete(download)
         self.assertCountEqual(self.source.requests, self.bounded_requests(prefix, len(self.payload)))
 
+    def test_slow_first_range_does_not_prevent_filling_later_connections(self):
+        download = self.downloader()
+        prefix = 163
+        download.partial.write_bytes(self.payload[:prefix])
+        self.source.hold_start = prefix
+        self.source.later_start = prefix + self.segment * SmallRanges._RANGE_WORKERS
+
+        download.start()
+        self.assertTrue(self.source.later_served.wait(3), self.source.requests)
+        self.assertEqual(download.partial.read_bytes(), self.payload[:prefix])
+        self.source.release.set()
+        self.assert_complete(download)
+        self.assertCountEqual(self.source.requests, self.bounded_requests(prefix, len(self.payload)))
+
     def test_bad_range_and_length_keep_prefix_for_retry(self):
         for bad_header in ("range", "length"):
             with self.subTest(bad_header=bad_header):
@@ -275,6 +294,14 @@ class ModelDownloadRanges(unittest.TestCase):
         download.start()
         self.assert_complete(download)
         self.assertEqual(self.source.requests, [f"bytes={prefix}-"])
+
+    def test_transfer_keeps_its_existing_space_reserve_on_a_tight_drive(self):
+        download = self.downloader(SmallAdaptive)
+        disk = SimpleNamespace(free=len(self.payload) + self.segment - 1)
+        with patch("serve.model_download.shutil.disk_usage", return_value=disk):
+            download.start()
+            self.assert_complete(download)
+        self.assertEqual(self.source.requests, [None])
 
     def test_adaptive_pilot_continues_on_parallel_only_for_a_meaningful_gain(self):
         prefix = 73
