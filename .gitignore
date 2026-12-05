@@ -71,6 +71,7 @@
 /tests/**
 !/tests/test_model_download_ranges.py
 !/tests/test_thinking_budget_reserve.py
+!/tests/test_parser_think_end_quotes.py
 !/tests/test_package_windows_api.py
 !/tests/test_qwen4_managed.py
 !/tests/test_qwen4_model_lifecycle.py

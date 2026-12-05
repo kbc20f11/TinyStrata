@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+import json
 import threading
 import unittest
 from unittest.mock import patch
@@ -137,17 +138,22 @@ class StreamStatistics(unittest.TestCase):
         self.assertTrue(any(item['choices'][0]['delta'].get('reasoning_content') for item in chunks if item))
         self.assertTrue(any(item['choices'][0]['delta'].get('tool_calls') for item in chunks if item))
 
-    def test_joined_call_after_closing_quote_finishes_as_tool_calls(self):
+    def test_call_after_closing_quote_finishes_as_tool_calls(self):
         tool = {'name': 'lookup', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}}}
         thinking = 'Look up "station height"'
-        script = thinking + '</think><tool_call>\n<function=lookup>\n<parameter=query>height</parameter>\n</function>\n</tool_call>'
-        chunks, _, _ = self.run_chunks(script, thinking=True, tools=[tool])
-        choices = [item['choices'][0] for item in chunks if item and item['choices']]
-        deltas = [choice['delta'] for choice in choices]
-        self.assertEqual(''.join(delta.get('reasoning_content', '') for delta in deltas), thinking)
-        calls = [call['function'] for delta in deltas for call in delta.get('tool_calls', [])]
-        self.assertEqual(calls, [{'name': 'lookup', 'arguments': '{"query": "height"}'}])
-        self.assertEqual(choices[-1]['finish_reason'], 'tool_calls')
+        wire_call = '<tool_call>\n<function=lookup>\n<parameter=query>height</parameter>\n</function>\n</tool_call>'
+        for preamble in ('', '登山口の標高を確認します。'):
+            with self.subTest(preamble=preamble):
+                script = thinking + '</think>' + preamble + wire_call
+                chunks, _, _ = self.run_chunks(script, thinking=True, tools=[tool])
+                choice = api.openai_collect(chunks)['choices'][0]
+                message = choice['message']
+                self.assertEqual(choice['finish_reason'], 'tool_calls')
+                self.assertEqual(message['reasoning_content'], thinking)
+                self.assertEqual(message['content'], preamble or None)
+                calls = [(fn['name'], json.loads(fn['arguments'])) for fn in
+                         (call['function'] for call in message['tool_calls'])]
+                self.assertEqual(calls, [('lookup', {'query': 'height'})])
 
     def test_cancel_reports_only_observed_tokens(self):
         chunks, _, _ = self.run_chunks('long response text', cancel_at=5)

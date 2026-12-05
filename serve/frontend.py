@@ -1496,31 +1496,47 @@ class OutputParser:
         return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
 
     def _quoted_think_end(self, i: int) -> bool | None:
-        """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
-        thinking: written right after a quote or backtick and followed by anything but a line break, as in `</think>`
-        or "</think>...".  The end of the thinking is followed by a line break.  None while the character after the
-        tag has not arrived."""
-        before = self.buf[i - 1] if i else self.line[-1:]
-        if before not in ('"', "'", "`"):
-            return False
+        """Tell a quoted tag from a real `</think>` even when Qwen writes an answer on the same line."""
+        # Adapted from Strata dd22221e6 and a2497178b (MIT, see NOTICE).
+        head = self.line + self.buf[:i]
+        before = head[-1:]
         after = self.buf[i + len(THINK_END):]
+        if before not in ('"', "'", "`"):
+            # A tag on its own line can be enclosed by a backtick span across lines.
+            if (head.rstrip().endswith("`") or not head.strip()) and (self.ticks + head.count("`")) % 2 == 1:
+                if not after.strip():
+                    return None
+                return after.lstrip().startswith("`")
+            return False
         if not after:
             return None
+        if after[0] == before:
+            return True
+        prev = head[-2:-1]
+        if prev and not prev.isspace() and prev not in "([{<=:,;":
+            if before == "`" or after[0] in "\r\n":
+                return False
+            # Keep an escaped quote or a quote in code from opening the answer or dispatching a tool.
+            quote_prefix = head[:-1]
+            if (len(quote_prefix) - len(quote_prefix.rstrip("\\"))) % 2:
+                return True
+            snap = self._snap()
+            self._track(self.buf[:i])
+            in_code = self._in_code()
+            self._restore(snap)
+            return in_code
         return after[0] not in "\r\n"
 
     def _joined_call_after_quote(self, i: int) -> bool | None:
-        """Qwen can end a quoted phrase and emit `</think><tool_call>` without a newline."""
-        after = self.buf[i + len(THINK_END):]
-        if not self.schemas or not (after.startswith(CALL_START) or CALL_START.startswith(after)):
-            return False
-        snap = self._snap()
-        self._track(self.buf[:i])
-        line = re.sub(r"\\.", " ", self.line)
-        closing_quote = line.endswith('"') and line.count('"') % 2 == 0 and not self._in_code()
-        self._restore(snap)
-        if not closing_quote:
-            return False
-        return True if after.startswith(CALL_START) else None
+        """Use the stricter call lookahead when a closing quote leads directly to a tool tag."""
+        before = self.buf[i - 1] if i else self.line[-1:]
+        if self.schemas and before in ('"', "'"):
+            after = self.buf[i + len(THINK_END):]
+            if after.startswith(CALL_START):
+                return True
+            if CALL_START.startswith(after):
+                return None
+        return False
 
     def _release(self, deliver: bool) -> list[Event]:
         """Settle the calls waiting in self.pending: events for real calls, or all of it back as reasoning text."""
@@ -2079,7 +2095,7 @@ class OutputParser:
                         out.append(Event("reasoning", self._track(self.buf[:i])))
                         self.buf = self.buf[i:]
                     return out
-                if quoted:
+                if not quoted:
                     joined = self._joined_call_after_quote(i)
                     if joined is not False:
                         if i:
@@ -2087,9 +2103,9 @@ class OutputParser:
                             self.buf = self.buf[i:]
                         if joined is None:
                             return out
-                        # Use the reasoning lookahead so partial, invalid or quoted calls stay text.
                         self.state = "rcall"
                         continue
+                if quoted:
                     # #537: a quoted `</think>` is reasoning text.
                     out.append(Event("reasoning", self._track(self.buf[:i + len(THINK_END)])))
                     self.buf = self.buf[i + len(THINK_END):]
