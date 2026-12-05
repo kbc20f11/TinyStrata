@@ -1164,7 +1164,7 @@ function markdown(text) {
 // ------------------------------------------------------------------ Chat
 // Model defaults omit sampling fields; explicit slider edits always send their
 // values. Recognize the old numeric sentinel only while migrating old settings.
-const DEFAULTS = {thinkingByModel: {}, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
+const DEFAULTS = {thinkingByModel: {}, thinkingBudget: null, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
                   chatList: true, whileBusy: "wait", webSearch: true, autoCompact: true};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 const serverSamplingDefaults = new Map();
@@ -3470,6 +3470,7 @@ const checked = (id) => $(id).type === "checkbox" ? $(id).checked : $(id).getAtt
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
   syncThinkingControls(s);
+  $("s-thinking-budget").value = s.thinkingBudget ?? "";
   $("s-max").value = s.max; $("s-seed").value = s.seed;
   $("s-math").setAttribute("aria-checked", String(!!s.math));
   $("s-show").setAttribute("aria-checked", String(!!s.show));
@@ -3640,6 +3641,9 @@ $("s-reset").onclick = () => {
 };
 $("s-apply").onclick = async () => {
   if (toolSettingsSaving) return;
+  const budgetInput = $("s-thinking-budget");
+  if (!budgetInput.reportValidity()) return;
+  const thinkingBudget = budgetInput.value === "" ? null : budgetInput.valueAsNumber;
   toolSettingsSaving = true;
   $("s-apply").disabled = true;
   try {
@@ -3650,7 +3654,7 @@ $("s-apply").onclick = async () => {
   const locked = !!busy || !!resourceOperation || !!panel;
   const sampling = storedSampling({temperature: +$("s-temp").value, top_p: +$("s-topp").value, top_k: +$("s-topk").value},
                                   $("s-temp").dataset.samplingMode);
-  settings = {...setThinkingChoice(segValue("s-thinking")), ...sampling,
+  settings = {...setThinkingChoice(segValue("s-thinking")), ...sampling, thinkingBudget,
               max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
               webSearch: prev.webSearch,

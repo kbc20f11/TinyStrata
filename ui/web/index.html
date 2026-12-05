@@ -308,6 +308,12 @@
       </div>
     </div>
     <div class="st-field">
+      <label class="st-label" for="s-thinking-budget"><span data-i18n="drawer.thinkingBudget">Thinking budget (tokens)</span></label>
+      <input class="st-input" id="s-thinking-budget" type="number" min="0" step="1" max="9007199254740991" inputmode="numeric"
+             placeholder="Server default" data-i18n-placeholder="drawer.thinkingBudgetDefault" aria-describedby="s-thinking-budget-note">
+      <span class="muted small" id="s-thinking-budget-note" data-i18n="drawer.thinkingBudgetNote">0 removes the thinking limit.</span>
+    </div>
+    <div class="st-field">
       <label class="st-label" for="s-temp"><span data-i18n="drawer.temperature">Temperature</span> <output id="o-temp"></output></label>
       <input class="st-slider" type="range" id="s-temp" min="0" max="1.5" step="0.05">
       <span class="muted small" data-i18n="drawer.temperatureNote">0 = always the most likely word (exact, repeatable)</span>
@@ -435,7 +441,7 @@
 <script src="web/resource-dialogs.js?v=20261204.4"></script>
 <script src="web/resource-actions.js?v=20261204.4"></script>
 <script src="web/model-library.js?v=20261204.2"></script>
-<script src="web/thinking-controls.js?v=20261204.1"></script>
-<script src="web/app.js?v=20261204.5"></script>
+<script src="web/thinking-controls.js?v=20261205.1"></script>
+<script src="web/app.js?v=20261205.1"></script>
 </body>
 </html>

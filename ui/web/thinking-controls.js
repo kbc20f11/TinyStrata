@@ -51,9 +51,11 @@
   }
   function payload(model, settings, metadata, shared = false) {
     const spec = contract(model, metadata), value = choice(model, settings, metadata);
-    if (spec.mode === "effort") return {reasoning_effort: value};
+    const tokens = settings?.thinkingBudget;
+    const budget = Number.isSafeInteger(tokens) && tokens >= 0 ? {reasoning_budget_tokens: tokens} : {};
+    if (spec.mode === "effort") return {...budget, reasoning_effort: value};
     const enable_thinking = value === "on";
-    return shared ? {enable_thinking} : {chat_template_kwargs: {enable_thinking}};
+    return shared ? {...budget, enable_thinking} : {...budget, chat_template_kwargs: {enable_thinking}};
   }
   root.StrataThinkingControls = Object.freeze({contract, migrate, choice, select, payload});
 })(globalThis);

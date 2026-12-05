@@ -21,6 +21,10 @@ function fixture(saved={thinking:'high'}){
  class Element{
   constructor(tag='div'){this.tagName=tag;this.children=[];this.parentNode=null;this.dataset={};this.attributes={};this.style={};this.value='';this.disabled=false;this._text='';}
   get options(){return this.children;}
+  get value(){return this._value;}
+  set value(value){this._value=String(value);}
+  get valueAsNumber(){return this.value===''?NaN:Number(this.value);}
+  reportValidity(){return this.value===''||(Number.isSafeInteger(this.valueAsNumber)&&this.valueAsNumber>=0);}
   get textContent(){return this._text;}
   set textContent(value){this._text=String(value);mutations++;}
   appendChild(node){return this.insertBefore(node,null);}
@@ -39,7 +43,7 @@ function fixture(saved={thinking:'high'}){
   resourceOperation:null,busy:null,panel:null,pending:null,messages:[],toolSettingsSaving:false,
   renderLocalToolStatus(){},renderEmptyChat(){},StrataMath:{reset(){}},setBusy(){},updateAssistant(){},openDrawer(){},toast(){},
   saveGlobalTools:async()=>{},saveShared:async()=>{},setChatList:async()=>{},releasePending(){},
-  DEFAULTS:{thinkingByModel:{},temperature:1,top_p:.95,top_k:20,max:'',seed:'',math:true,show:true,esp:true,mcp:true,autoCompact:true,chatList:true,whileBusy:'wait',webSearch:true}};
+  DEFAULTS:{thinkingByModel:{},thinkingBudget:null,temperature:1,top_p:.95,top_k:20,max:'',seed:'',math:true,show:true,esp:true,mcp:true,autoCompact:true,chatList:true,whileBusy:'wait',webSearch:true}};
  vm.createContext(ctx);vm.runInContext(library,ctx);
  ctx.settings=ctx.StrataThinkingControls.migrate({...ctx.DEFAULTS,...saved});
  vm.runInContext(sampling+'\n'+helpers+'\n'+drawer+'\n'+composer+'\n'+shared+'\n'+reset+'\n'+apply,ctx);
@@ -88,6 +92,43 @@ async function main(){
  q4.element('composer-effort').value='xhigh';await q4.element('composer-effort').onchange();
  const q4Reload=fixture(q4.storage.sampling);q4Reload.model(qwen4);
  equal(q4Reload.ctx.thinkingPayload(),{reasoning_effort:'xhigh'},'Qwen4 preserves a saved xhigh across reload without metadata');
+
+ const withBudget=fixture(), input=withBudget.element('s-thinking-budget');
+ const applyBudget=withBudget.element('s-apply');
+ withBudget.model(qwen4);
+ withBudget.ctx.loadDrawer();
+ equal(input.value,'','a fresh drawer inherits the server thinking budget');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high'},'an inherited budget is omitted from chat requests');
+ input.value='8192';
+ await applyBudget.onclick();
+ equal(withBudget.storage.sampling.thinkingBudget,8192,'a typed budget is saved as a number');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the chat request includes the budget and the selected effort');
+ equal(withBudget.ctx.sharedDefaults(withBudget.ctx.settings),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the explicit shared defaults include the budget');
+ const budgetReload=fixture(withBudget.storage.sampling);
+ budgetReload.model(qwen4);
+ budgetReload.ctx.loadDrawer();
+ equal(budgetReload.element('s-thinking-budget').value,'8192','the drawer restores a saved budget after reload');
+ equal(budgetReload.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:8192},'the saved budget survives reload in chat requests');
+ let toolSaves=0;
+ withBudget.ctx.saveGlobalTools=async()=>{toolSaves++;};
+ for(const invalid of ['-1','1.5','9007199254740992']){
+  input.value=invalid;
+  await applyBudget.onclick();
+  equal(withBudget.storage.sampling.thinkingBudget,8192,'invalid input cannot replace the saved budget');
+ }
+ equal(toolSaves,0,'invalid input is rejected before settings are saved');
+ input.value='0';
+ await applyBudget.onclick();
+ equal(withBudget.storage.sampling.thinkingBudget,0,'zero is saved as an explicit unlimited thinking budget');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high',reasoning_budget_tokens:0},'the request preserves zero instead of inheriting');
+ withBudget.element('s-reset').onclick();
+ equal(input.value,'','reset stages the inherited thinking budget');
+ equal(withBudget.storage.sampling.thinkingBudget,0,'reset does not save before Apply');
+ await applyBudget.onclick();
+ equal(withBudget.storage.sampling.thinkingBudget,null,'applying a blank budget clears the local override');
+ equal(withBudget.ctx.thinkingPayload(),{reasoning_effort:'high'},'clearing the budget omits it from chat requests again');
+ equal(withBudget.ctx.sharedDefaults(withBudget.ctx.settings),{reasoning_effort:'high'},'clearing also omits the budget from shared defaults');
+
  for(const metadata of [null,{}, {mode:'effort',default:'max',options:['none','max']},{mode:'toggle',default:'on',options:['none','on','max']}])
   equal(T.contract(ids[4],metadata).options,['none','low','medium','xhigh'],'invalid/older metadata has known-model fallback');
  f.model(ids[0]);f.element('composer-effort').value='none';await f.element('composer-effort').onchange();
@@ -120,7 +161,8 @@ async function main(){
  ok(html.indexOf('web/thinking-controls.js')<html.indexOf('web/app.js'),'native control module loads before app');
  for(const lang of ['en','ja','de','es','fr','pt-BR','zh-CN']){
   const locale=JSON.parse(fs.readFileSync(path.join(web,'locales',lang+'.json'),'utf8'));
-  for(const key of ['thinking.on','thinking.alwaysOn','thinking.high'])ok(typeof locale[key]==='string'&&locale[key].length>0,'localized concise thinking labels');
+  for(const key of ['thinking.on','thinking.alwaysOn','thinking.high','drawer.thinkingBudget','drawer.thinkingBudgetDefault',
+    'drawer.thinkingBudgetNote'])ok(typeof locale[key]==='string'&&locale[key].length>0,'localized concise thinking labels');
  }
  const retired=T.migrate({thinkingByModel:{'gpt-oss-20b':'high',[ids[4]]:'xhigh'},seed:'123'});
  equal(retired,{thinkingByModel:{[ids[4]]:'xhigh'},seed:'123'},'retired model preference is dropped without changing supported preferences');
