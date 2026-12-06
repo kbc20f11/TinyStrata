@@ -8028,16 +8028,13 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
 
     def activate_current(path: Path, projector: Path | None = None, assistant: Path | None = None, *,
                          engram: Path | None = None):
-        # A previous activation may have failed before the native engine was
-        # installed. Respect a subsequently configured executable on retry.
-        latest = config.load(config_path) if Path(config_path).is_file() else cfg
         # Reuse an already complete installation, without another resident model.
         # A text-only installation is upgraded only when images are requested.
         if not isinstance(svc.engine, UnavailableEngine):
             current = model_path(cfg)
             if current is not None and current.resolve() == path.resolve():
-                if latest.get("vision_mode") == "no" and svc.vision is None:
-                    if latest.get("arch") == qwen4.ARCH and projector is not None and wants_vision_assets(latest):
+                if cfg.get("vision_mode") == "no" and svc.vision is None:
+                    if cfg.get("arch") == qwen4.ARCH and projector is not None and wants_vision_assets(cfg):
                         # The repaired file needs a fresh receipt even while the
                         # running text engine keeps the encoder ejected.
                         with svc.install_lock:
@@ -8046,17 +8043,21 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                             if svc.models is not None:
                                 updated = svc.models.prepare_download(svc.models.active_id, path, projector, engram=engram)
                             else:
-                                updated = prepare_installed_model(latest, config_path, path, projector=projector,
+                                disk_config = config.load(config_path) if Path(config_path).is_file() else cfg
+                                updated = prepare_installed_model(disk_config, config_path, path, projector=projector,
                                                                    projector_verified=True, engram=engram,
                                                                    engram_verified=True)
                             cfg.clear()
                             cfg.update(updated)
                     return
-                if latest.get("vision_mode") != "no" and svc.vision_available():
+                if cfg.get("vision_mode") != "no" and svc.vision_available():
                     return
             else:
                 raise ValueError(f'the downloaded model is verified; restart run.py --model "{path}" '
                                  "to switch from the configured model")
+        # A previous activation may have failed before the native engine was
+        # installed. Respect a subsequently configured executable on retry.
+        latest = config.load(config_path) if Path(config_path).is_file() else cfg
         if cfg.get("backend") == "sycl":
             from serve.intel_backend import validate_config
             if latest.get("backend") != "sycl":
