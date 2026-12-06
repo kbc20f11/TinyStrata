@@ -445,7 +445,7 @@ class ModelSwitcher:
         percent = self._placement_percent(cfg.get('expert_gpu_percent'))
         return total * percent // (100 * step) * step if percent is not None else None
 
-    def _placement_configuration(self, original, choice, sizes, native_info, *, mode='percent'):
+    def _placement_configuration(self, original, choice, sizes, native_info, *, mode='percent', reserve_mib=None):
         total_bytes = sizes['total_expert_bytes']
         total = sizes['expert_total']
         step = self._placement_count_step(original, sizes)
@@ -478,10 +478,14 @@ class ModelSwitcher:
             cfg['expert_gpu_count'] = count
         elif percent is not None:
             cfg['expert_gpu_percent'] = percent
+        if count is not None:
+            reserve_mib = original.get('placement_reserve_mib') if reserve_mib is None else reserve_mib
+            if reserve_mib is not None:
+                cfg['placement_reserve_mib'] = reserve_mib
         public = {'gpu_percent': percent, 'gpu_experts': count, 'count_step': step,
                   'requested_percent': 100 * count / total if count is not None else None,
                   'expert_vram_gib': budget, 'requested_expert_bytes': requested_bytes,
-                  'expert_slots_per_layer': slots}
+                  'expert_slots_per_layer': slots, 'placement_reserve_mib': cfg.get('placement_reserve_mib')}
         return cfg, public
 
     def expert_placement(self) -> dict:
@@ -530,6 +534,8 @@ class ModelSwitcher:
             requested_bytes = (round(total_bytes * requested_count / sizes['expert_total'])
                                if total_bytes is not None and requested_count is not None
                                else round(budget * 2 ** 30) if explicit else None)
+            supported = error is None and total_bytes is not None and total_bytes > 0
+            reserve_supported = supported and engine_config.supports_expert_placement_reserve(cfg)
             return {'placement': {'model': self.active_id, 'gpu_percent': percent,
                     'gpu_experts': requested_count, 'count_step': count_step,
                     'requested_percent': 100 * requested_count / sizes['expert_total']
@@ -541,14 +547,21 @@ class ModelSwitcher:
                     'expert_vram_gib': budget if explicit else None, 'total_expert_bytes': total_bytes,
                     'requested_expert_bytes': requested_bytes, 'actual_percent': actual,
                     'expert_slots': slots, 'expert_total': total, 'pending': deepcopy(self._placement_pending),
-                    'supported': error is None and total_bytes is not None and total_bytes > 0, 'error': error},
+                    'min_reserve_mib': engine_config.MIN_EXPERT_PLACEMENT_RESERVE_MIB if reserve_supported else None,
+                    'default_reserve_mib': engine_config.DEFAULT_EXPERT_PLACEMENT_RESERVE_MIB if reserve_supported else None,
+                    'placement_reserve_mib': cfg.get('placement_reserve_mib'),
+                    'supported': supported, 'error': error},
                     'operation': self.status()}
 
     def start_expert_placement(self, model, gpu_percent) -> dict:
         return self._start_expert_placement(model, self._placement_percent(gpu_percent), mode='percent')
 
-    def start_expert_count(self, model, gpu_experts) -> dict:
-        return self._start_expert_placement(model, gpu_experts, mode='count')
+    def start_expert_count(self, model, gpu_experts, *, reserve_mib=None) -> dict:
+        if reserve_mib is not None:
+            engine_config.require_expert_placement_reserve(reserve_mib)
+            if gpu_experts is None:
+                raise ValueError('reserve_mib requires a GPU Expert count')
+        return self._start_expert_placement(model, gpu_experts, mode='count', reserve_mib=reserve_mib)
 
     def _require_idle_reload(self, model, setting):
         self._open()
@@ -645,12 +658,14 @@ class ModelSwitcher:
             self._worker.start()
             return self.memory_reserve(probe_unloaded=False)
 
-    def _start_expert_placement(self, model, choice, *, mode) -> dict:
+    def _start_expert_placement(self, model, choice, *, mode, reserve_mib=None) -> dict:
         if getattr(self, '_intel', False):
             raise ModelControlError(400, 'Intel UMA expert placement is unsupported')
         with self._lock:
             self._require_idle_reload(model, 'expert placement')
             profile = self.profiles.get(self.active_id)
+            if reserve_mib is not None and not engine_config.supports_expert_placement_reserve(profile.config):
+                raise ModelControlError(400, 'This runtime does not support a VRAM reserve for Expert placement')
             sizes = expert_geometry(profile.config)
             total_bytes = sizes['total_expert_bytes']
             if not isinstance(total_bytes, int) or total_bytes <= 0:
@@ -658,7 +673,8 @@ class ModelSwitcher:
             info = getattr(self.svc.engine, 'info', {}) or {}
             if profile.config.get('arch') == qwen4.ARCH and self.svc.loaded() and 'expert_cache_max_slots' not in info:
                 raise ModelControlError(400, 'Update the Qwen4 engine to change Expert placement')
-            cfg, public = self._placement_configuration(profile.config, choice, sizes, info, mode=mode)
+            cfg, public = self._placement_configuration(profile.config, choice, sizes, info, mode=mode,
+                                                        reserve_mib=reserve_mib)
             if cfg == profile.config:
                 return self.expert_placement()
             previous_content = profile.path.read_bytes() if profile.path.is_file() else None

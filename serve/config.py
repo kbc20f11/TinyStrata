@@ -8,6 +8,8 @@ import shutil
 from pathlib import Path
 
 CHUNK_POLICY_VERSION = 1
+MIN_EXPERT_PLACEMENT_RESERVE_MIB = 256
+DEFAULT_EXPERT_PLACEMENT_RESERVE_MIB = 768
 
 ENGINE_OPTIONS = {
     "kv_type": ("--kv-type", ("auto", "fp16", "fp32", "fp8", "fp8-mma", "int8", "clover-auto")),
@@ -33,6 +35,17 @@ ENGINE_OPTIONS = {
     "conversation_cache_min_tokens": ("--conversation-cache-min-tokens", 0, 262144, True),
 }
 CONVERSATION_CACHE_KEYS = tuple(key for key in ENGINE_OPTIONS if key.startswith("conversation_cache_"))
+
+
+def supports_expert_placement_reserve(cfg: dict) -> bool:
+    return (cfg.get("backend") in (None, "cuda", "hip") and
+            cfg.get("arch", "qwen35moe") in ("qwen35moe", "clover_moe", "gemma4", "lfm2moe", "inkling2_loop", "qwen4exp"))
+
+
+def require_expert_placement_reserve(value) -> int:
+    if type(value) is not int or value != MIN_EXPERT_PLACEMENT_RESERVE_MIB:
+        raise ValueError(f"reserve_mib must be {MIN_EXPERT_PLACEMENT_RESERVE_MIB} for managed Expert placement")
+    return value
 
 
 def value_of(cfg: dict, key: str):
@@ -164,6 +177,7 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
         # percentage control adds its descriptor after applying that override.
         new.pop("expert_gpu_percent", None)
         new.pop("expert_gpu_count", None)
+        new.pop("placement_reserve_mib", None)
         if "expert_gpu_percent" in cfg or "expert_gpu_count" in cfg:
             args = list(new.get("args") or [])
             filtered = []
@@ -177,6 +191,8 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
                     filtered.append(args[index])
                     index += 1
             new["args"] = filtered
+    if "vram_reserve_mib" in checked and value_of(cfg, "vram_reserve_mib") != checked["vram_reserve_mib"]:
+        new.pop("placement_reserve_mib", None)
     if "chunk" in checked:
         # A saved explicit choice, including 512, must survive later migrations.
         new["chunk_policy_version"] = CHUNK_POLICY_VERSION

@@ -16,7 +16,7 @@ from serve import config
 from serve.frontend import ChatTemplate
 from serve.model_profiles import ModelProfile
 from serve.model_switch import ModelBundle, ModelControlError, ModelSwitcher
-from serve.server import ByteTokenizer, MockEngine, Server, Service, make_handler
+from serve.server import ByteTokenizer, MockEngine, Server, Service, engine_args, make_handler
 from serve.tinyconfig import MEMORY_POLICY_VERSION, automatic_experts
 
 MODEL = 'qwen3.6-35b-a3b'
@@ -145,8 +145,8 @@ class PlacementTests(unittest.TestCase):
         self.assertIn(code, (200, 202), value)
         return self.wait()
 
-    def apply_count(self, count):
-        code, value = self.http('POST', {'model': MODEL, 'gpu_experts': count})
+    def apply_count(self, count, **options):
+        code, value = self.http('POST', {'model': MODEL, 'gpu_experts': count, **options})
         self.assertIn(code, (200, 202), value)
         return self.wait()
 
@@ -300,6 +300,57 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(value['operation']['state'], 'ready')
         self.assertEqual(self.control._prepare.call_count, 2)
 
+    def test_slider_reserve_survives_reload_and_reset_restores_saved_cli_value(self):
+        source, _ = config.apply(self.profiles.get(MODEL).config, {'vram_reserve_mib': 1400})
+        self.profiles.update(MODEL, source, save=True)
+        before = self.http()[1]['placement']
+        self.assertEqual((before['min_reserve_mib'], before['default_reserve_mib']), (256, 768))
+        self.assertIsNone(before['placement_reserve_mib'])
+
+        self.candidate_native_info = {'kv_grow': 1}
+        result = self.apply_count(50, reserve_mib=256)
+        self.assertEqual(result['operation']['state'], 'ready')
+        self.assertEqual(result['placement']['placement_reserve_mib'], 256)
+        self.assertEqual(self.control._prepare.call_count, 2)
+        for prepared in self.control._prepare.call_args_list:
+            args = engine_args(prepared.args[1])
+            self.assertEqual(args.count('--vram-reserve-mib'), 1)
+            self.assertEqual(args[args.index('--vram-reserve-mib') + 1], '256')
+        saved = self.profiles.get(MODEL).config
+        self.assertEqual(saved['placement_reserve_mib'], 256)
+        self.assertEqual(config.value_of(saved, 'vram_reserve_mib'), 1400)
+        self.assertEqual(self.profiles.get(OTHER).path.read_bytes(), self.other_original)
+
+        self.assertEqual(self.apply_count(60)['placement']['placement_reserve_mib'], 256)
+        result = self.apply_count(None)
+        self.assertEqual(result['operation']['state'], 'ready')
+        self.assertIsNone(result['placement']['placement_reserve_mib'])
+        self.assertEqual(self.profiles.get(MODEL).config, source)
+        args = engine_args(self.profiles.get(MODEL).config)
+        self.assertEqual(args[args.index('--vram-reserve-mib') + 1], '1400')
+
+    def test_slider_reserve_is_forwarded_to_each_supported_engine_family(self):
+        source, _ = config.apply(self.profiles.get(MODEL).config, {'vram_reserve_mib': 1400})
+        for arch in ('qwen35moe', 'qwen4exp', 'clover_moe', 'gemma4', 'lfm2moe', 'inkling2_loop'):
+            for backend in ('cuda', 'hip'):
+                with self.subTest(arch=arch, backend=backend):
+                    cfg = {**source, 'arch': arch, 'backend': backend, 'placement_reserve_mib': 256}
+                    args = engine_args(cfg)
+                    self.assertEqual(args.count('--vram-reserve-mib'), 1)
+                    self.assertEqual(args[args.index('--vram-reserve-mib') + 1], '256')
+                    self.assertEqual(config.value_of(cfg, 'vram_reserve_mib'), 1400)
+
+    def test_slider_reserve_requires_exact_count_and_supported_value(self):
+        for reserve in (None, False, 0, 128, 512, 256.0, '256'):
+            with self.subTest(reserve=reserve):
+                code, value = self.http('POST', {'model': MODEL, 'gpu_experts': 50, 'reserve_mib': reserve})
+                self.assertEqual(code, 400, value)
+        for field, target in (('gpu_experts', None), ('gpu_percent', 50)):
+            code, value = self.http('POST', {'model': MODEL, field: target, 'reserve_mib': 256})
+            self.assertEqual(code, 400, value)
+        self.control._prepare.assert_not_called()
+        self.assertEqual(self.profiles.get(MODEL).path.read_bytes(), self.original)
+
     def test_count_api_maps_5120_to_128_per_layer_and_preserves_exact_requested_count(self):
         sizes = {'total_expert_bytes': 13246627840, 'expert_total': 10240, 'experts_per_layer': 256}
         self.svc.engine.info.update(kv_grow=1, expert_total=10240, expert_slots=10240)
@@ -341,6 +392,7 @@ class PlacementTests(unittest.TestCase):
              mock.patch.object(self.control, '_activate', side_effect=activate):
             old_engine = self.http()[1]['placement']
             self.assertFalse(old_engine['supported'])
+            self.assertIsNone(old_engine['min_reserve_mib'])
             self.assertEqual(self.http('POST', {'model': MODEL, 'gpu_experts': 8193})[0], 400)
             self.control._prepare.assert_not_called()
             self.svc.engine.info['expert_cache_max_slots'] = -1
@@ -456,11 +508,12 @@ class PlacementTests(unittest.TestCase):
         old = self.svc.engine
         self.activate.stop()
         with mock.patch.object(self.control, '_activate', side_effect=ValueError('fixture activation failure')):
-            value = self.apply(40)
+            value = self.apply_count(40, reserve_mib=256)
         self.assertEqual(value['operation']['state'], 'error')
         self.assertTrue(value['operation']['rolled_back'])
         self.assertEqual(self.profiles.get(MODEL).path.read_bytes(), self.original)
-        self.assertNotIn('expert_gpu_percent', self.profiles.get(MODEL).config)
+        self.assertNotIn('expert_gpu_count', self.profiles.get(MODEL).config)
+        self.assertIsNone(value['placement']['placement_reserve_mib'])
         self.assertIs(self.svc.engine, old)
         self.assertTrue(old.alive())
         self.assertEqual(old.restarts, 1)

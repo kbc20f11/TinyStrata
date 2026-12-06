@@ -24,21 +24,6 @@
 .resource-dialog__legend dd { margin: 0; color: var(--st-ink); font-weight: var(--st-fw-bold); font-size: var(--st-fs-md); font-variant-numeric: tabular-nums; }
 .resource-dialog__note, .resource-dialog__reason { margin: var(--st-s-4) 0 0; color: var(--st-ink-muted); font-size: var(--st-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .resource-dialog__body h3 { margin: 0 0 var(--st-s-3); font-size: var(--st-fs-sm); font-weight: var(--st-fw-bold); }
-.resource-dialog__devices { display: grid; grid-template-columns: 1fr 1fr; gap: var(--st-s-4); }
-.resource-dialog__devices > div { display: flex; flex-direction: column; gap: var(--st-s-2); background: var(--st-surface-2); border: 1px solid var(--st-line-soft); border-radius: var(--st-r-md); padding: var(--st-s-4); }
-.resource-dialog__devices span { color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
-.resource-dialog__devices strong { color: var(--st-ink); font-size: var(--st-fs-xl); font-variant-numeric: tabular-nums; }
-.resource-dialog__devices > div:first-child strong { color: var(--st-accent-text); }
-.resource-dialog__device-share { color: var(--st-ink-muted); font-size: var(--st-fs-xs); line-height: 1.25; font-variant-numeric: tabular-nums; }
-.resource-dialog__placement-track { margin-top: var(--st-s-3); height: 8px; background: var(--st-line); overflow: hidden; border-radius: var(--st-r-pill); }
-.resource-dialog__placement-track span { display: block; height: 100%; background: var(--st-accent); transition: width var(--st-dur) var(--st-ease); }
-.resource-dialog__placement-track[data-available="false"] { opacity: .4; }
-.resource-dialog__requested { margin: var(--st-s-2) 0 var(--st-s-5); color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
-.resource-dialog__mode { display: grid; grid-template-columns: 1fr 1fr; gap: var(--st-s-3); margin: 0 0 var(--st-s-5); padding: 0; border: 0; }
-.resource-dialog__mode label { display: flex; align-items: center; gap: var(--st-s-2); padding: var(--st-s-3); border: 1px solid var(--st-line); border-radius: var(--st-r-md); font-size: var(--st-fs-sm); cursor: pointer; }
-.resource-dialog__mode label:has(input:checked) { border-color: var(--st-accent-text); background: var(--st-accent-tint); }
-.resource-dialog__mode label:has(input:disabled) { cursor: default; }
-.resource-dialog__mode input { margin: 0; accent-color: var(--st-accent-text); }
 .resource-dialog__range > div:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--st-s-2) var(--st-s-3); margin-bottom: var(--st-s-3); }
 .resource-dialog__range label { font-weight: var(--st-fw-bold); font-size: var(--st-fs-sm); }
 .resource-dialog__range output { color: var(--st-accent-text); font-weight: var(--st-fw-bold); font-size: var(--st-fs-sm); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -64,9 +49,53 @@
 .resource-dialog__allocation-scale input:focus-visible { outline: none; }
 .resource-dialog__range-ticks[data-allocation-limits] { margin-top: 0; }
 .resource-dialog__range-ticks[data-allocation-limits][hidden] { display: none; }
-.resource-dialog__range .resource-dialog__number { width: 8.5rem; min-width: 0; height: 38px; padding: var(--st-s-2) var(--st-s-3); font-variant-numeric: tabular-nums; }
-.resource-dialog__step { margin: var(--st-s-2) 0 0; color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
 .resource-dialog__range-ticks { display: flex; justify-content: space-between; margin-top: var(--st-s-1); color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; }
+/* The GPU slider occupies the adjustable slice of the same capacity bar. */
+.resource-dialog__expert-scale {
+  --thumb: 10px; --vram-other: var(--st-ink-muted); --vram-kv: var(--st-info);
+  --vram-expert: var(--st-accent-text); --vram-free: var(--st-line);
+  position: relative;
+}
+.resource-dialog__vram-caption { display: flex; justify-content: space-between; gap: var(--st-s-2); color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.resource-dialog__vram-caption[hidden], .resource-dialog__vram-legend[hidden], .resource-dialog__vram-legend > div[hidden] { display: none; }
+.resource-dialog__vram-track { display: flex; height: 10px; margin-block: 8px; overflow: hidden; border-radius: var(--st-r-pill); background: var(--vram-free); }
+.resource-dialog__vram-track span { flex: none; height: 100%; }
+.resource-dialog__vram-caption[hidden] + .resource-dialog__expert-scale .resource-dialog__vram-track { display: none; }
+[data-vram-segment="other"], [data-vram-row="other"] dt::before { background: var(--vram-other, var(--st-ink-muted)); }
+[data-vram-segment="kv"], [data-vram-row="kv"] dt::before { background: var(--vram-kv, var(--st-info)); }
+[data-vram-segment="experts"], [data-vram-row="experts"] dt::before { background: var(--vram-expert, var(--st-accent-text)); }
+[data-vram-segment="free"], [data-vram-row="free"] dt::before { background: var(--vram-free, var(--st-line)); }
+.resource-dialog__expert-scale[data-measured="true"] { height: 32px; }
+.resource-dialog__expert-scale[data-measured="true"] .resource-dialog__vram-track { position: absolute; inset: 11px 0; margin: 0; }
+.resource-dialog__expert-scale[data-measured="true"] input[type="range"] {
+  position: absolute; top: 0; height: 100%; left: calc(var(--expert-low) - var(--thumb));
+  width: calc(var(--expert-width) + 2 * var(--thumb)); appearance: none; background: transparent;
+}
+.resource-dialog__expert-scale[data-measured="true"] input::-webkit-slider-runnable-track { height: 10px; background: transparent; }
+.resource-dialog__expert-scale[data-measured="true"] input::-moz-range-track { height: 10px; background: transparent; }
+.resource-dialog__expert-scale[data-measured="true"] input::-webkit-slider-thumb {
+  appearance: none; width: 20px; height: 20px; margin-top: -5px; border: 2px solid var(--st-surface);
+  border-radius: 50%; background: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-text);
+}
+.resource-dialog__expert-scale[data-measured="true"] input::-moz-range-thumb {
+  width: 16px; height: 16px; border: 2px solid var(--st-surface);
+  border-radius: 50%; background: var(--st-accent-text); box-shadow: 0 0 0 1px var(--st-accent-text);
+}
+.resource-dialog__expert-scale[data-measured="true"] input:focus-visible {
+  outline: 2px solid var(--st-accent-text); outline-offset: 2px; border-radius: var(--st-r-pill);
+}
+.resource-dialog__vram-legend {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--st-s-1) var(--st-s-4);
+  padding: 0; margin: var(--st-s-2) 0 0; font-size: var(--st-fs-xs);
+}
+.resource-dialog__vram-legend > div { display: flex; justify-content: space-between; gap: var(--st-s-2); }
+.resource-dialog__vram-legend dt { display: flex; align-items: baseline; gap: var(--st-s-2); min-width: 0; }
+.resource-dialog__vram-legend dt::before { content: ""; flex: 0 0 8px; height: 8px; border-radius: 2px; }
+.resource-dialog__vram-legend dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.resource-dialog__expert-share { margin: var(--st-s-3) 0 0; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.resource-dialog__expert-range .resource-dialog__note { margin-top: var(--st-s-2); }
+.resource-dialog__fixed-placement p { display: flex; gap: var(--st-s-2); }
+.resource-dialog__reset { margin-inline-end: auto; }
 .resource-dialog__status { min-height: 1.5em; margin: var(--st-s-4) 0 0; font-size: var(--st-fs-sm); overflow-wrap: anywhere; }
 .resource-dialog__status:empty { min-height: 0; margin-top: 0; }
 .resource-dialog__status[data-state="error"] { color: var(--st-danger-text); }
@@ -87,5 +116,6 @@
   .resource-dialog__donut-value span { width: 112px; }
   .resource-dialog__legend dd { font-size: var(--st-fs-sm); }
   .resource-dialog__actions { padding: var(--st-s-4); }
+  .resource-dialog__vram-legend { grid-template-columns: minmax(0, 1fr); }
 }
-@media (prefers-reduced-motion: reduce) { .resource-dialog__ring-fill, .resource-dialog__placement-track span { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .resource-dialog__ring-fill { transition: none; } }

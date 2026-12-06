@@ -170,6 +170,7 @@ def automatic_experts(cfg: dict) -> dict:
     new = dict(cfg)
     new.pop("expert_gpu_percent", None)
     new.pop("expert_gpu_count", None)
+    new.pop("placement_reserve_mib", None)
     args = cfg.get("args")
     if isinstance(args, list):
         out = []
@@ -315,6 +316,10 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
     check_vision_options(cfg)
     if cfg.get("backend") not in (None, "cuda", "hip", "sycl"):
         raise ValueError("backend must be cuda, hip or sycl")
+    if "placement_reserve_mib" in cfg:
+        if not config.supports_expert_placement_reserve(cfg):
+            raise ValueError("This runtime does not support a VRAM reserve for Expert placement")
+        config.require_expert_placement_reserve(cfg["placement_reserve_mib"])
     if not isinstance(cfg.get("enable_thinking", True), bool):
         raise ValueError("enable_thinking must be true or false")
     max_tokens = cfg.get("max_tokens", DEFAULT_MAX_TOKENS)

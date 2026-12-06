@@ -62,6 +62,38 @@ async function readChatContext(model, rows, checkpoint, signal) {
     canCompact: StrataContextCompaction.canCompact(rows, {checkpoint: projection.checkpoint})};
 }
 
+function placementPreferences(settings) {
+  return {requestedGpuPercent: settings?.gpu_percent ?? null,
+    requestedGpuExperts: settings?.gpu_experts ?? null, adjustable: settings?.supported === true,
+    countStep: settings?.count_step, totalExpertBytes: settings?.total_expert_bytes,
+    minReserveMiB: settings?.min_reserve_mib, defaultReserveMiB: settings?.default_reserve_mib,
+    placementReserveMiB: settings?.placement_reserve_mib, legacyBudget: settings?.legacy_budget === true,
+    legacyBudgetGiB: settings?.legacy_budget ? settings.expert_vram_gib : null,
+    legacyExpertSlots: settings?.legacy_expert_slots,
+    reason: settings?.supported === false ? settings.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""};
+}
+
+function placementVram(engine) {
+  const hardware = lastMetrics?.hardware;
+  if (!placementSampleValid || !hardware || (hardware.gpus || []).length > 1) return null;
+  const device = hardware.gpus?.[0];
+  let experts = engine?.expert_cache_bytes ??
+    (Number.isFinite(engine?.expert_cache_mib) ? engine.expert_cache_mib * 1048576 : undefined);
+  let expertsEstimated = false;
+  if (engine?.arch === "qwen4exp" && Number.isFinite(experts)) {
+    // This engine reports the initial arena size even after KV borrows Expert slots.
+    const active = engine.expert_slots, initial = engine.expert_slots_primary;
+    if (!Number.isSafeInteger(active) || !Number.isSafeInteger(initial) || active < 0 || initial < active) experts = undefined;
+    else if (active !== initial) {
+      experts *= active / initial;
+      expertsEstimated = true;
+    }
+  }
+  // Mapped bytes track allocated KV pages. Logical capacity and token counts do not.
+  return {used: device?.mem_used ?? hardware.gpu_mem_used, total: device?.mem_total ?? hardware.gpu_mem_total,
+    experts, expertsEstimated, kv: engine?.kv_mapped_bytes};
+}
+
 function resourceSnapshot() {
   const unloaded = lastMetrics?.live?.state === "unloaded";
   const engine = placementSampleValid && !unloaded && !modelSwitching && !modelOp ? lastMetrics?.engine : null;
@@ -71,12 +103,9 @@ function resourceSnapshot() {
     kv: {...chatContextCount?.sample, counting: !!chatContextCount?.controller,
       canCompact: chatContextCount?.sample?.canCompact ?? StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
     intelMemory: resourceIntelMemory?.model === health.model ? resourceIntelMemory : null,
-    placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {gpuPct: placement?.gpuPct, cpuPct: placement?.cpuPct, gpu: placement?.gpu, cpu: placement?.cpu, total: placement?.total ?? configured?.expert_total,
-      requestedGpuPercent: configured?.gpu_percent ?? null, adjustable: configured?.supported === true,
-      requestedGpuExperts: configured?.gpu_experts ?? null, countStep: configured?.count_step,
-      legacyBudget: configured?.legacy_budget === true, legacyBudgetGiB: configured?.legacy_budget ? configured.expert_vram_gib : null,
-      legacyExpertSlots: configured?.legacy_expert_slots,
-      reason: configured?.supported === false ? configured.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""}};
+    placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {...placementPreferences(configured),
+      gpuPct: placement?.gpuPct, cpuPct: placement?.cpuPct, gpu: placement?.gpu,
+      total: placement?.total ?? configured?.expert_total, vram: placementVram(engine)}};
 }
 
 async function readResourcePlacement({signal, model}) {
@@ -96,11 +125,7 @@ async function readResourcePlacement({signal, model}) {
   const currentFixed = fixedExpertPlacement(lastMetrics);
   if (currentFixed) return {...currentFixed, reason: fixedExpertPlacementHint()};
   resourcePlacementSettings.set(model, value.placement);
-  return {requestedGpuPercent: value.placement.gpu_percent, requestedGpuExperts: value.placement.gpu_experts,
-    total: value.placement.expert_total, countStep: value.placement.count_step, adjustable: value.placement.supported === true,
-    legacyBudget: value.placement.legacy_budget === true, legacyBudgetGiB: value.placement.legacy_budget ? value.placement.expert_vram_gib : null,
-    legacyExpertSlots: value.placement.legacy_expert_slots,
-    reason: value.placement.supported === false ? value.placement.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""};
+  return {...placementPreferences(value.placement), total: value.placement.expert_total};
 }
 
 async function readIntelMemory({signal, model}) {
@@ -141,10 +166,11 @@ async function compactResourceKV({signal, model, onProgress}) {
   } finally { resourceOperation = null; setBusy(!!busy); }
 }
 
-async function applyResourcePlacement({signal, model, gpuPercent, gpuExperts, onProgress}) {
+async function applyResourcePlacement({signal, model, gpuPercent, gpuExperts, reserveMiB, onProgress}) {
   if (fixedExpertPlacement(lastMetrics)) throw new Error(fixedExpertPlacementHint());
   const byCount = gpuExperts !== undefined;
   const payload = byCount ? {model, gpu_experts: gpuExperts} : {model, gpu_percent: gpuPercent};
+  if (byCount && Number.isSafeInteger(gpuExperts) && reserveMiB != null) payload.reserve_mib = reserveMiB;
   const result = await applyResourceModelSetting(model, "v1/model/expert-placement", payload, onProgress,
     ({placement}) => placement?.model === model && (byCount ? placement.gpu_experts === gpuExperts : placement.gpu_percent === gpuPercent));
   resourcePlacementSettings.set(model, result.placement);

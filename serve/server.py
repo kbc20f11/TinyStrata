@@ -3118,6 +3118,11 @@ def engine_args(cfg: dict) -> list[str]:
     if cfg.get("backend") == "sycl":
         from serve.intel_backend import engine_args as intel_engine_args
         return intel_engine_args(cfg)
+    if "placement_reserve_mib" in cfg:
+        # The slider owns this override. Keep the saved CLI reserve so a reset
+        # can restore it without changing the rest of the model profile.
+        reserve = config.require_expert_placement_reserve(cfg["placement_reserve_mib"])
+        cfg, _ = config.apply(cfg, {"vram_reserve_mib": reserve})
     if cfg.get("arch") == "inkling2_loop":
         return inkling_engine_args(cfg)
     if cfg.get("arch") == qwen4.ARCH:
@@ -6759,12 +6764,15 @@ def make_handler(svc: Service):
                         return
                     if getattr(svc, "backend", None) == "sycl":
                         raise ValueError("Intel UMA expert placement is unsupported")
-                    if set(req) not in ({"model", "gpu_percent"}, {"model", "gpu_experts"}):
-                        raise ValueError("send a JSON object containing model and either gpu_experts or gpu_percent")
+                    if set(req) not in ({"model", "gpu_percent"}, {"model", "gpu_experts"},
+                                        {"model", "gpu_experts", "reserve_mib"}):
+                        raise ValueError("send model and either gpu_percent or gpu_experts with an optional reserve_mib")
                     if svc.models is None:
                         self._json(404, {"error": {"message": "expert placement is not configured"}})
                     else:
-                        result = (svc.models.start_expert_count(req["model"], req["gpu_experts"])
+                        reserve = ({"reserve_mib": config.require_expert_placement_reserve(req["reserve_mib"])}
+                                   if "reserve_mib" in req else {})
+                        result = (svc.models.start_expert_count(req["model"], req["gpu_experts"], **reserve)
                                   if "gpu_experts" in req else
                                   svc.models.start_expert_placement(req["model"], req["gpu_percent"]))
                         self._json(202 if result['operation']['switching'] else 200, result)

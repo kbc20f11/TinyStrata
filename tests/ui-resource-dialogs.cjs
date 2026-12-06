@@ -11,7 +11,7 @@ class Element {
  setAttribute(k,v){this.attributes[k]=String(v);}
  removeAttribute(k){delete this.attributes[k];}
  querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,new Element(this.doc));return this.nodes.get(key);}
- querySelectorAll(){if(!this.radios){this.radios=[new Element(this.doc),new Element(this.doc)];this.radios[0].value='auto';this.radios[1].value='manual';}return this.radios;}
+ querySelectorAll(){return [];}
  addEventListener(name,fn){if(!this.listeners.has(name))this.listeners.set(name,[]);this.listeners.get(name).push(fn);}
  emit(name,detail){const event={...detail,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};for(const fn of this.listeners.get(name)||[])fn(event);return event;}
  click(){if(!this.disabled)this.emit('click');}
@@ -77,6 +77,38 @@ async function resourcePolicyChecks(){
   ok(ctx.resourceSnapshot().placement.adjustable===true&&ctx.resourceSnapshot().placement.gpu===3200,'discrete '+backend+' retains managed settings and measured resident counts');
   ok(ctx.$('context-value').textContent==='0 / 32768','empty discrete KV remains a valid zero');
  }
+ const GiB=2**30;
+ const loaned={arch:'qwen4exp',backend:'cuda',memory_model:'discrete',expert_total:5120,expert_slots:2000,
+   expert_slots_primary:4000,expert_cache_mib:8192,kv_mapped_bytes:2*GiB,kv_logical_bytes:24*GiB};
+ const board={gpu_mem_total:48*GiB,gpu_mem_used:0,gpus:[{mem_total:24*GiB,mem_used:12*GiB}]};
+ paint({engine:loaned,hardware:board,live:{state:'idle'}});
+ let vram=ctx.resourceSnapshot().placement.vram;
+ ok(vram.total===24*GiB&&vram.used===12*GiB&&vram.experts===4*GiB&&vram.expertsEstimated&&vram.kv===2*GiB,
+   'a Qwen4 loan is estimated from live versus initial residency and the single board’s physical memory');
+ paint({engine:{...loaned,expert_slots_primary:undefined},hardware:board,live:{state:'idle'}});
+ ok(ctx.resourceSnapshot().placement.vram.experts===undefined,'a Qwen4 size with unknown startup residency is not invented');
+ paint({engine:loaned,hardware:{...board,gpus:[{mem_total:24*GiB},{mem_total:24*GiB}]},live:{state:'idle'}});
+ ok(ctx.resourceSnapshot().placement.vram===null,'one board breakdown is not invented from combined adapters');
+ ctx.busy=false;
+ ctx.performance=performance;
+ ctx.headers=()=>({});
+ ctx.setBusy=()=>{};
+ ctx.loadHealth=async()=>{};
+ ctx.render=()=>{};
+ ctx.fetch=async()=>({ok:false});
+ ctx.StrataResourceDialogs={usage:R.usage};
+ let body;
+ ctx.modelControl=async (url,opts)=>{
+   body=JSON.parse(opts.body);
+   return {placement:{...body, placement_reserve_mib:body.reserve_mib}};
+ };
+ ctx.lastMetrics={engine:{memory_model:'discrete'}};
+ await ctx.applyResourcePlacement({model:ctx.health.model,gpuExperts:0,reserveMiB:256});
+ ok(body.gpu_experts===0&&body.reserve_mib===256,'the wire payload carries the Expert reserve with CPU-only placement');
+ await ctx.applyResourcePlacement({model:ctx.health.model,gpuExperts:null,reserveMiB:256});
+ ok(body.gpu_experts===null&&!Object.hasOwn(body,'reserve_mib'),'the wire payload omits Expert reserve on reset');
+ ctx.placementSampleValid=true;
+
  paint({engine:{memory_model:'discrete'},hardware_static:{},live:{state:'idle'}});
  ok(ctx.$('context-value').textContent==='–'&&ctx.$('placement-gpu').textContent==='–','missing discrete metrics stay unknown instead of inheriting UMA policy or KV usage');
  let finishRead;ctx.modelControl=(url,options)=>{requests.push({url,options});return new Promise(resolve=>finishRead=resolve);};
@@ -134,21 +166,22 @@ async function main(){
  ok(f.find('.resource-dialog__summary').hidden===false&&f.find('.resource-dialog__summary').querySelector('div').textContent==='Remember the decision.','summary is available as plain text');
  f.api.close();ok(f.doc.activeElement===opener,'closing restores the original trigger focus');
  f.state.busy=true;f.api.openKV(opener);ok(f.find('[data-action]').disabled,'busy inference cannot start another compaction');f.api.close();
- f.state.busy=false;f.api.openPlacement(opener);const radios=f.api.element.radios;
- ok(radios[0].checked&&f.find('input[type="range"]').disabled&&f.find('[data-action]').disabled,'automatic mode initially retains its current setting');
- radios[0].checked=false;radios[1].checked=true;radios[1].emit('change');const range=f.find('input[type="range"]');range.value='0';range.emit('input');
- ok(!range.disabled&&f.find('.resource-dialog__range output').textContent==='0%','CPU-only zero is a selectable custom target');
+ f.state.busy=false;f.api.openPlacement(opener);
+ const range=f.find('[data-expert-range]');
+ ok(!range.disabled&&range.value==='70'&&f.find('[data-action]').disabled,'an old API leaves the measured position immediately adjustable');
+ ok(!f.api.element.innerHTML.includes('type="radio"')&&!f.api.element.innerHTML.includes('type="number"'),'placement has no mode radios or numeric target');
+ range.value='0';range.emit('input');
  f.api.refresh();ok(range.value==='0','live metrics do not overwrite an edited target');
- f.find('[data-action]').click();await tick();ok(f.calls.at(-1).gpuPercent===0,'zero is sent as zero, not automatic');
- ok(f.find('[data-gpu-actual]').textContent==='65%'&&f.find('.resource-dialog__requested').textContent.includes('0%'),'current and requested placement are shown separately');
- radios[0].checked=true;radios[1].checked=false;radios[0].emit('change');f.find('[data-action]').click();await tick();ok(f.calls.at(-1).gpuPercent===null,'automatic mode explicitly clears the custom target');
+ f.find('[data-action]').click();await tick();ok(f.calls.at(-1).gpuPercent===0,'zero remains an explicit CPU-only request on old APIs');
+ ok(f.find('[data-expert-share]').textContent==='Experts: VRAM 65% · RAM 35%','the dialog retains only the actual placement shares');
+ f.find('[data-reset-placement]').click();await tick();ok(f.calls.at(-1).gpuPercent===null,'reset clears an existing custom target');
  f.api.close();
- f.state.placement.legacyBudgetGiB=3.5;f.api.openPlacement();ok(!f.api.element.radios[0].checked&&!f.api.element.radios[1].checked&&f.find('[data-action]').disabled,'a legacy GiB budget is not misrepresented as automatic');
- ok(f.find('.resource-dialog__requested').textContent.includes('3.5 GiB'),'the existing explicit memory limit is visible');
- f.api.element.radios[1].checked=true;f.api.element.radios[1].emit('change');ok(f.find('input[type="range"]').value==='70','custom mode starts near the current actual GPU share');f.api.close();delete f.state.placement.legacyBudgetGiB;
- f.state.placement.legacyBudget=true;f.state.placement.legacyExpertSlots=0;f.api.openPlacement();ok(!f.api.element.radios[0].checked&&!f.api.element.radios[1].checked&&!f.find('.resource-dialog__requested').textContent.includes('0 GiB'),'legacy expert slots stay manual without inventing a memory size');f.api.close();delete f.state.placement.legacyBudget;delete f.state.placement.legacyExpertSlots;
+ f.state.placement.legacyBudgetGiB=3.5;f.api.openPlacement();
+ ok(!f.find('[data-reset-placement]').hidden&&f.find('[data-action]').disabled,'an existing legacy limit can be reset without automatically rewriting it');
+ f.api.destroy();
  let resolveReload,args;
- f=fixture({onPlacement:input=>{args=input;return new Promise(resolve=>{resolveReload=resolve;});}});f.api.openPlacement();const modes=f.api.element.radios;modes[0].checked=false;modes[1].checked=true;modes[1].emit('change');f.find('input[type="range"]').value='100';f.find('input[type="range"]').emit('input');f.find('[data-action]').click();
+ f=fixture({onPlacement:input=>{args=input;return new Promise(resolve=>{resolveReload=resolve;});}});f.api.openPlacement();
+ f.find('[data-expert-range]').value='100';f.find('[data-expert-range]').emit('input');f.find('[data-action]').click();
  ok(args.gpuPercent===100&&f.find('[data-close]').disabled&&f.find('[data-dismiss]').disabled,'model reload holds the dialog and preserves a 100 percent request');
  ok(f.api.close()===false&&f.api.element.emit('cancel').defaultPrevented&&f.api.element.open,'Escape and programmatic close cannot orphan an in-flight reload');
  args.onProgress('Reading model weights');f.api.refresh();ok(f.find('.resource-dialog__status').textContent==='Reading model weights','polling preserves detailed reload progress');
@@ -163,20 +196,43 @@ async function main(){
  f.state.model='model-b';f.api.refresh();ok(f.find('[data-action]').disabled&&f.find('.resource-dialog__reason').textContent.includes('model changed'),'model switches invalidate old resource actions');f.api.destroy();
  ok(f.api.element.isConnected===false,'destroy removes the modal');
  const countCalls=[];
- f=fixture({onPlacement:async args=>{countCalls.push(args);f.state.placement.requestedGpuExperts=args.gpuExperts;}});
- Object.assign(f.state.placement,{total:10240,countStep:40,gpu:5000,cpu:5240,gpuPct:48.8,cpuPct:51.2,requestedGpuExperts:null});
- f.api.openPlacement();let countRange=f.find('input[type="range"]'),numberInput=f.find('input[type="number"]');
- ok(countRange.max==='10240'&&countRange.step==='40'&&countRange.dataset.unit==='experts','count mode uses the model capacity and native granularity');
- ok(f.find('[data-gpu-actual]').textContent==='5,000'&&f.find('[data-gpu-share]').textContent==='48.8%'&&!f.find('[data-gpu-share]').hidden,'resident counts are primary and percentages remain visible');
- ok(!numberInput.hidden&&numberInput.disabled,'automatic count mode has a visible disabled numeric target');
- f.api.element.radios[0].checked=false;f.api.element.radios[1].checked=true;f.api.element.radios[1].emit('change');
- ok(numberInput.value==='5000'&&!numberInput.disabled,'custom target starts from the actual resident count');
- numberInput.value='5015';numberInput.emit('input');f.api.refresh();ok(numberInput.value==='5015','metrics do not rewrite a partially typed count');
- numberInput.emit('change');ok(numberInput.value==='5000'&&f.find('.resource-dialog__range output').textContent.includes('5,000 / 10,240'),'committed numeric targets show the legal rounded count');
- f.find('[data-action]').click();await tick();ok(countCalls.at(-1).gpuExperts===5000&&!Object.hasOwn(countCalls.at(-1),'gpuPercent'),'count mode submits an exact expert count without a percentage payload');
- numberInput.value='0';numberInput.emit('input');f.find('[data-action]').click();await tick();ok(countCalls.at(-1).gpuExperts===0,'Apply commits typed zero as CPU-only');
- const numberCalls=countCalls.length;numberInput.value='';numberInput.emit('input');f.find('[data-action]').click();await tick();ok(countCalls.length===numberCalls,'empty numeric input never submits a mistaken zero or automatic target');
- f.api.element.radios[0].checked=true;f.api.element.radios[1].checked=false;f.api.element.radios[0].emit('change');f.find('[data-action]').click();await tick();ok(countCalls.at(-1).gpuExperts===null,'automatic count mode explicitly clears the expert target');f.api.destroy();
+ f=fixture({onPlacement:async args=>{
+   countCalls.push(args);f.state.placement.requestedGpuExperts=args.gpuExperts;
+   f.state.placement.placementReserveMiB=args.reserveMiB ?? null;
+ }});
+ const vram={total:24*GiB,used:20*GiB,experts:10*GiB,kv:2*GiB};
+ Object.assign(f.state.placement,{total:10240,countStep:40,gpu:5120,cpu:5120,gpuPct:50,cpuPct:50,
+   requestedGpuExperts:null,totalExpertBytes:20*GiB,minReserveMiB:256,defaultReserveMiB:768,vram});
+ f.api.openPlacement();
+ const countRange=f.find('[data-expert-range]');
+ ok(countRange.max==='7040'&&countRange.step==='40'&&countRange.value==='6760'&&!countRange.disabled&&f.find('[data-action]').disabled,
+   'the slider starts at 768 MiB of headroom and its maximum leaves 256 MiB after rounding down to a native step');
+ ok(f.find('[data-expert-share]').textContent==='Experts: VRAM 50% · RAM 50%'&&
+   f.find('[data-expert-target]').textContent==='About 13.2 GiB','only actual shares and estimated capacity are visible');
+ ok(f.find('[data-vram-value="experts"]').textContent==='10 GiB'&&f.find('[data-vram-value="free"]').textContent==='4 GiB'&&
+   f.find('[data-vram-value="other"]').textContent==='8 GiB','the unedited chart displays actual usage, including unattributed bytes');
+ countRange.value='99999';countRange.emit('input');f.api.refresh();
+ ok(countRange.value==='7040'&&f.find('[data-vram-heading]').textContent==='Estimated GPU memory after applying'&&
+   f.find('[data-vram-value="free"]').textContent==='256 MiB'&&countRange.attributes['aria-valuetext'].includes('256 MiB remaining'),
+   'moving the slider previews the adjusted allocation and clamps its remaining VRAM');
+ f.find('[data-action]').click();await tick();
+ ok(countCalls.at(-1).gpuExperts===7040&&countCalls.at(-1).reserveMiB===256&&!Object.hasOwn(countCalls.at(-1),'gpuPercent'),
+   'Apply sends a legal count plus the supported reserve');
+ countRange.value='0';countRange.emit('input');f.find('[data-action]').click();await tick();
+ ok(countCalls.at(-1).gpuExperts===0&&countCalls.at(-1).reserveMiB===256,'the left endpoint places zero experts on VRAM');
+ f.find('[data-reset-placement]').click();await tick();
+ ok(countCalls.at(-1).gpuExperts===null&&countCalls.at(-1).reserveMiB===undefined&&countRange.value==='6760',
+   'reset drops the user reserve and returns the slider to the recommended position');
+ f.state.placement.vram={...vram,expertsEstimated:true};f.api.refresh();
+ ok(f.find('[data-vram-value="experts"]').textContent==='≈10 GiB'&&f.find('[data-vram-value="other"]').textContent==='≈8 GiB',
+   'estimated Expert memory is distinguishable from exact telemetry');
+ f.state.placement.vram={...vram,kv:undefined};f.api.refresh();
+ ok(f.find('[data-vram-row="kv"]').hidden&&f.find('[data-vram-value="other"]').textContent==='10 GiB',
+   'unknown KV is not shown as zero and stays in other usage');
+ f.state.placement.vram=undefined;f.api.refresh();
+ ok(!countRange.disabled&&countRange.value==='5120'&&f.find('[data-expert-target]').textContent==='–',
+   'unavailable memory leaves the measured placement usable without inventing a byte estimate');
+ f.api.destroy();
  // A dialog opened before topology is known must obey a newly fixed policy,
  // even if an earlier managed endpoint read returns editable discrete data.
  let completePlacementRead;
@@ -184,10 +240,10 @@ async function main(){
  f.state.placement={fixed:true,gpuPct:100,cpuPct:0,adjustable:false,reason:'Fixed GPU execution uses shared system RAM.'};f.api.refresh();
  completePlacementRead({gpuPct:65,cpuPct:35,requestedGpuPercent:20,adjustable:true,total:10240,countStep:40});await tick();
  ok(f.find('[data-gpu-actual]').textContent==='100%'&&f.find('[data-cpu-actual]').textContent==='0%','live UMA policy overrides cached managed endpoint percentages and counts');
- ok(f.find('[data-actual-label]').textContent==='Fixed execution policy'&&f.find('#'+f.api.element.attributes['aria-describedby']).textContent===f.state.placement.reason,'read-only direct dialog explains the fixed policy');
- ok(f.find('.resource-dialog__mode').hidden&&f.find('.resource-dialog__range').hidden&&f.find('[data-action]').hidden&&f.find('[data-action]').disabled,'direct UMA dialog has no reload or placement controls');
- f.api.element.radios[1].checked=true;f.api.element.radios[1].emit('change');f.find('[data-action]').click();await tick();
- ok(f.calls.length===0&&f.find('input[type="range"]').disabled,'synthetic changes in a read-only dialog cannot call the placement mutation');
+ ok(f.find('[data-fixed-label]').textContent==='Fixed execution policy'&&f.find('#'+f.api.element.attributes['aria-describedby']).textContent===f.state.placement.reason,'read-only direct dialog explains the fixed policy');
+ ok(f.find('[data-expert-controls]').hidden&&f.find('[data-action]').hidden&&f.find('[data-action]').disabled,'direct UMA dialog has no reload or placement controls');
+ f.find('[data-expert-range]').value='0';f.find('[data-expert-range]').emit('input');f.find('[data-action]').click();await tick();
+ ok(f.calls.length===0&&f.find('[data-expert-range]').disabled,'synthetic changes in a read-only dialog cannot call the placement mutation');
  f.api.close();f.api.openKV();
  ok(!f.find('[data-action]').hidden&&!f.find('[data-action]').disabled,'returning to KV restores its independent supported action');f.api.destroy();
  let applyMemory;
