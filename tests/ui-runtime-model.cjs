@@ -158,7 +158,7 @@ async function main() {
   // The resource dialog has its own compaction entry point; it must pin the
   // request too, even though it is cancelled if external switching wins.
   f = fixture(); f.messages = history; f.chat = {}; f.resourceOperation = null;
-  Object.assign(f, {effortForModel: () => "on", mcpInfo: {tools: 0}, modelOperationBusy: () => false,
+  Object.assign(f, {thinkingPayload: () => ({reasoning_effort: "on"}), mcpInfo: {tools: 0}, modelOperationBusy: () => false,
     setBusy() {}, renderChat() {}, contextJson: async (url, request) => {
       manualCounts.push(copy(request)); f.health = {status: "ok", model: "gemma-4-26b-a4b-it"};
       f.clockNow = Date.parse("2026-11-18T15:00:00.100Z");

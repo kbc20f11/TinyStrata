@@ -36,8 +36,10 @@ async function resourcePolicyChecks(){
  const ctx={console,Map,Number,Math,JSON,Error,Promise,AbortController,
   $:id=>{if(!nodes.has(id))nodes.set(id,new Element(doc));return nodes.get(id);},
   tr:(key,fallback,values={})=>fallback.replace(/\{(\w+)\}/g,(_,key)=>values[key]),fmt:String,kfmt:String,ctxfmt:String,
-  lastMetrics:null,placementSampleValid:true,modelSwitching:false,modelOp:null,health:{model:'qwen3.6-35b-a3b',backend:'sycl'},messages:[],chat:{},
-  modelOperationBusy:()=>false,StrataContextCompaction:{canCompact:()=>true},
+  lastMetrics:null,placementSampleValid:true,modelSwitching:false,modelOp:null,health:{model:'qwen3.6-35b-a3b',backend:'sycl'},messages:[],chat:{},chatId:'a',apiKey:'',
+  runtimeModelId:()=>ctx.health.model,generatingChat:()=>false,settings:{},effortForModel:()=> 'medium',thinkingPayload:()=>({}),mcpInfo:{tools:0},
+  modelOperationBusy:()=>false,StrataContextCompaction:{canCompact:()=>true,project:async rows=>({messages:rows})},StrataResourceDialogs:R,
+  apiMessageSerializer:()=>rows=>rows,StrataLocalTools:{definitions:()=>[]},
   modelControl:async(url,options)=>{requests.push({url,options});return {placement:{model:ctx.health.model,supported:true,gpu_percent:null,expert_total:10240,count_step:40}};}};
  vm.createContext(ctx);vm.runInContext(block('function umaMemory(','function gpuMemoryReading(')+block('function expertPlacement(','function render(m)')+actions,ctx);
  const intel={engine:{backend:'sycl',memory_model:'uma',expert_slots:0,kv_used_tokens:7112,max_context:262144},hardware_static:{gpu_memory_model:'uma'},live:{state:'idle'}};
@@ -47,7 +49,7 @@ async function resourcePolicyChecks(){
  ok(ctx.$('placement-gpu').textContent==='100%'&&ctx.$('placement-cpu').textContent==='0%'&&!ctx.$('placement-track').hidden,'Intel UMA shows the fixed GPU execution policy without expert residency counters');
  ok(ctx.$('placement-gpu-bar').style.width==='100%'&&ctx.$('placement-cpu-bar').style.width==='0%','fixed UMA execution draws a complete GPU share');
  ok(ctx.$('chat-placement').title.includes('policy')&&!ctx.$('chat-placement').title.includes('undefined'),'tooltip identifies policy rather than inventing counts');
- ok(ctx.$('context-value').textContent==='7112 / 262144'&&ctx.$('context-pct').textContent.startsWith('2.7'),'actual Intel committed KV usage and logical maximum remain visible');
+ ok(ctx.$('context-value').textContent==='0 / 262144'&&ctx.contextUsage(intel.engine).used===7112,'empty chat and engine KV retain their separate counts');
  vm.runInContext('resourcePlacementSettings.set(health.model,{supported:true,gpu_percent:20,gpu_experts:2048,expert_total:10240,count_step:40})',ctx);
  let snapshot=ctx.resourceSnapshot();
  ok(snapshot.placement.fixed&&snapshot.placement.adjustable===false&&snapshot.placement.gpuPct===100&&snapshot.placement.cpuPct===0,'UMA policy overrides stale adjustable managed-endpoint settings');
@@ -57,7 +59,7 @@ async function resourcePolicyChecks(){
  for(const target of [{gpuPercent:0},{gpuExperts:0}]) await assert.rejects(ctx.applyResourcePlacement({...request,...target}),/policy/);
  ok(requests.length===0&&ctx.placementSampleValid,'direct UMA percentage and expert-count mutations fail before network or state invalidation');
  let opens=0,intelOpens=0;
- ctx.StrataResourceDialogs={create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}})};
+ ctx.StrataResourceDialogs={usage:R.usage,create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}})};
  ctx.initResourceDialogs();ctx.$('chat-placement').onclick();
  ok(opens===0&&intelOpens===1,'the Intel button opens TinyStrata memory without opening discrete placement controls');
  ctx.$('chat-context').onclick();ok(opens===1,'KV usage and compaction stay independently accessible');
@@ -82,6 +84,26 @@ async function resourcePolicyChecks(){
  finishRead({placement:{model:ctx.health.model,supported:true,gpu_percent:20,expert_total:10240,count_step:40}});
  const late=await pending;
  ok(late.fixed&&late.adjustable===false&&late.total===undefined,'a managed endpoint read that completes after UMA detection cannot re-enable controls');
+
+ const counts=[];
+ ctx.contextJson=async (url,body,signal)=>new Promise(resolve=>counts.push({url,body,signal,resolve}));
+ ctx.messages=[{role:'user',text:'original chat'}];
+ paint(intel); paint(intel); await tick();
+ ok(counts.length===1&&ctx.resourceSnapshot().kv.counting&&ctx.$('context-value').textContent==='–',
+   'the footer and dialog wait for one shared count and do not fall back to engine KV');
+ ctx.chatId='b'; ctx.messages=[{role:'user',text:'selected chat'}];
+ paint(intel); await tick();
+ counts[0].resolve({model:ctx.health.model,prompt_tokens:999,max_context:262144}); await tick();
+ ok(counts[0].signal.aborted&&ctx.resourceSnapshot().kv.used===undefined,'a previous chat cannot publish a late count');
+ counts[1].resolve({model:ctx.health.model,prompt_tokens:56130,max_context:262144,exact:false}); await tick();
+ ok(ctx.resourceSnapshot().kv.used===56130&&ctx.resourceSnapshot().kv.estimated&&ctx.$('context-value').textContent==='≈56130 / 262144',
+   'both displays use the active chat count and mark an estimated image count');
+ paint({...intel,engine:{...intel.engine,kv_used_tokens:56931}});
+ ok(counts.length===2&&ctx.$('context-value').textContent==='≈56130 / 262144','engine KV changes do not invalidate the chat count');
+ ctx.messages[0].text='in-place edit'; ctx.chat.time=1;
+ paint(intel); await tick();
+ ok(counts.length===3&&counts[2].body.messages[0].text==='in-place edit','saving an in-place edit starts a new count');
+ counts[2].resolve({model:ctx.health.model,prompt_tokens:7,max_context:262144}); await tick();
 }
 async function main(){
  ok(R.usage({used:0,total:1000}).available===1000,'an empty context has all capacity available');

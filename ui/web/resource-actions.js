@@ -2,11 +2,10 @@
 "use strict";
 let resourceOperation = null, resourceDialogs = null;
 const resourcePlacementSettings = new Map();
-let resourceIntelMemory = null;
+let resourceIntelMemory = null, chatContextCount = null;
 
-function resourceChatRequest(rows) {
-  const body = {model: health.model, messages: apiMessages(rows), stream: false, reasoning_effort: effortForModel()};
-  if (health.model === "gemma-4-26b-a4b-it") body.chat_template_kwargs = {enable_thinking: body.reasoning_effort !== "none"};
+function resourceChatRequest() {
+  const body = {model: health.model, stream: false, ...thinkingPayload()};
   if (settings.max) body.max_tokens = +settings.max;
   const tools = StrataLocalTools.definitions(settings);
   if (tools.length) body.tools = tools;
@@ -14,13 +13,63 @@ function resourceChatRequest(rows) {
   return body;
 }
 
+function refreshChatContext(metrics) {
+  const model = runtimeModelId();
+  const available = model && metrics && placementSampleValid && metrics.live?.state !== "unloaded" &&
+    (!metrics.engine?.model || metrics.engine.model === model) &&
+    !modelSwitching && !modelOp && !generatingChat() && resourceOperation !== "compact";
+  if (!available) {
+    chatContextCount?.controller?.abort();
+    chatContextCount = null;
+    return null;
+  }
+  const limit = metrics.engine?.max_context || health.max_context;
+  const checkpoint = chat?.compaction;
+  // The saved chat's timestamp changes on in-place edits and completed replies.
+  // The logical limit can also change after a model starts, notably on Intel.
+  const key = [chatId, messages, messages.length, chat?.time, checkpoint, model, limit, apiKey,
+    settings.max, effortForModel(), !!settings.webSearch, settings.mcp !== false && mcpInfo.tools, new Date().toDateString()];
+  if (chatContextCount && key.every((value, i) => value === chatContextCount.key[i])) return chatContextCount.sample;
+  chatContextCount?.controller?.abort();
+  const request = {key, sample: null, controller: null};
+  chatContextCount = request;
+  if (!messages.length) {
+    if (Number.isSafeInteger(limit) && limit > 0) request.sample = {used: 0, total: limit};
+    return request.sample;
+  }
+  request.controller = new AbortController();
+  const {signal} = request.controller;
+  readChatContext(model, messages.slice(), checkpoint, signal).then((sample) => {
+    if (!signal.aborted) request.sample = sample;
+  }).catch(() => { /* An unavailable count stays unknown, without using an unrelated engine prefix. */ })
+    .finally(() => {
+      if (chatContextCount !== request) return;
+      request.controller = null;
+      renderContext(lastMetrics);
+    });
+  return null;
+}
+
+async function readChatContext(model, rows, checkpoint, signal) {
+  const body = resourceChatRequest(), serialize = apiMessageSerializer(model);
+  const projection = await StrataContextCompaction.project(rows, checkpoint);
+  if (signal.aborted) return null;
+  body.messages = serialize(projection.messages, projection.summary);
+  const count = await contextJson("v1/chat/token-count", body, signal);
+  if (count.model !== model || !Number.isSafeInteger(count.prompt_tokens) || count.prompt_tokens < 0 ||
+      !Number.isSafeInteger(count.max_context) || count.max_context <= 0) return null;
+  return {used: count.prompt_tokens, total: count.max_context, estimated: count.exact === false,
+    canCompact: StrataContextCompaction.canCompact(rows, {checkpoint: projection.checkpoint})};
+}
+
 function resourceSnapshot() {
   const unloaded = lastMetrics?.live?.state === "unloaded";
   const engine = placementSampleValid && !unloaded && !modelSwitching && !modelOp ? lastMetrics?.engine : null;
-  const kv = contextUsage(engine), fixed = fixedExpertPlacement(lastMetrics), placement = expertPlacement(engine);
+  const fixed = fixedExpertPlacement(lastMetrics), placement = expertPlacement(engine);
   const configured = resourcePlacementSettings.get(health.model);
   return {model: health.model, busy: modelOperationBusy(),
-    kv: {used: kv?.used, total: kv?.total, canCompact: StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
+    kv: {...chatContextCount?.sample, counting: !!chatContextCount?.controller,
+      canCompact: chatContextCount?.sample?.canCompact ?? StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
     intelMemory: resourceIntelMemory?.model === health.model ? resourceIntelMemory : null,
     placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {gpuPct: placement?.gpuPct, cpuPct: placement?.cpuPct, gpu: placement?.gpu, cpu: placement?.cpu, total: placement?.total ?? configured?.expert_total,
       requestedGpuPercent: configured?.gpu_percent ?? null, adjustable: configured?.supported === true,
@@ -28,18 +77,6 @@ function resourceSnapshot() {
       legacyBudget: configured?.legacy_budget === true, legacyBudgetGiB: configured?.legacy_budget ? configured.expert_vram_gib : null,
       legacyExpertSlots: configured?.legacy_expert_slots,
       reason: configured?.supported === false ? configured.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""}};
-}
-
-async function readResourceKV({signal, model}) {
-  const owner = chatId, source = messages;
-  const projection = await StrataContextCompaction.project(source, chat?.compaction);
-  const body = resourceChatRequest(projection.messages);
-  body.messages = apiMessageSerializer(body.model)(projection.messages, projection.summary);
-  const count = await contextJson("v1/chat/token-count", body, signal);
-  if (model !== health.model || count.model !== model || owner !== chatId || source !== messages)
-    throw new Error(tr("resources.modelChanged", "The model changed. Reopen this dialog to continue."));
-  return {used: count.prompt_tokens, total: count.max_context,
-    canCompact: StrataContextCompaction.canCompact(source, {checkpoint: projection.checkpoint})};
 }
 
 async function readResourcePlacement({signal, model}) {
@@ -80,7 +117,7 @@ async function compactResourceKV({signal, model, onProgress}) {
   resourceOperation = "compact";
   setBusy(false);
   try {
-    const body = resourceChatRequest(source);
+    const body = resourceChatRequest();
     const serialize = apiMessageSerializer(body.model);
     const prepared = await StrataContextCompaction.prepare({messages: source, checkpoint: owner?.compaction, request: body, force: true,
       signal, serialize, count: (request) => contextJson("v1/chat/token-count", request, signal),
@@ -99,8 +136,7 @@ async function compactResourceKV({signal, model, onProgress}) {
     const last = source.findLast((row) => row.role === "assistant");
     if (last) last.compaction = {summary: prepared.checkpoint.summary, beforeTokens: prepared.beforeTokens, afterTokens: prepared.afterTokens};
     saveChat(); renderChat();
-    // No cancellable await follows the atomic checkpoint commit. The regular
-    // metrics poll updates the footer from the newly warmed native prefix.
+    // No cancellable await follows the atomic checkpoint commit.
     return {beforeTokens: prepared.beforeTokens, afterTokens: prepared.afterTokens, summary: prepared.checkpoint.summary};
   } finally { resourceOperation = null; setBusy(!!busy); }
 }
@@ -144,9 +180,12 @@ async function applyResourceModelSetting(model, path, payload, onProgress, accep
 }
 
 function initResourceDialogs() {
-  resourceDialogs = StrataResourceDialogs.create({getSnapshot: resourceSnapshot, readKV: readResourceKV, readPlacement: readResourcePlacement,
+  resourceDialogs = StrataResourceDialogs.create({getSnapshot: resourceSnapshot, readPlacement: readResourcePlacement,
     readIntelMemory, onIntelMemory: applyIntelMemory, onCompact: compactResourceKV, onPlacement: applyResourcePlacement, tr, format: fmt});
-  $("chat-context").onclick = () => resourceDialogs.openKV($("chat-context"));
+  $("chat-context").onclick = () => {
+    renderContext(lastMetrics);
+    resourceDialogs.openKV($("chat-context"));
+  };
   $("chat-placement").onclick = () => {
     const trigger = $("chat-placement");
     if (intelMemoryPlacement(lastMetrics)) resourceDialogs.openIntelMemory(trigger);

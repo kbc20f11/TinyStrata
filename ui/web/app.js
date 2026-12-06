@@ -625,22 +625,23 @@ function contextUsage(eng) {
   return {used, total, fraction: used / total};
 }
 function renderContext(m) {
-  const el = $("chat-context"), unloaded = m && m.live && m.live.state === "unloaded";
-  const sample = placementSampleValid && !modelSwitching && !modelOp && !unloaded && m ? contextUsage(m.engine) : null;
-  const label = tr("context.label", "KV cache usage");
-  const detail = sample ? tr("context.counts", "{used} / {total} tokens ({pct}%)", {used: fmt(sample.used), total: fmt(sample.total), pct: fmt(sample.fraction * 100, 1)})
+  const el = $("chat-context"), unloaded = m?.live?.state === "unloaded";
+  const count = refreshChatContext(m), sample = StrataResourceDialogs.usage(count);
+  const label = tr("resources.kvTitle", "Context usage");
+  const estimate = count?.estimated ? "≈" : "";
+  const values = sample && {used: estimate + fmt(sample.used), total: fmt(sample.total), pct: estimate + fmt(sample.pct, 1)};
+  const detail = values ? tr("context.counts", "{used} / {total} tokens ({pct}%)", values)
     : modelSwitching ? tr("model.switching", "Switching model…")
-    : unloaded ? tr("context.unloaded", "Load a model to see its KV cache usage.")
-    : tr("context.unavailable", "KV cache usage is unavailable.");
+    : unloaded ? tr("context.unloaded", "Load the model to see context usage.")
+    : tr("context.unavailable", "Context usage is unavailable.");
   el.dataset.state = sample ? "ready" : "unknown";
-  if (sample && sample.fraction >= .8) el.dataset.tone = sample.fraction >= .95 ? "danger" : "warn";
+  if (sample && sample.pct >= 80) el.dataset.tone = sample.pct >= 95 ? "danger" : "warn";
   else delete el.dataset.tone;
-  $("context-value").textContent = sample ? `${kfmt(sample.used)} / ${ctxfmt(sample.total)}` : "–";
-  $("context-pct").textContent = sample ? `${fmt(sample.fraction * 100, 1)}%` : "–";
+  $("context-value").textContent = values ? `${values.used} / ${values.total}` : "–";
+  $("context-pct").textContent = values ? `${values.pct}%` : "–";
   $("context-track").hidden = !sample;
-  $("context-bar").style.width = sample ? `${sample.fraction * 100}%` : "0%";
-  const hint = tr("context.hint", "Retained KV positions as a share of the logical context limit, including system and reasoning tokens. This is not the share of VRAM allocated to KV. It follows the engine's current prefix, not an inactive chat's saved history.");
-  el.title = `${detail}\n${hint}`;
+  $("context-bar").style.width = sample ? `${sample.pct}%` : "0%";
+  el.title = detail;
   el.setAttribute("aria-label", `${label}: ${detail}`);
   resourceDialogs?.refresh();
 }
@@ -2764,6 +2765,7 @@ function renderChat() {
   renderParent();
   renderUndoBar();
   scrollDown(true);
+  renderContext(lastMetrics);
 }
 // Follow the answer while the reader has not left (#4014). Asking "am I within 120 px of the bottom?" on every frame pulled
 // the view back after every wheel notch (a notch is about 100 px), so scrolling up during a long answer only worked by
@@ -3056,6 +3058,7 @@ function setBusy(on) {
   renderPending();
   renderBackgroundReply();
   syncComposerControls();
+  if (on || modelSwitching || modelOp || resourceOperation) renderContext(lastMetrics);
   if (typeof StrataCodeRunner !== "undefined") for (const button of document.querySelectorAll("[data-python-run]")) button.disabled = on || modelSwitching;
 }
 

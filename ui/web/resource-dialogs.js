@@ -4,7 +4,7 @@
 (function (root) {
   let instance = 0;
   const COPY = {
-    kvTitle: "Context usage", kvDescription: "The context available to this chat, including messages and instructions. This is not VRAM usage.",
+    kvTitle: "Context usage", kvDescription: "Tokens used by this chat’s history and instructions.",
     used: "Used", available: "Available", unavailable: "Not available", tokens: "{n} tokens", usage: "{used} / {total} tokens ({pct}%)",
     compact: "Compact now", compactNote: "Summarize older exchanges while keeping recent turns. The full original history stays saved; summaries can omit details.",
     compactDisabled: "There are no older exchanges to summarize yet.", compacting: "Summarizing earlier conversation…", compacted: "Compacted: {before} → {after} tokens", summary: "View summary",
@@ -105,7 +105,7 @@
       if (stopping) return text("stopping");
       if (pending && kind === "intel-memory") return text("intelMemoryApplying");
       if (pending) return progressText || text(kind === "kv" ? "compacting" : "applying");
-      if (reading) return text("loading");
+      if (reading || kind === "kv" && snapshot.kv?.counting) return text("loading");
       return status ? text(status.key, status.values) : "";
     }
     function render() {
@@ -139,18 +139,20 @@
       let reason = changed ? text("modelChanged") : busy ? text("busy") : fixed || intelMemory ? "" : data.reason || "";
       if (kv) {
         const sample = usage(data), donut = find(".resource-dialog__donut"), ring = find(".resource-dialog__ring-fill");
+        const estimate = data.estimated ? "≈" : "";
+        const used = sample && (estimate + number(sample.used)), pct = sample && (estimate + number(sample.pct, 1));
         donut.dataset.available = String(!!sample);
-        donut.setAttribute("aria-label", sample ? text("usage", {used: number(sample.used), total: number(sample.total), pct: number(sample.pct, 1)}) : text("unavailable"));
+        donut.setAttribute("aria-label", sample ? text("usage", {used, total: number(sample.total), pct}) : text("unavailable"));
         ring.setAttribute("stroke-dasharray", `${sample?.pct || 0} 100`);
         ring.style.visibility = sample && sample.pct > 0 ? "" : "hidden";
-        find("[data-percent]").textContent = sample ? number(sample.pct, 1) + "%" : "–";
-        find("[data-count]").textContent = sample ? `${number(sample.used)} / ${number(sample.total)}` : text("unavailable");
+        find("[data-percent]").textContent = sample ? pct + "%" : "–";
+        find("[data-count]").textContent = sample ? `${used} / ${number(sample.total)}` : text("unavailable");
         find("[data-used-label]").textContent = text("used"); find("[data-available-label]").textContent = text("available");
-        find("[data-used]").textContent = sample ? tokens(sample.used) : "–";
-        find("[data-remaining]").textContent = sample ? tokens(sample.available) : "–";
+        find("[data-used]").textContent = sample ? estimate + tokens(sample.used) : "–";
+        find("[data-remaining]").textContent = sample ? estimate + tokens(sample.available) : "–";
         find("[data-compact-note]").textContent = text("compactNote");
-        find("[data-action]").disabled = pending || reading || busy || data.canCompact !== true || typeof options.onCompact !== "function";
-        if (!reason && !reading && data.canCompact !== true) reason = text("compactDisabled");
+        find("[data-action]").disabled = pending || reading || data.counting || busy || data.canCompact !== true || typeof options.onCompact !== "function";
+        if (!reason && !reading && !data.counting && data.canCompact !== true) reason = text("compactDisabled");
         const summary = find(".resource-dialog__summary"); summary.hidden = !lastSummary;
         summary.querySelector("summary").textContent = text("summary"); summary.querySelector("div").textContent = lastSummary;
       } else if (intelMemory) {
@@ -226,9 +228,10 @@
         find("[data-action]").disabled = disabled || typeof options.onPlacement !== "function" || !dirty;
         if (!reason && !reading && !fixed && data.adjustable !== true) reason = text("placementDisabled");
       }
-      const feedback = find(".resource-dialog__status"); feedback.textContent = statusText(); feedback.dataset.state = failureText ? "error" : pending || reading ? "working" : status?.key === "stopped" ? "neutral" : status ? "success" : "neutral";
+      const working = pending || reading || kv && !!data.counting;
+      const feedback = find(".resource-dialog__status"); feedback.textContent = statusText(); feedback.dataset.state = failureText ? "error" : working ? "working" : status?.key === "stopped" ? "neutral" : status ? "success" : "neutral";
       find(".resource-dialog__reason").textContent = reason; find(".resource-dialog__reason").hidden = !reason;
-      dialog.setAttribute("aria-busy", String(pending || reading));
+      dialog.setAttribute("aria-busy", String(working));
     }
     async function read() {
       const reader = kind === "kv" ? options.readKV : kind === "intel-memory" ? options.readIntelMemory : options.readPlacement;
