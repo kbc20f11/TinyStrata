@@ -134,6 +134,7 @@
     const intelRange = find("[data-intel-memory-range]"), allocationScale = find("[data-allocation-scale]");
     let kind = "kv", opener = null, epoch = 0, snapshot = {}, cached = null, model = "", pending = false, reading = false, stopping = false;
     let control = null, readControl = null, draft = null, dirty = false, status = null, failureText = "", lastSummary = "", progressText = "", countMode = null, allocation = null, placementScale = null, placementInitial = null;
+    let placementSaved = false;
     const text = (key, vars = {}) => {
       const fallback = COPY[key] || key;
       const value = options.tr ? options.tr(`resources.${key}`, fallback, vars) : fallback;
@@ -188,6 +189,7 @@
         kv ? "compact" : intelMemory && data.loaded === false ? "applySetting" : "apply");
       find("[data-action]").hidden = fixed;
       resetPlacement.hidden = true;
+      placementSaved = false;
       let reason = changed ? text("modelChanged") : busy ? text("busy") : fixed || intelMemory ? "" : data.reason || "";
       if (kv) {
         const sample = usage(data), donut = find(".resource-dialog__donut"), ring = find(".resource-dialog__ring-fill");
@@ -304,10 +306,10 @@
           !memory && !fixed ? text("vramUnknown") : "";
         find("[data-vram-note]").textContent = note;
         find("[data-vram-note]").hidden = !note;
-        const hasSaved = saved != null || data.legacyBudget === true || finite(data.legacyBudgetGiB) ||
+        placementSaved = saved != null || data.legacyBudget === true || finite(data.legacyBudgetGiB) ||
           finite(data.legacyExpertSlots) || finite(data.placementReserveMiB);
-        resetPlacement.hidden = fixed || !hasSaved;
-        resetPlacement.disabled = !canApply;
+        resetPlacement.hidden = fixed;
+        resetPlacement.disabled = !canApply || (!placementSaved && !dirty);
         resetPlacement.textContent = text("placementReset");
         find("[data-action]").disabled = !canApply || !dirty || draft == null || draft === placementInitial;
         if (!reason && !reading && !fixed && data.adjustable !== true) reason = text("placementDisabled");
@@ -351,6 +353,13 @@
     }
     async function act(reset = false) {
       if ((reset ? resetPlacement.disabled || resetPlacement.hidden : find("[data-action]").disabled) || pending) return;
+      const resetHadFocus = reset && doc.activeElement === resetPlacement;
+      if (reset && !placementSaved) {
+        dirty = false; status = null; failureText = "";
+        render();
+        if (resetHadFocus) range.focus();
+        return;
+      }
       const selected = kind, selectedModel = model, current = ++epoch;
       control = new AbortController(); const signal = control.signal;
       pending = true; stopping = false; failureText = ""; status = null; progressText = ""; render();
@@ -374,7 +383,13 @@
         if (signal.aborted || error.name === "AbortError") status = {key: "stopped"};
         else failureText = selected === "intel-memory" ? text("intelMemorySaveFailed") : error.message || text("failed");
       } finally {
-        if (current === epoch) {pending = false; stopping = false; render(); if (!failureText && !signal.aborted) read();}
+        if (current === epoch) {
+          pending = false; stopping = false; render();
+          if (!failureText && !signal.aborted) {
+            if (resetHadFocus) find("[data-close]").focus();
+            read();
+          }
+        }
       }
     }
     function stopOrClose() {

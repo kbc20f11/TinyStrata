@@ -207,6 +207,13 @@ async function main(){
  const countRange=f.find('[data-expert-range]');
  ok(countRange.max==='7040'&&countRange.step==='40'&&countRange.value==='6760'&&!countRange.disabled&&f.find('[data-action]').disabled,
    'the slider starts at 768 MiB of headroom and its maximum leaves 256 MiB after rounding down to a native step');
+ const reset = f.find('[data-reset-placement]');
+ ok(!reset.hidden && reset.disabled, 'reset is visible and disabled at the unsaved default');
+ countRange.value='0';countRange.emit('input');
+ ok(!reset.disabled, 'moving the slider enables reset without saving placement');
+ reset.focus();reset.click();await tick();
+ ok(countCalls.length===0&&countRange.value==='6760'&&reset.disabled&&f.doc.activeElement===countRange,
+   'reset discards a draft locally and restores slider focus and the recommended position');
  ok(f.find('[data-expert-share]').textContent==='Experts: VRAM 50% · RAM 50%'&&
    f.find('[data-expert-target]').textContent==='About 13.2 GiB','only actual shares and estimated capacity are visible');
  ok(f.find('[data-vram-value="experts"]').textContent==='10 GiB'&&f.find('[data-vram-value="free"]').textContent==='4 GiB'&&
@@ -220,9 +227,11 @@ async function main(){
    'Apply sends a legal count plus the supported reserve');
  countRange.value='0';countRange.emit('input');f.find('[data-action]').click();await tick();
  ok(countCalls.at(-1).gpuExperts===0&&countCalls.at(-1).reserveMiB===256,'the left endpoint places zero experts on VRAM');
- f.find('[data-reset-placement]').click();await tick();
+ reset.focus();reset.click();await tick();
  ok(countCalls.at(-1).gpuExperts===null&&countCalls.at(-1).reserveMiB===undefined&&countRange.value==='6760',
    'reset drops the user reserve and returns the slider to the recommended position');
+ ok(!reset.hidden&&reset.disabled&&f.doc.activeElement===f.find('[data-close]'),
+   'after saving a reset, the button stays visible and focus moves to Close');
  f.state.placement.vram={...vram,expertsEstimated:true};f.api.refresh();
  ok(f.find('[data-vram-value="experts"]').textContent==='≈10 GiB'&&f.find('[data-vram-value="other"]').textContent==='≈8 GiB',
    'estimated Expert memory is distinguishable from exact telemetry');

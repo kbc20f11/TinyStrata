@@ -110,12 +110,21 @@
 @media (max-width: 440px) {
   .resource-dialog { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }
   .resource-dialog__header, .resource-dialog__body { padding: var(--st-s-4); }
+  .resource-dialog[data-kind="placement"] .resource-dialog__header > div { min-width: 0; }
+  .resource-dialog[data-kind="placement"] h2 { font-size: var(--st-fs-lg); overflow-wrap: anywhere; }
   .resource-dialog__usage { gap: var(--st-s-3); }
   .resource-dialog__donut { width: 150px; height: 150px; }
   .resource-dialog__donut-value strong { font-size: var(--st-fs-xl); }
   .resource-dialog__donut-value span { width: 112px; }
   .resource-dialog__legend dd { font-size: var(--st-fs-sm); }
   .resource-dialog__actions { padding: var(--st-s-4); }
+  .resource-dialog__actions:has(> [data-reset-placement]:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+  .resource-dialog__actions > .resource-dialog__reset { grid-column: 1 / -1; justify-self: start; margin-inline-end: 0; }
+  .resource-dialog__actions .st-btn { min-width: 0; overflow-wrap: anywhere; }
+  .resource-dialog__vram-caption { margin-bottom: var(--st-s-1); }
   .resource-dialog__vram-legend { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .resource-dialog__ring-fill { transition: none; } }
