@@ -5,6 +5,8 @@ process, model artifact, GPU, download or installed profile is used.
 """
 from contextlib import redirect_stdout
 from copy import deepcopy
+from dataclasses import replace
+import hashlib
 from io import StringIO
 import json
 from pathlib import Path
@@ -13,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from serve import frontend
+from serve import frontend, model_download, tinyconfig
 from serve.frontend import ChatTemplate
 from serve.model_profiles import ModelProfile
 from serve.model_switch import ModelBundle, ModelSwitcher
@@ -55,16 +57,21 @@ class Engine(MockEngine):
 
 
 class Vision:
-    def __init__(self, events, name, *, failed=False):
+    def __init__(self, events, name, *, failed=False, can_start=False):
         self.events, self.name = events, name
         self.gpu, self.elastic, self.running = True, False, False
         self.startup_error = "earlier image worker failure" if failed else ""
+        self.can_start = can_start
 
     def alive(self):
         return self.running
 
     def restart(self):
         self.events.append(self.name + ".vision.restart")
+        if self.can_start:
+            self.running = True
+            self.startup_error = ""
+            return
         raise RuntimeError(self.name + " image allocation refused")
 
     def unload(self):
@@ -103,6 +110,11 @@ class Profiles:
 
     def get(self, model):
         return self.rows[model]
+
+    def update(self, model, cfg, *, save=False):
+        self.rows[model] = replace(self.rows[model], config=deepcopy(cfg))
+        if save:
+            self.rows[model].path.write_text(json.dumps(cfg), encoding="utf-8")
 
     def context_info(self, model):
         self.resolve(model)
@@ -224,6 +236,111 @@ class ModelSwitchVisionResilience(unittest.TestCase):
         self.assertTrue(models[NEW]["active"])
         self.assertFalse(models[OLD]["active"])
         self.assert_profiles_unchanged()
+
+    def set_active_projector(self):
+        root = self.profiles.get(OLD).path.parent
+        model, projector, exe = (root / name for name in ("model.gguf", "projector.gguf", "vision.exe"))
+        model.touch()
+        exe.touch()
+        projector.write_bytes(b"test projector weights")
+        self.enterContext(mock.patch.object(model_download, "FIXED_MMPROJ",
+            replace(model_download.FIXED_MMPROJ, filename=projector.name, size=projector.stat().st_size,
+                    sha256=hashlib.sha256(projector.read_bytes()).hexdigest())))
+        cfg = self.profiles.get(OLD).config
+        self.profiles.update(OLD, {**cfg, "vision_mode": "cpu", "args": [*cfg["args"], "--model", str(model), "--vision"],
+                                  "download_dir": str(root),
+                                  "vision": {"exe": str(exe), "mmproj": str(projector), "model": str(model),
+                                             "gpu": False, "threads": 2, "min_tokens": 16, "max_tokens": 32}}, save=True)
+        self.old_vision.running = True
+        self.old_vision.startup_error = ""
+        return projector
+
+    def toggle(self, enabled, *, encoder_starts=True):
+        profile = self.profiles.get(OLD)
+        tag = "on" if enabled else "off"
+        candidate = Engine(self.tok, self.events, tag)
+        projector = Vision(self.events, tag, can_start=encoder_starts) if enabled else None
+        def prepare(model, config):
+            self.assertEqual(model, OLD)
+            self.assertEqual(bool(projector), "--vision" in config["args"])
+            fresh = Service(candidate, self.tok, self.svc.template, model_name=OLD, vision=projector)
+            return ModelBundle(OLD, config, profile.path, fresh)
+
+        handler = object.__new__(make_handler(self.svc))
+        handler.headers, handler.path = {"Content-Type": "application/json"}, "/v1/model/vision"
+        handler._body = lambda: json.dumps({"model": OLD, "enabled": enabled}).encode()
+        handler._json = lambda status, value: setattr(handler, "result", (status, value))
+        with mock.patch.object(self.control, "_prepare", side_effect=prepare), redirect_stdout(StringIO()):
+            handler.do_POST()
+            code, submitted = handler.result
+            self.assertEqual(code, 202)
+            self.assertIs(submitted["vision"]["pending"], enabled)
+            self.control._worker.join(timeout=3)
+            self.assertFalse(self.control._worker.is_alive())
+        handler.do_GET()
+        self.assertEqual(handler.result[0], 200)
+        return handler.result[1]
+
+    def test_projector_toggle_reports_persists_and_reloads_text_then_vision(self):
+        projector = self.set_active_projector()
+        self.assertIs(self.control.vision()["vision"]["enabled"], True)
+        disabled = self.toggle(False)
+        self.assertEqual(disabled["operation"]["state"], "ready")
+        self.assertEqual(disabled["vision"], {"model": OLD, "supported": True, "enabled": False, "pending": None})
+        self.assertFalse(self.old_vision.alive())
+        self.assertFalse(self.svc.vision_available())
+        self.assert_text_works("off")
+        off = self.profiles.get(OLD)
+        self.assertEqual(json.loads(off.path.read_text("utf-8"))["vision_mode"], "no")
+        self.assertTrue(projector.is_file())
+        handler = object.__new__(make_handler(self.svc))
+        handler.headers, handler.path = {}, "/health"
+        handler._json = lambda status, value: setattr(handler, "result", (status, value))
+        handler.do_GET()
+        self.assertEqual({key: handler.result[1][key] for key in ("images", "vision_supported", "vision_enabled")},
+                         {"images": False, "vision_supported": True, "vision_enabled": False})
+        enabled = self.toggle(True)
+        self.assertEqual(enabled["operation"]["state"], "ready")
+        self.assertIs(enabled["vision"]["enabled"], True)
+        self.assertTrue(self.svc.vision_available())
+        self.assertTrue(self.svc.vision.alive())
+        saved = json.loads(off.path.read_text("utf-8"))
+        self.assertEqual(saved["vision_mode"], "cpu")
+        self.assertEqual(saved["vision"]["threads"], 2)
+        self.assertEqual(saved["vision"]["min_tokens"], 16)
+        self.assertEqual(saved["vision"]["max_tokens"], 32)
+        self.assertLess(self.events.index("on.vision.restart"), self.events.index("on.engine.restart"))
+
+    def test_failed_enable_keeps_text_runtime_and_saved_disabled_preference(self):
+        self.set_active_projector()
+        self.toggle(False)
+        path = self.profiles.get(OLD).path
+        saved = path.read_bytes()
+        failed = self.toggle(True, encoder_starts=False)
+        self.assertEqual(failed["operation"]["state"], "error")
+        self.assertTrue(failed["operation"]["rolled_back"])
+        self.assertIn("image allocation refused", failed["operation"]["error"])
+        self.assertFalse(failed["vision"]["enabled"])
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertNotIn("on.engine.restart", self.events)
+        self.assert_text_works("off")
+
+    def test_active_work_blocks_projector_reload(self):
+        self.set_active_projector()
+        with self.control.admit(), self.assertRaisesRegex(RuntimeError, "request is preparing"):
+            self.control.start_vision(OLD, False)
+        self.assertIsNone(self.control.vision()["vision"]["pending"])
+
+    def test_explicit_text_only_requires_local_projector_for_a_toggle(self):
+        projector = self.set_active_projector()
+        data = projector.read_bytes()
+        self.profiles.update(OLD, tinyconfig.disable_vision(self.profiles.get(OLD).config))
+        projector.unlink()
+        self.assertEqual(self.control.vision()["vision"],
+                         {"model": OLD, "supported": False, "enabled": False, "pending": None})
+        projector.write_bytes(data)
+        self.assertEqual(self.control.vision()["vision"],
+                         {"model": OLD, "supported": True, "enabled": False, "pending": None})
 
 
 if __name__ == "__main__":

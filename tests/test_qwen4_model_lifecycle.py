@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from serve import model_download as download, model_library as library, model_setup as setup, qwen4_runtime as qwen4, tinyconfig
+from serve import model_download as download, model_library as library, model_setup as setup, qwen4_runtime as qwen4, server, tinyconfig
 from serve.model_switch import ModelSwitcher
 from tests.test_model_download_ranges import RangeSource
 
@@ -333,6 +333,51 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertTrue(plan.management["complete"])
         self.assertEqual(library.delete_files(plan), plan.management["deletable_bytes"])
         self.assertFalse(path.exists())
+
+    def test_managed_repair_restores_ejected_projector_without_enabling_images(self):
+        source = self.source(b"F16 projector rows")
+        projector = self.manifest(download.FIXED_QWEN4_PROJECTOR, source)
+        self.enterContext(patch.object(download, "FIXED_QWEN4_PROJECTOR", projector))
+        self.enterContext(patch.object(library, "FIXED_QWEN4_PROJECTOR", projector))
+        self.enterContext(patch.object(setup, "resolve_vision_executable", return_value=self.exe))
+        self.profile.config["vision_mode"] = "gpu"
+        self.manager = self.switcher._downloader(self.model_id)
+        self.addCleanup(self.manager.close)
+        self.run_transfer()
+        self.profile.config = setup.configure_vision_toggle(self.profile.config, self.config_path, enabled=False)
+        self.assertTrue(self.inventory().management["complete"])
+        self.assertFalse(setup.qwen4_projector_ready(self.profile.config, self.config_path))
+        (self.directory / projector.filename).unlink()
+        self.assertTrue(self.inventory().management["can_download"])
+        self.assertIs(self.switcher._downloader(self.model_id), self.manager)
+        self.run_transfer()
+        self.assertEqual(self.profile.config["vision_mode"], "no")
+        self.assertTrue(self.ready())  # Text can load with the encoder ejected.
+        self.assertTrue(self.inventory().management["complete"])
+        self.assertEqual(source.requests, [None, None])
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+        restored = setup.configure_vision_toggle(self.profile.config, self.config_path, enabled=True)
+        self.assertTrue(setup.qwen4_projector_ready(restored, self.config_path))
+
+        # Simulate a restart with the saved text runtime active. Its original
+        # download callback must record the repaired projector without reloading it.
+        tok = server.ByteTokenizer()
+        engine = server.MockEngine(tok, "text stays ready")
+        template = server.ChatTemplate(Path(setup.ROOT) / "serve/chat_template.jinja")
+        svc = server.Service(engine, tok, template, model_name=self.model_id,
+                             generation_defaults=self.profile.config)
+        (self.directory / projector.filename).unlink()
+        self.manager = server.configure_model_downloads(svc, self.profile.config, self.config_path)
+        self.addCleanup(self.manager.close)
+        self.run_transfer()
+        self.assertIs(svc.engine, engine)
+        self.assertIsNone(svc.vision)
+        self.assertEqual(self.profile.config["vision_mode"], "no")
+        self.assertTrue(self.inventory().management["complete"])
+        self.assertEqual(source.requests, [None, None, None])
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
 
 
 if __name__ == "__main__":

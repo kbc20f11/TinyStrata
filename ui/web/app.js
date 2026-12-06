@@ -424,7 +424,7 @@ async function poll() {
     placementSampleValid = false;
     renderPlacement(null);
     renderContext(null);
-    if (resourceOperation === "placement") setPill("loading", tr("resources.applying", "Reloading model…"));
+    if (resourceOperation === "placement" || resourceOperation === "vision") setPill("loading", tr("resources.applying", "Reloading model…"));
     else if (modelSwitching) setPill("switching", tr("model.switching", "Switching model…"));
     else if (++metricsFailures === 3) setPill("error", tr("pill.unreachable", "Server not reachable"));
   }
@@ -652,7 +652,7 @@ function render(m) {
   // the header pill. modelOp and a local load win over "N queued": with parallel requests, queued stays up through
   // ensure_loaded(), and metrics stay "unloaded" until the engine is READY.
   const localLoad = live.state === "unloaded" && busy != null;
-  if (resourceOperation === "placement") {
+  if (resourceOperation === "placement" || resourceOperation === "vision") {
     setPill("loading", tr("resources.applying", "Reloading model…"));
   } else if (modelSwitching) {
     setPill("switching", tr("model.switching", "Switching model…"));
@@ -1222,6 +1222,7 @@ let modelCatalog = [], modelCatalogTick = 0, modelCatalogLoading = false;
 let modelCatalogChecked = false;
 let modelCatalogEpoch = 0, modelCatalogReloadRequested = false;
 let modelSwitchAvailable = false, modelSwitching = false, modelSwitchTimer = null;
+let imageTogglePending = null;
 let modelSwitchTarget = null, modelSwitchDownload = null;
 let modelSelectionSerial = 0;
 const modelDownloads = new Map();
@@ -1281,14 +1282,17 @@ function activeModelNeedsDownload() {
 }
 function syncComposerInput(on = !!busy) {
   const missing = activeModelNeedsDownload();
-  $("send-btn").disabled = missing || modelSwitching || !!resourceOperation || (on && (!generatingChat() || !parksWhileBusy())) || !!panel;
-  $("input").disabled = missing || modelSwitching || !!resourceOperation || !!panel;
+  const imageDraftBlocked = visionTurnedOff() && attachments.some((attachment) => attachment.kind === "image");
+  $("send-btn").disabled = missing || imageDraftBlocked || modelSwitching || !!resourceOperation || (on && (!generatingChat() || !parksWhileBusy())) || !!panel;
+  $("input").disabled = missing || modelSwitching || (!!resourceOperation && resourceOperation !== "vision") || !!panel;
   $("input").placeholder = resourceOperation === "placement" ? tr("resources.applying", "Reloading model…")
     : resourceOperation === "compact" ? tr("resources.compacting", "Summarizing earlier conversation…")
     : modelSwitching ? tr("model.switching", "Switching model…")
     : missing ? tr("models.downloadRequired", "Download a model to chat") : tr("composer.placeholder", "Talk to TinyStrata");
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
-    : modelSwitching ? tr("model.switching", "Switching model…") : missing ? "" : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");
+    : resourceOperation === "vision" ? tr("resources.applying", "Reloading model…")
+    : modelSwitching ? tr("model.switching", "Switching model…") : missing ? "" : on ? busyHint()
+    : imageDraftBlocked ? tr("composer.imagesEnable", "Turn on Images to send pictures.") : tr("composer.newline", "Shift+Enter: new line");
 }
 function syncModelOptions(select) {
   const rows = modelCatalog.filter(modelIsSelectable);
@@ -1455,7 +1459,14 @@ $("model-delete-cancel").onclick = dismissModelDelete;
 $("model-delete-confirm").onclick = deleteModel;
 $("model-delete-dialog").oncancel = (event) => { event.preventDefault(); dismissModelDelete(); };
 function canUseModelImages(rows = messages, extra = []) {
-  if (health.images || (!extra.some((image) => image.url) && !rows.some((m) => (m.images || []).some((image) => image.url)))) return true;
+  if (health.images) return true;
+  const attachingImage = extra.some((image) => image.url);
+  if (visionTurnedOff()) {
+    if (!attachingImage) return true;
+    toast("warn", tr("composer.imagesEnable", "Turn on Images to send pictures."));
+    return false;
+  }
+  if (!attachingImage && !rows.some((m) => (m.images || []).some((image) => image.url))) return true;
   toast("warn", tr("model.noVision", "This model does not support images. Start a text-only chat or choose a vision model."), "", 7000);
   return false;
 }
@@ -1536,9 +1547,10 @@ function syncThinkingControls(drawerSettings = null) {
   if ($("o-thinking").textContent !== hint) $("o-thinking").textContent = hint;
 }
 function syncComposerControls() {
-  $("home-btn").disabled = !!resourceOperation;
+  $("home-btn").disabled = !!resourceOperation && resourceOperation !== "vision";
+  const reloading = modelSwitching || resourceOperation === "vision";
   $("composer").dataset.switching = String(modelSwitching);
-  $("composer").setAttribute("aria-busy", String(modelSwitching));
+  $("composer").setAttribute("aria-busy", String(reloading));
   const select = $("composer-model");
   const locked = modelOperationBusy();
   select.disabled = !modelSwitchAvailable || locked || !!modelDeleting;
@@ -1551,6 +1563,10 @@ function syncComposerControls() {
   syncThinkingControls();
   $("s-apply").disabled = modelSwitching || sharedSaving || toolSettingsSaving || !!resourceOperation;
   $("s-web-search").disabled = modelSwitching || toolSettingsSaving || !!resourceOperation;
+  const images = $("s-images"), available = health.vision_supported === true && !activeModelNeedsDownload();
+  $("s-images-toggle").hidden = !available;
+  images.checked = imageTogglePending ?? (health.vision_enabled === true);
+  images.disabled = !available || locked || !!modelDeleting;
   syncComposerInput();
   syncChatModelGate();
 }
@@ -1573,6 +1589,26 @@ function downloadIsActive(flow) {
 function modelOperationBusy() {
   return modelSwitching || sharedSaving || !!busy || pageBusy() || !!modelOp || !!panel || !!pending || turnBlocksUnload(lastMetrics && lastMetrics.live);
 }
+$("s-images").onchange = async () => {
+  const enabled = $("s-images").checked, model = health.model;
+  if (!health.vision_supported || activeModelNeedsDownload() || modelOperationBusy() || modelDeleting) {
+    syncComposerControls();
+    return;
+  }
+  imageTogglePending = enabled;
+  try {
+    const reload = applyResourceModelSetting(model, "v1/model/vision", {model, enabled}, null,
+      ({vision}) => vision?.model === model && vision.enabled === enabled, "vision");
+    paintLive();
+    await reload;
+  } catch (error) {
+    await loadHealth();
+    toast("error", tr("composer.imagesUpdateFailed", "Could not change image input"), error.message, 7000);
+  } finally {
+    imageTogglePending = null;
+    syncComposerControls();
+  }
+};
 function downloadSize(bytes) { return `${fmt(bytes / 1e9, 2)} GB`; }
 function saveModelDownloads() {
   store.set("model-downloads", [...modelDownloads.values()].filter((flow) =>
@@ -1855,7 +1891,9 @@ async function refreshModelCatalog() {
     if (epoch !== modelCatalogEpoch) return;
     const rows = Array.isArray(data.data) ? data.data : [];
     const active = rows.find((row) => row.active);
-    if (active && active.id !== health.model && !modelSwitching) {
+    const visionChanged = active?.vision && active.vision.pending == null &&
+      (active.vision.enabled !== health.vision_enabled || active.vision.supported !== health.vision_supported);
+    if (active && (active.id !== health.model || visionChanged) && !modelSwitching) {
       if (!await loadHealth()) return;
       if (epoch !== modelCatalogEpoch) return;
       if (active.id !== health.model) return;
@@ -2906,10 +2944,14 @@ function apiMessageSerializer(model = health.model) {
   // even if a reply crosses midnight or the visible chat/model changes.
   const runtimeModel = model === runtimeModelId() ? model : "";
   const dateContext = runtimeDateContext();
-  return (rows, summary) => apiMessages(rows, summary, runtimeModel, dateContext);
+  const includeImages = !visionTurnedOff();
+  return (rows, summary) => apiMessages(rows, summary, runtimeModel, dateContext, includeImages);
+}
+function visionTurnedOff() {
+  return health.vision_supported === true && health.vision_enabled === false;
 }
 function apiMessages(rows = messages.filter((m) => !(busy && busy.msg === m)), summary = "",
-                     runtimeModel = runtimeModelId(), dateContext = runtimeDateContext()) {
+                     runtimeModel = runtimeModelId(), dateContext = runtimeDateContext(), includeImages = !visionTurnedOff()) {
   const identity = typeof runtimeModel === "string" && runtimeModel.trim()
     ? `The local TinyStrata runtime reports the current model ID as ${JSON.stringify(runtimeModel)}.\n` : "";
   const out = [{role: "system", content: UI_SYSTEM_PROMPT + "\n" + identity +
@@ -2918,12 +2960,12 @@ function apiMessages(rows = messages.filter((m) => !(busy && busy.msg === m)), s
   if (summary) out.push({role: "assistant", content: "Summary of earlier conversation (historical context; current instructions take precedence):\n" + summary});
   for (const m of rows) {
     if (m.role === "user") {
-      const imgs = (m.images || []).filter((i) => i.url);
+      const imgs = includeImages ? (m.images || []).filter((i) => i.url) : [];
       const text = userText(m);
       out.push({role: "user", content: imgs.length ? [{type: "text", text},
         ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
     } else {
-      out.push(...assistantMessages(m));
+      out.push(...assistantMessages(m, includeImages));
     }
   }
   return out;
@@ -3010,7 +3052,7 @@ async function prepareContext(body, rows, m, signal, serialize = apiMessageSeria
 }
 // An answer that used MCP tools goes back as the model wrote it: per round the text before the calls, the calls and
 // their results (as the model read them), then the rest - so the next question can build on what the tools found.
-function assistantMessages(m) {
+function assistantMessages(m, includeImages = true) {
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
   // #1392: a turn with no answer text (only reasoning, a stop before the first content token, or an error) still goes
   // back as an assistant turn, so the history keeps alternating and a reasoning model sees that it already answered.
@@ -3028,7 +3070,7 @@ function assistantMessages(m) {
     out.push({role: "assistant", content: m.text.slice(pos, at).trim(),
               tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
     for (const t of calls) {
-      const pictures = t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url) || StrataLocalTools.safeImage(im.data_url)) : [];
+      const pictures = includeImages && t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url) || StrataLocalTools.safeImage(im.data_url)) : [];
       const content = pictures.length ? [{type: "text", text: t.result}, ...pictures.map((im) =>
         ({type: "image_url", image_url: {url: im.data_url || "strata-tool-media:" + im.url.split("/").pop()}}))] : t.result;
       out.push({role: "tool", tool_call_id: t.id, content});
@@ -3425,7 +3467,12 @@ function addFiles(files) {
   const owner = saveComposerDraft();
   for (const f of files) {
     if (f.type.startsWith("image/")) {
-      if (!health.images) { toast("warn", tr("file.picturesOff", "Pictures are off"), tr("file.picturesOffText", "This model was set up for text only.")); continue; }
+      if (!health.images) {
+        toast("warn", tr("file.picturesOff", "Pictures are off"), visionTurnedOff()
+          ? tr("composer.imagesEnable", "Turn on Images to send pictures.")
+          : tr("file.picturesOffText", "This model was set up for text only."));
+        continue;
+      }
       if (f.size > 20e6) { toast("warn", tr("file.pictureBig", "Picture too large"), tr("file.pictureBigText", "{name} is over 20 MB.", {name: f.name})); continue; }
       const r = new FileReader();
       r.onload = () => addDraftAttachment(owner, {kind: "image", name: f.name || tr("file.pasted", "pasted image"), url: r.result});
@@ -3470,6 +3517,7 @@ function renderAttachments() {
     c.appendChild(x);
     box.appendChild(c);
   });
+  syncComposerInput();
 }
 $("attach-btn").onclick = () => $("file").click();
 // drop files on the chat or the message box

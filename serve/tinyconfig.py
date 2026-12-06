@@ -238,6 +238,13 @@ def check_vision_options(cfg: dict) -> str:
     return mode
 
 
+def wants_vision_assets(cfg: dict) -> bool:
+    """A UI ejection changes residency while retaining the installed image bundle."""
+    default = "gpu" if cfg.get("backend") != "sycl" and cfg.get("arch") in ("clover_moe", "inkling2_loop") else "no"
+    return (cfg.get("vision_mode", default) in ("cpu", "gpu") or
+            cfg.get("vision_resume_mode") in ("cpu", "gpu"))
+
+
 def disable_vision(cfg: dict) -> dict:
     """Remove active image configuration while retaining paths for re-enabling."""
     new = {**cfg, "vision_mode": "no"}

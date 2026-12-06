@@ -413,20 +413,34 @@ def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
         return False
 
 
-def qwen4_projector_ready(cfg: dict, config_path: str | Path) -> bool:
-    """Check the installed projection receipt and configured encoder without rehashing."""
+def _qwen4_projector_path(config_path):
     from serve.model_download import FIXED_QWEN4_PROJECTOR
     model = _qwen4_shards(config_path)[0][0]
-    path = model.with_name(FIXED_QWEN4_PROJECTOR.filename)
-    vision = cfg.get("vision")
-    if (cfg.get("vision_mode") not in ("cpu", "gpu") or not isinstance(vision, dict)
-            or vision.get("mmproj") != str(path) or vision.get("model") != str(model)
-            or not isinstance(vision.get("exe"), str)):
-        return False
+    return model.with_name(FIXED_QWEN4_PROJECTOR.filename)
+
+
+def qwen4_projector_asset_ready(cfg: dict, config_path: str | Path) -> bool:
+    """A matching verification receipt stays valid when the encoder is ejected."""
+    from serve.model_download import FIXED_QWEN4_PROJECTOR
+    path = _qwen4_projector_path(config_path)
     try:
         stamp = _qwen4_file_stamp(path, path.parent)
         return (stamp is not None and stamp[2] == FIXED_QWEN4_PROJECTOR.size
-                and stamp == cfg.get("qwen4_vision_stamp") and Path(vision["exe"]).is_file())
+                and stamp == cfg.get("qwen4_vision_stamp"))
+    except (OSError, ValueError):
+        return False
+
+
+def qwen4_projector_ready(cfg: dict, config_path: str | Path) -> bool:
+    """Check the installed projection receipt and configured encoder without rehashing."""
+    vision = cfg.get("vision")
+    if (cfg.get("vision_mode") not in ("cpu", "gpu") or not isinstance(vision, dict)
+            or vision.get("mmproj") != str(_qwen4_projector_path(config_path))
+            or vision.get("model") != str(_qwen4_shards(config_path)[0][0])
+            or not isinstance(vision.get("exe"), str)):
+        return False
+    try:
+        return qwen4_projector_asset_ready(cfg, config_path) and Path(vision["exe"]).is_file()
     except (OSError, ValueError):
         return False
 
@@ -438,7 +452,7 @@ def qwen4_can_prepare_from_disk(cfg: dict, config_path: str | Path) -> bool:
     if cfg.get("vision_mode", "no") == "no":
         return True
     from serve.model_download import FIXED_QWEN4_PROJECTOR
-    path = _qwen4_shards(config_path)[0][0].with_name(FIXED_QWEN4_PROJECTOR.filename)
+    path = _qwen4_projector_path(config_path)
     try:
         stamp = _qwen4_file_stamp(path, path.parent)
         return (stamp is not None and stamp[2] == FIXED_QWEN4_PROJECTOR.size and
@@ -449,14 +463,21 @@ def qwen4_can_prepare_from_disk(cfg: dict, config_path: str | Path) -> bool:
 
 def _configure_qwen4_vision(cfg, config_path, model, projector, verified):
     from serve.model_download import FIXED_QWEN4_PROJECTOR
-    if cfg.get("vision_mode") == "no":
-        cfg.pop("qwen4_vision_stamp", None)
-        return configure_vision(cfg, model)
-    path = _qwen4_shards(config_path)[0][0].with_name(FIXED_QWEN4_PROJECTOR.filename)
+    from serve.tinyconfig import wants_vision_assets
+    path = _qwen4_projector_path(config_path)
     if projector is not None and Path(projector).expanduser().resolve() != path:
         raise ValueError("Qwen4 requires the pinned F16 image projector")
+    if cfg.get("vision_mode") == "no":
+        if not wants_vision_assets(cfg):
+            cfg.pop("qwen4_vision_stamp", None)
+        elif projector is not None and verified:
+            stamp = _qwen4_file_stamp(path, path.parent)
+            if stamp is None or stamp[2] != FIXED_QWEN4_PROJECTOR.size:
+                raise ValueError("The Qwen4 image projector changed during verification; retry the download")
+            cfg["qwen4_vision_stamp"] = stamp
+        return configure_vision(cfg, model, projector=projector)
     previous_stamp = _qwen4_file_stamp(path, path.parent)
-    verified = (projector is not None and verified) or qwen4_projector_ready(cfg, config_path)
+    verified = (projector is not None and verified) or qwen4_projector_asset_ready(cfg, config_path)
     cfg = configure_vision(cfg, model, projector=path, verified=verified)
     if cfg.get("vision"):
         if _qwen4_file_stamp(path, path.parent) != previous_stamp:
@@ -646,6 +667,31 @@ def apply_vision_token_defaults(cfg: dict, vision: dict) -> None:
             vision["min_tokens"] = min(vision["min_tokens"], cfg["vision_tokens"])
 
 
+def _vision_projector_path(cfg, model, artifact):
+    selected = cfg.get("vision_mmproj")
+    path = Path(selected or Path(cfg["download_dir"]) / artifact.filename)
+    if not selected and (cfg.get("backend") == "sycl" or cfg.get("arch") == "inkling2_loop") and not path.is_file():
+        # An explicitly local model may keep its matching projector next to its weights.
+        beside_model = model.with_name(artifact.filename)
+        if beside_model.is_file():
+            return beside_model
+    return path
+
+
+def installed_projector_available(cfg, config_path, artifact) -> bool:
+    """Can an explicitly text-only profile enable images using local files?"""
+    try:
+        model = model_path(cfg)
+        if model is None or not model.is_file():
+            return False
+        path = (_qwen4_projector_path(config_path) if cfg.get("arch") == "qwen4exp" else
+                _vision_projector_path({"download_dir": config_path.parent / "model-files", **cfg}, model, artifact))
+        return (path.is_file() and path.stat().st_size == artifact.size and
+                (cfg.get("arch") == "inkling2_loop" or resolve_vision_executable(cfg) is not None))
+    except (OSError, ValueError):
+        return False
+
+
 def configure_vision(cfg: dict, model: Path, *, projector: Path | None = None,
                      verified: bool = False) -> dict:
     """Apply the selected image mode with the pinned, verified projector.
@@ -689,16 +735,11 @@ def configure_vision(cfg: dict, model: Path, *, projector: Path | None = None,
     artifact = projector_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name"))
     if artifact is None:
         raise ValueError("This model has no supported image projector")
-    selected_projector = new.get("vision_mmproj")
-    projector = Path(selected_projector or Path(cfg["download_dir"]) / artifact.filename)
+    explicit_projector = new.get("vision_mmproj")
+    projector = _vision_projector_path(new, Path(model), artifact)
     native_vision = cfg.get("arch") == "inkling2_loop"
-    if (cfg.get("backend") == "sycl" or native_vision) and not selected_projector and not projector.is_file():
-        # Local Intel models may live outside the managed download directory.
-        # Reuse their matching projector after the same pinned SHA check.
-        beside_model = Path(model).with_name(artifact.filename)
-        if beside_model.is_file():
-            projector = beside_model
-            verified = False
+    if not explicit_projector and projector != Path(cfg["download_dir"]) / artifact.filename:
+        verified = False
     encoder = None if native_vision else resolve_vision_executable(new)
     valid = projector.is_file() and projector.stat().st_size == artifact.size
     if valid and not verified:
@@ -730,6 +771,40 @@ def configure_vision(cfg: dict, model: Path, *, projector: Path | None = None,
         new.pop("vision", None)
         new["vision_download_required"] = True
     return new
+
+
+def configure_vision_toggle(cfg: dict, config_path: Path, *, enabled: bool) -> dict:
+    """Change the projector load mode without removing its files or rebuilding model packs."""
+    from serve.tinyconfig import (CLOVER_VISION_POLICY_VERSION, check_vision_options, disable_vision)
+
+    if not enabled:
+        result = disable_vision(cfg)
+        result["vision_resume_mode"] = check_vision_options(cfg)
+        result["vision_resume_options"] = {name: value for name, value in (cfg.get("vision") or {}).items()
+                                           if name not in ("exe", "mmproj", "model", "gpu", "backend")}
+        if cfg.get("arch") == "clover_moe":
+            result["clover_vision_policy_version"] = CLOVER_VISION_POLICY_VERSION
+        return result
+
+    model = model_path(cfg)
+    if model is None or not model.is_file():
+        raise ValueError("the model is not installed; install it before enabling images")
+    result = dict(cfg)
+    if check_vision_options(cfg) == "no":
+        result["vision_mode"] = result.pop("vision_resume_mode", "gpu")
+        options = result.pop("vision_resume_options", {})
+        if options or result.get("vision_mmproj"):
+            result["vision"] = {**options, "mmproj": result.get("vision_mmproj"),
+                                "model": str(model), "exe": result.get("vision_exe")}
+            if cfg.get("arch") == "inkling2_loop":
+                result.pop("vision")
+    if cfg.get("arch") == "qwen4exp":
+        result = _configure_qwen4_vision(result, config_path, model, None, False)
+    else:
+        result = configure_vision(result, model)
+    if not (result.get("vision") or result.get("inkling_vision")):
+        raise ValueError("the image projector or vision executable is missing or invalid; prepare image support first")
+    return result
 
 
 def configure_assistant(cfg: dict, *, assistant: Path | None = None, verified: bool = False) -> dict:

@@ -3818,6 +3818,7 @@ class Service:
         self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
+        self.vision_idle_started = False
         self.reasoning_loop_recovery = False
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
@@ -4061,14 +4062,18 @@ class Service:
 
     def start_vision_idle(self):
         v = self.vision
-        if not getattr(v, "elastic", False):
+        if self.vision_idle_started or not getattr(v, "elastic", False):
             return
+        self.vision_idle_started = True
         print(f"[strata] images: the image encoder starts with the first picture and stops after {v.elastic_idle_s:g} s "
               f"without one; while it runs the expert cache keeps {v.elastic_mib} MiB free for it", flush=True)
 
         def loop():
             while True:
-                time.sleep(max(1.0, min(30.0, v.elastic_idle_s / 4)))
+                current = self.vision
+                delay = max(1.0, min(30.0, getattr(current, "elastic_idle_s", 4) / 4))
+                if self.stopping.wait(delay):
+                    return
                 try:
                     self._vision_idle_down()
                 except Exception as e:                 # tried again at the next turn; the thread keeps running
@@ -6547,7 +6552,8 @@ def make_handler(svc: Service):
         def do_GET(self):
             try:
                 path = self.path.split("?")[0].rstrip("/")
-                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/intel-memory-reserve",
+                control = path in ("/v1/model/switch", "/v1/model/vision", "/v1/model/expert-placement",
+                                   "/v1/model/intel-memory-reserve",
                                    "/v1/model/download", "/v1/models", "/models",
                                    "/health", "/api/health")
                 lease = (svc.models.admit(allow_update=True) if path in ("/metrics", "/v1/status", "/status")
@@ -6578,6 +6584,13 @@ def make_handler(svc: Service):
                         self._json(404, {"error": {"message": "Intel Windows memory reserve is not configured"}})
                     else:
                         self._json(200, svc.models.memory_reserve())
+                return
+            if path == "/v1/model/vision":
+                if self._authorized():
+                    if svc.models is None:
+                        self._json(404, {"error": {"message": "image settings are not configured"}})
+                    else:
+                        self._json(200, svc.models.vision())
                 return
             if path == "/v1/model/switch":
                 if self._authorized():
@@ -6630,16 +6643,20 @@ def make_handler(svc: Service):
                     self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
                 return
             if path in ("/health", "/api/health"):
-                control = svc.models.status() if svc.models is not None else {}
+                status = svc.models.vision() if svc.models is not None else {}
+                control = status.get("operation", {})
+                vision = status.get("vision", {})
+                vision_flags = {"vision_supported": vision.get("supported", False),
+                                "vision_enabled": vision.get("enabled", False)}
                 if control.get("switching"):
                     self._json(200, {"status": "switching", "model": control["model"], "target": control["target"],
                                      "phase": control["phase"], "loaded": False, "images": False,
                                      "max_context": 0, "api_key": bool(svc.api_key), "service": "strata",
-                                     **intel_health_fields(svc), **intel_feature_fields(svc)})
+                                     **vision_flags, **intel_health_fields(svc), **intel_feature_fields(svc)})
                     return
                 self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                                  "images": svc.vision_available(), "api_key": bool(svc.api_key),
-                                 "loaded": svc.loaded(), "service": "strata", **intel_health_fields(svc),
+                                 "loaded": svc.loaded(), "service": "strata", **vision_flags, **intel_health_fields(svc),
                                  **intel_feature_fields(svc)})
             elif path == "/status":
                 if not self._authorized():                  # #212: it shows the end of the last answer
@@ -6707,7 +6724,8 @@ def make_handler(svc: Service):
         def do_POST(self):
             try:
                 path = self.path.split("?")[0].rstrip("/")
-                control = path in ("/v1/model/switch", "/v1/model/expert-placement", "/v1/model/intel-memory-reserve",
+                control = path in ("/v1/model/switch", "/v1/model/vision", "/v1/model/expert-placement",
+                                   "/v1/model/intel-memory-reserve",
                                    "/v1/model/download", "/v1/model/download/cancel", "/v1/model/delete")
                 lease = (svc.models.admit(allow_update=True) if path in ("/unload", "/v1/unload")
                          else svc.models.admit()) if svc.models is not None and not control else contextlib.nullcontext()
@@ -6786,6 +6804,17 @@ def make_handler(svc: Service):
                         self._json(404, {"error": {"message": "Intel Windows memory reserve is not configured"}})
                     else:
                         result = svc.models.start_memory_reserve(req["model"], req["gib"])
+                        self._json(202 if result["operation"]["switching"] else 200, result)
+                    return
+                if path == "/v1/model/vision":
+                    if not self._own_page("image settings can be changed"):
+                        return
+                    if set(req) != {"model", "enabled"} or not isinstance(req["model"], str):
+                        raise ValueError("send a JSON object with the model id and enabled")
+                    if svc.models is None:
+                        self._json(404, {"error": {"message": "image settings are not configured"}})
+                    else:
+                        result = svc.models.start_vision(req["model"], req["enabled"])
                         self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/switch":
@@ -7965,6 +7994,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
     from serve.model_download import (FixedModelBundleDownloader, FixedModelDownloader,
                                       FixedGemma4BundleDownloader, manifest_for_arch, projector_for_arch)
     from serve.model_setup import model_path, prepare_installed_model, resolve_executable, save_settings
+    from serve.tinyconfig import wants_vision_assets
 
     if cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
@@ -7998,21 +8028,35 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
 
     def activate_current(path: Path, projector: Path | None = None, assistant: Path | None = None, *,
                          engram: Path | None = None):
+        # A previous activation may have failed before the native engine was
+        # installed. Respect a subsequently configured executable on retry.
+        latest = config.load(config_path) if Path(config_path).is_file() else cfg
         # Reuse an already complete installation, without another resident model.
         # A text-only installation is upgraded only when images are requested.
         if not isinstance(svc.engine, UnavailableEngine):
             current = model_path(cfg)
             if current is not None and current.resolve() == path.resolve():
-                if cfg.get("vision_mode") == "no" and svc.vision is None:
+                if latest.get("vision_mode") == "no" and svc.vision is None:
+                    if latest.get("arch") == qwen4.ARCH and projector is not None and wants_vision_assets(latest):
+                        # The repaired file needs a fresh receipt even while the
+                        # running text engine keeps the encoder ejected.
+                        with svc.install_lock:
+                            if svc.stopping.is_set() or getattr(owned_download, "closed", False):
+                                raise RuntimeError("the API stopped during image projector repair")
+                            if svc.models is not None:
+                                updated = svc.models.prepare_download(svc.models.active_id, path, projector, engram=engram)
+                            else:
+                                updated = prepare_installed_model(latest, config_path, path, projector=projector,
+                                                                   projector_verified=True, engram=engram,
+                                                                   engram_verified=True)
+                            cfg.clear()
+                            cfg.update(updated)
                     return
-                if cfg.get("vision_mode") != "no" and svc.vision_available():
+                if latest.get("vision_mode") != "no" and svc.vision_available():
                     return
             else:
                 raise ValueError(f'the downloaded model is verified; restart run.py --model "{path}" '
                                  "to switch from the configured model")
-        # A previous activation may have failed before the native engine was
-        # installed. Respect a subsequently configured executable on retry.
-        latest = config.load(config_path) if Path(config_path).is_file() else cfg
         if cfg.get("backend") == "sycl":
             from serve.intel_backend import validate_config
             if latest.get("backend") != "sycl":
@@ -8126,6 +8170,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                         with svc.models._lock:
                             svc.models.profiles.update(svc.models.profiles.current_id, updated)
                     svc.model_available = True
+                    svc.start_vision_idle()
             except BaseException:
                 candidate.close()
                 if image_candidate is not None:
@@ -8136,16 +8181,17 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
               " loaded; inference API ready", flush=True)
 
     from serve.intel_gemma_mtp import wants_assistant
+    vision_assets = wants_vision_assets(cfg)
     if cfg.get("arch") == qwen4.ARCH:
         from serve.model_download import FixedQwen4BundleDownloader
-        from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready
-        images = cfg.get("vision_mode", "no") != "no"
+        from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_asset_ready, qwen4_projector_ready
+        projector_ready = qwen4_projector_asset_ready if cfg.get("vision_mode") == "no" else qwen4_projector_ready
         svc.downloads = FixedQwen4BundleDownloader(directory,
                     on_ready=lambda model, engram, projector=None: activate(model, projector, engram=engram),
-                    vision=images, existing_paths=(existing,) if existing is not None else ())
-        complete = qwen4_artifacts_ready(cfg, config_path) and (not images or qwen4_projector_ready(cfg, config_path))
+                    vision=vision_assets, existing_paths=(existing,) if existing is not None else ())
+        complete = qwen4_artifacts_ready(cfg, config_path) and (not vision_assets or projector_ready(cfg, config_path))
         svc.downloads.configure_managed_repair(directory, incomplete=not complete)
-    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and cfg.get("vision_mode", "no") != "no":
+    elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and vision_assets:
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         assistant = cfg.get("draft_model")
         svc.downloads = FixedGemma4BundleDownloader(directory, on_ready=activate,
@@ -8160,7 +8206,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                     existing_paths=(existing,) if existing is not None else (),
                     projector_paths=(Path(assistant),) if assistant else (),
                     _manifests=(manifest_for_arch("gemma4", cfg.get("model_name")), FIXED_GEMMA4_ASSISTANT))
-    elif cfg.get("backend") == "sycl" and cfg.get("vision_mode", "no") != "no" and projector_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name")) is not None:
+    elif cfg.get("backend") == "sycl" and vision_assets and projector_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name")) is not None:
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         svc.downloads = FixedModelBundleDownloader(directory, on_ready=activate,
                     existing_paths=(existing,) if existing is not None else (),
@@ -8178,7 +8224,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                     existing_paths=(existing,) if existing is not None else (),
                     projector_paths=(Path(projector),) if projector else (),
                     assistant_paths=(Path(assistant),) if assistant else ())
-    elif cfg.get("arch") in ("clover_moe", "inkling2_loop") and cfg.get("vision_mode") != "no":
+    elif cfg.get("arch") in ("clover_moe", "inkling2_loop") and vision_assets:
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
         svc.downloads = FixedModelBundleDownloader(directory, on_ready=activate,
                     existing_paths=(existing,) if existing is not None else (),

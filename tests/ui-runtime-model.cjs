@@ -123,6 +123,15 @@ async function main() {
   check(wire[2].content[0].text.includes("担当: 田中") && wire[2].content[1].type === "image_url", "document and image input are preserved");
   check(wire.map((row) => row.role).join() === "system,assistant,user,assistant,tool,assistant,user", "summary, assistant tool call and tool result retain their original roles and order");
   check(JSON.stringify(rows) === JSON.stringify(original), "serialization does not modify saved attachments or historical model labels");
+  const imagesOn = f.apiMessageSerializer();
+  Object.assign(f.health, {vision_supported: true, vision_enabled: false});
+  const imagesOff = f.apiMessageSerializer();
+  check(imagesOff(rows)[1].content.includes("担当: 田中") && !JSON.stringify(imagesOff(rows)).includes("image_url"),
+    "images off submits prior turns as text, including text-file attachments");
+  check(imagesOn(rows)[1].content[1].type === "image_url" && JSON.stringify(rows) === JSON.stringify(original),
+    "turning images off leaves saved history and earlier snapshots intact");
+  f.health.vision_enabled = true;
+  check(f.apiMessageSerializer()(rows)[1].content[1].type === "image_url", "turning images back on restores prior images to requests");
 
   // Use the actual compaction implementation and provided UI wrapper. Change
   // health between asynchronous steps to detect accidental late rebinding.

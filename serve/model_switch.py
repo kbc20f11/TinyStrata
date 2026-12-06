@@ -15,7 +15,7 @@ from serve import config as engine_config
 from serve import intel_memory_reserve
 from serve import qwen4_runtime as qwen4
 from serve.expert_placement import geometry as expert_geometry
-from serve.tinyconfig import automatic_experts
+from serve.tinyconfig import automatic_experts, check_vision_options, wants_vision_assets
 from serve import thinking as thinking_api
 
 
@@ -73,6 +73,14 @@ class MemoryReserveChange:
             intel_memory_reserve.write(self.path, self.previous_content)
 
 
+@dataclass
+class VisionChange:
+    enabled: bool
+    previous_profile: object
+    previous_content: bytes | None
+    save_attempted: bool = False
+
+
 # HTTP authentication, origins, listening address, telemetry and synchronization
 # stay attached to the server. These fields belong to a particular model.
 MODEL_FIELDS = (
@@ -113,6 +121,7 @@ class ModelSwitcher:
         self._downloads = {}
         self._placement_pending = None
         self._reserve_pending = None
+        self._vision_pending = None
         if svc.downloads is not None:
             self._downloads[self.active_id] = svc.downloads
 
@@ -213,7 +222,8 @@ class ModelSwitcher:
                 if self._busy and model == self._target:
                     value = 'loading'
                 context = self.context_info(model)
-                management = inventory(self.profiles.get(model), peers).management
+                profile = self.profiles.get(model)
+                management = inventory(profile, peers).management
                 if active:
                     management.update(can_delete=False, delete_reason='active')
                 elif conflict and management['can_delete']:
@@ -224,7 +234,8 @@ class ModelSwitcher:
                 if active and not loaded and row['arch'] == 'inkling2_loop':
                     # The first request can start an already configured native
                     # encoder even though INFO is absent until that startup.
-                    images = bool(self.profiles.get(model).config.get('inkling_vision'))
+                    images = bool(profile.config.get('inkling_vision'))
+                vision = self._vision_state(profile)
                 items.append({'id': model, 'arch': row['arch'], 'installed': row['installed'],
                               'object': 'model', 'active': active,
                               'status': {'value': value},
@@ -232,15 +243,59 @@ class ModelSwitcher:
                                                'output_modalities': ['text']},
                               'context': context,
                               'thinking': thinking_api.capabilities(model),
+                              'vision': vision,
                               'management': management,
                               'meta': {'n_ctx': context['allocated_tokens'] or 0}})
                 if self._intel:
                     from serve.intel_models import runtime_features
-                    from serve.intel_capabilities import configured_images
                     from serve.intel_gemma_mtp import configured
-                    current = self.profiles.get(model).config
-                    items[-1]['features'] = runtime_features(model, images=configured_images(current), gemma_mtp=configured(current))
+                    items[-1]['features'] = runtime_features(model, images=vision['enabled'],
+                                                            gemma_mtp=configured(profile.config))
             return items
+
+    def _vision_state(self, profile):
+        from serve.model_download import projector_for_arch
+        from serve.model_setup import installed_projector_available
+        from serve.intel_capabilities import configured_images
+        cfg = profile.config
+        projector = projector_for_arch(profile.arch, profile.id)
+        enabled = check_vision_options(cfg) != 'no'
+        supported = (projector is not None and (not self._intel or configured_images(cfg)) and
+                     (enabled or wants_vision_assets(cfg) or installed_projector_available(cfg, profile.path, projector)))
+        return {'model': profile.id, 'supported': supported,
+                'enabled': supported and enabled,
+                'pending': self._vision_pending if profile.id == self.active_id else None}
+
+    def vision(self):
+        with self._lock:
+            return {'vision': self._vision_state(self.profiles.get(self.active_id)), 'operation': self.status()}
+
+    def start_vision(self, model, enabled):
+        if type(enabled) is not bool:
+            raise ValueError('enabled must be a boolean')
+        with self._lock:
+            self._require_idle_reload(model, 'image settings')
+            profile = self.profiles.get(self.active_id)
+            state = self._vision_state(profile)
+            if not state['supported']:
+                raise ModelControlError(400, 'this model runtime does not support image input')
+            if not self.svc.model_available:
+                raise ModelControlError(409, 'the model is not ready; install it before changing its image settings')
+            if enabled == state['enabled'] and (not enabled or self.svc.vision_available() or not self.svc.loaded()):
+                return self.vision()
+            try:
+                previous_content = profile.path.read_bytes() if profile.path.is_file() else None
+            except OSError as error:
+                raise ModelControlError(409, 'the model settings could not be read') from error
+            change = VisionChange(enabled, deepcopy(profile), previous_content)
+            self._vision_pending = enabled
+            self._busy, self._state, self._phase = True, 'switching', 'preparing'
+            self._target, self._error, self._rollback = self.active_id, None, None
+            self._started, self._finished = time.time(), None
+            self._worker = threading.Thread(target=self._switch, args=(self.active_id,), kwargs={'vision': change},
+                                            name='model-vision', daemon=True)
+            self._worker.start()
+            return self.vision()
 
     def _library_conflict(self):
         if self._busy or self._requests:
@@ -779,7 +834,10 @@ class ModelSwitcher:
         vision = None
         try:
             if cfg.get('vision'):
-                vision = api.Vision(api.vision_config(cfg, native_env),
+                vision_config = api.vision_config(cfg, native_env)
+                if cfg.get('vram_elastic') is not True:
+                    vision_config['elastic'] = False
+                vision = api.Vision(vision_config,
                                     log=open(cfg['log'], 'a', encoding='utf-8') if cfg.get('log') else None,
                                     env=api.vision_env(cfg, native_env), lazy=True)
             fresh = api.Service(engine, tok, template, model_name=api.default_model_name(cfg),
@@ -822,7 +880,7 @@ class ModelSwitcher:
                 vision.shutdown()
             raise
 
-    def _activate(self, bundle):
+    def _activate(self, bundle, *, require_vision=False):
         self.svc.check_load_policy()
         if bundle.vision is not None:
             self._set_phase('loading_vision')
@@ -830,6 +888,8 @@ class ModelSwitcher:
                 bundle.vision.restart()
             except (RuntimeError, OSError) as error:
                 bundle.vision.startup_error = str(error)
+                if require_vision:
+                    raise
                 print(f'[tinystrata] images are unavailable: {error}; continuing with text only', flush=True)
             else:
                 bundle.vision.startup_error = ''
@@ -840,6 +900,10 @@ class ModelSwitcher:
             validate_actual(bundle.engine.info, bundle.fresh.intel_gemma_mtp_resolved)
         if bundle.vision is not None and bundle.engine.info.get('vision') != 1:
             raise ValueError('the selected engine does not support image embeddings')
+        if require_vision and not bundle.fresh.vision_available():
+            raise ValueError(bundle.fresh.vision_off_reason())
+        if require_vision and getattr(bundle.vision, 'elastic', False):
+            bundle.fresh.last_image_at = time.time()
 
     def _publish(self, bundle):
         import serve.frontend as frontend
@@ -850,6 +914,7 @@ class ModelSwitcher:
             if getattr(self, '_intel', False):
                 svc.intel_profile = bundle.fresh.intel_profile
             svc.model_available = True
+        svc.start_vision_idle()
         frontend.ENV_TO_USER = bundle.config.get('env_to_user') is True
         with frontend._TOOL_ORDERS_LOCK:
             frontend._TOOL_ORDERS.clear()
@@ -863,13 +928,13 @@ class ModelSwitcher:
             if vision is not None:
                 vision.shutdown()
 
-    def _restore_placement(self, change):
+    def _restore_profile_config(self, change):
         profile = change.previous_profile
         if change.save_attempted:
             if change.previous_content is None:
                 profile.path.unlink(missing_ok=True)
             else:
-                temporary = profile.path.with_name(profile.path.name + '.placement-rollback.tmp')
+                temporary = profile.path.with_name(profile.path.name + '.reload-rollback.tmp')
                 temporary.write_bytes(change.previous_content)
                 os.replace(temporary, profile.path)
         self.profiles.update(profile.id, profile.config)
@@ -906,7 +971,7 @@ class ModelSwitcher:
             self._dispose(candidate.engine, candidate.vision)
             raise
 
-    def _switch(self, target, placement=None, *, reserve=None):
+    def _switch(self, target, placement=None, *, reserve=None, vision=None):
         import serve.frontend as frontend
         svc = self.svc
         bundle = None
@@ -916,12 +981,18 @@ class ModelSwitcher:
         old_id, old_downloads = self.active_id, svc.downloads
         old_intel_profile = getattr(svc, 'intel_profile', None)
         old_env_to_user = frontend.ENV_TO_USER
+        profile_change = placement if placement is not None else vision
         released, published = False, False
         try:
             with svc.fifo:
                 try:
                     if placement is not None:
                         bundle = self._prepare(target, placement.config)
+                    elif vision is not None:
+                        from serve.model_setup import configure_vision_toggle
+                        profile = vision.previous_profile
+                        bundle = self._prepare(target, configure_vision_toggle(profile.config, profile.path,
+                                                                               enabled=vision.enabled))
                     elif reserve is not None:
                         bundle = self._prepare(target, self.profiles.get(target).config, reserve_gib=reserve.gib)
                         if not bundle.fresh.intel_memory_reserve_supported:
@@ -929,7 +1000,7 @@ class ModelSwitcher:
                     else:
                         bundle = self._prepare(target)
                     with self._lock:
-                        downloads = self._downloader(target)
+                        downloads = old_downloads if vision is not None else self._downloader(target)
                     self._set_phase('unloading')
                     released = True  # Even a partial unload must restore the old process.
                     if hasattr(old_engine, 'unload'):
@@ -939,7 +1010,9 @@ class ModelSwitcher:
                     if old_vision is not None:
                         old_vision.unload()
                     svc.model_available = False
-                    if reserve is None or was_loaded:
+                    if vision is not None and vision.enabled:
+                        self._activate(bundle, require_vision=True)
+                    elif was_loaded or (reserve is None and vision is None):
                         self._activate(bundle)
                     if (reserve is not None and was_loaded and
                             bundle.engine.info.get('os_headroom_bytes') != reserve.gib * 2 ** 30):
@@ -948,12 +1021,12 @@ class ModelSwitcher:
                     # Same order as download activation: FIFO, then install_lock.
                     with svc.install_lock, self._lock:
                         self._open()
-                        if placement is not None:
+                        if profile_change is not None:
                             current_content = bundle.path.read_bytes() if bundle.path.is_file() else None
-                            if current_content != placement.previous_content:
+                            if current_content != profile_change.previous_content:
                                 raise ValueError('model settings changed during the reload; the newer settings were left unchanged')
                             bundle.config.pop('model_bootstrap', None)
-                            placement.save_attempted = True
+                            profile_change.save_attempted = True
                             self.profiles.update(target, bundle.config, save=True)
                         elif reserve is None and bundle.config.get('model_bootstrap'):
                             bundle.config.pop('model_bootstrap')
@@ -985,11 +1058,11 @@ class ModelSwitcher:
                         if getattr(self, '_intel', False):
                             svc.intel_profile = old_intel_profile
                         frontend.ENV_TO_USER = old_env_to_user
-                        if placement is not None:
+                        if profile_change is not None:
                             try:
-                                self._restore_placement(placement)
+                                self._restore_profile_config(profile_change)
                             except Exception as restore_config_error:
-                                config_error = f'previous placement settings could not be restored: {restore_config_error}'
+                                config_error = f'previous model settings could not be restored: {restore_config_error}'
                         if reserve is not None:
                             try:
                                 reserve.restore()
@@ -1030,6 +1103,7 @@ class ModelSwitcher:
                 self._busy = False
                 self._placement_pending = None
                 self._reserve_pending = None
+                self._vision_pending = None
                 if published:
                     self._state, self._phase = 'ready', 'ready'
                     self._finished = time.time()
@@ -1044,9 +1118,9 @@ class ModelSwitcher:
         from serve.model_setup import model_path, prepare_qwen4_artifacts
         profile = self.profiles.get(model)
         cfg = profile.config
-        qwen4_vision = cfg.get('vision_mode') in ('cpu', 'gpu')
+        vision_assets = wants_vision_assets(cfg)
         if current is not None:
-            if current.running or current.vision == qwen4_vision:
+            if current.running or current.vision == vision_assets:
                 return current
             current.close()
         self._validate_intel_runtime(model)
@@ -1071,9 +1145,9 @@ class ModelSwitcher:
 
         from serve.intel_gemma_mtp import wants_assistant
         if profile.arch == 'qwen4exp':
-            manager = FixedQwen4BundleDownloader(directory, on_ready=prepared_qwen4, vision=qwen4_vision,
+            manager = FixedQwen4BundleDownloader(directory, on_ready=prepared_qwen4, vision=vision_assets,
                                                 existing_paths=(existing,) if existing is not None else ())
-        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and cfg.get('vision_mode', 'no') != 'no':
+        elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and vision_assets:
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             assistant = cfg.get('draft_model')
             manager = FixedGemma4BundleDownloader(directory, on_ready=prepared,
@@ -1088,7 +1162,7 @@ class ModelSwitcher:
                                                  existing_paths=(existing,) if existing is not None else (),
                                                  projector_paths=(Path(assistant),) if assistant else (),
                                                  _manifests=(artifact, FIXED_GEMMA4_ASSISTANT))
-        elif cfg.get('backend') == 'sycl' and cfg.get('vision_mode', 'no') != 'no' and projector_artifact is not None:
+        elif cfg.get('backend') == 'sycl' and vision_assets and projector_artifact is not None:
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             manager = FixedModelBundleDownloader(directory, on_ready=prepared,
                                                  existing_paths=(existing,) if existing is not None else (),
@@ -1098,7 +1172,7 @@ class ModelSwitcher:
             manager = FixedModelDownloader(directory, on_ready=prepared,
                                            existing_paths=(existing,) if existing is not None else (),
                                            _manifest=artifact)
-        elif profile.arch in ('clover_moe', 'inkling2_loop') and cfg.get('vision_mode') != 'no':
+        elif profile.arch in ('clover_moe', 'inkling2_loop') and vision_assets:
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')
             manager = FixedModelBundleDownloader(directory, on_ready=prepared,
                                                  existing_paths=(existing,) if existing is not None else (),

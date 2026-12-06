@@ -17,7 +17,8 @@ from serve.model_download import (FIXED_GEMMA4_ASSISTANT, FIXED_QWEN4_ENGRAM, FI
                                  manifest_for_arch, projector_for_arch)
 from serve.intel_gemma_mtp import assistant_path, wants_assistant
 from serve.model_setup import (QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST, TOKENIZER_FILES,
-                               qwen4_artifacts_ready, qwen4_pack_path, qwen4_projector_ready)
+                               qwen4_artifacts_ready, qwen4_pack_path, qwen4_projector_asset_ready, qwen4_projector_ready)
+from serve.tinyconfig import wants_vision_assets
 
 
 class UnsafeModelPath(ValueError):
@@ -47,12 +48,15 @@ def _argument(cfg, flag):
 def artifacts(profile):
     result = [manifest_for_arch(profile.arch, profile.id)]
     if profile.arch == 'qwen4exp':
-        if profile.config.get('vision_mode') in ('cpu', 'gpu'):
+        if wants_vision_assets(profile.config):
             return (*result, FIXED_QWEN4_ENGRAM, FIXED_QWEN4_PROJECTOR)
         return (*result, FIXED_QWEN4_ENGRAM)
     projector = projector_for_arch(profile.arch, profile.id)
-    include_projector = (profile.config.get('vision_mode', 'no') != 'no' if profile.config.get('backend') == 'sycl' else
-                         not (profile.arch in ('clover_moe', 'inkling2_loop') and profile.config.get('vision_mode') == 'no'))
+    if profile.config.get('backend') == 'sycl':
+        include_projector = wants_vision_assets(profile.config)
+    else:
+        include_projector = (profile.arch not in ('clover_moe', 'inkling2_loop') or
+                             wants_vision_assets(profile.config))
     if projector is not None and include_projector:
         result.append(projector)
     if profile.arch == 'gemma4' and (profile.config.get('backend') != 'sycl' or wants_assistant(profile.config)):
@@ -174,7 +178,8 @@ def inventory(profile, peers):
             required_size = artifact.size if check_size else None
             valid = present and (required_size is None or required_size == size)
             if artifact == FIXED_QWEN4_PROJECTOR:
-                valid = valid and qwen4_projector_ready(profile.config, profile.path)
+                ready = qwen4_projector_asset_ready if profile.config.get('vision_mode') == 'no' else qwen4_projector_ready
+                valid = valid and ready(profile.config, profile.path)
             availability.append(valid)
             metadata['disk_bytes'] += size
         except OSError:

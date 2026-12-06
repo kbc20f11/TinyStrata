@@ -9,6 +9,7 @@ const sectionStart=source.indexOf('let modelCatalog ='),sectionEnd=source.indexO
 assert(sectionStart>=0&&sectionEnd>sectionStart,'Model controls section not found in app.js');
 const snippet=source.slice(sectionStart,sectionEnd);
 const healthFunction=source.slice(source.indexOf('async function loadHealth()'),source.indexOf('// ------------------------------------------------------------------ Monitor'));
+const visionFunction=source.slice(source.indexOf('function visionTurnedOff()'),source.indexOf('function apiMessages('));
 const IDS=['qwen3.6-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview','tiel-coder-35b-a3b','inkling-2-mini'];
 const QWEN4='qwen4-35b-a3b';
 let checks=0;
@@ -60,7 +61,7 @@ function fixture(saved=[]){
  const ctx={console,Map,Promise,Number,JSON,Array,String,Error,encodeURIComponent,AbortSignal,
   document:{body,activeElement:body,createElement:tag=>new Element(tag)},StrataI18n:{lang:'en'},SPRITE:'web/sprite.svg',
   $:element,health:{status:'ok',model:IDS[0],images:true},healthRequestEpoch:0,healthRequestPath:()=> 'health',
-  location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},settings:{thinking:'high'},messages:[],busy:null,pending:null,
+  location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},settings:{thinking:'high'},messages:[],attachments:[],busy:null,pending:null,
   sharedSaving:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,resourceDialogs:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,
   tr:(key,en,values={})=>en.replace(/\{(\w+)\}/g,(_,k)=>values[k]),fmt:(v,d=0)=>Number(v).toFixed(d),
   store:{get:(key,d)=>storage[key]??d,set:(key,value)=>{storage[key]=JSON.parse(JSON.stringify(value));return true;}},
@@ -72,7 +73,7 @@ function fixture(saved=[]){
   loadHealth:async()=>{ctx.health.model=backend.model;return true;},
   setBusy:()=>{},backend,calls,storage};
  vm.createContext(ctx);vm.runInContext(fs.readFileSync(path.join(webDirectory,'model-library.js'),'utf8'),ctx);
- vm.runInContext(fs.readFileSync(path.join(webDirectory,'thinking-controls.js'),'utf8'),ctx);vm.runInContext(snippet,ctx);
+ vm.runInContext(fs.readFileSync(path.join(webDirectory,'thinking-controls.js'),'utf8'),ctx);vm.runInContext(visionFunction+snippet,ctx);
  vm.runInContext(`modelCatalog=${JSON.stringify(IDS.map((id,i)=>({id,installed:i===0,active:i===0,management:{source:'managed',can_delete:false,can_download:i!==0,complete:i===0,disk_bytes:i===0?1000000000:0,deletable_bytes:i===0?1000000000:0,reclaimable_bytes:i===0?1000000000:0,download_bytes:2000000000}})))};
  modelSwitchAvailable=modelCatalogChecked=true;
  const productionRefresh=refreshModelCatalog;
@@ -301,6 +302,12 @@ async function transferPermissionRefreshRegressions(){
  ok(!html.includes('<option value="tiel-coder-35b-a3b">'),'composer no longer embeds uninstalled model options');
  let f=fixture();f.t.controls();f.t.library();
  ok(f.element('composer-model').options.length===1&&f.element('composer-model').options[0].value===IDS[0],'picker contains only downloaded complete models');
+ ok(f.element('s-images-toggle').hidden,'models that do not report vision support hide the image control');
+ Object.assign(f.ctx.health,{vision_supported:true,vision_enabled:true});f.t.controls();
+ ok(!f.element('s-images-toggle').hidden&&f.element('s-images').checked,'the vision control starts checked for the supported model');
+ f.ctx.health.vision_enabled=false;f.ctx.attachments.push({kind:'image'});f.t.controls();
+ ok(!f.element('s-images').checked&&f.element('send-btn').disabled&&!f.element('input').disabled,'an image draft stays editable while images are off');
+ f.ctx.attachments.pop();f.t.controls();ok(!f.element('send-btn').disabled,'removing the image restores text-only sending');
  f.t.install(IDS[4],false);f.t.controls();
  ok(!f.element('composer-model').options.some(o=>o.value===IDS[4]),'main GGUF with missing required assets is excluded');
  f.t.install(IDS[1]);f.t.controls();

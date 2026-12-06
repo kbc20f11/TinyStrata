@@ -17,7 +17,7 @@ function refreshChatContext(metrics) {
   const model = runtimeModelId();
   const available = model && metrics && placementSampleValid && metrics.live?.state !== "unloaded" &&
     (!metrics.engine?.model || metrics.engine.model === model) &&
-    !modelSwitching && !modelOp && !generatingChat() && resourceOperation !== "compact";
+    !modelSwitching && !modelOp && !generatingChat() && resourceOperation !== "compact" && resourceOperation !== "vision";
   if (!available) {
     chatContextCount?.controller?.abort();
     chatContextCount = null;
@@ -28,7 +28,8 @@ function refreshChatContext(metrics) {
   // The saved chat's timestamp changes on in-place edits and completed replies.
   // The logical limit can also change after a model starts, notably on Intel.
   const key = [chatId, messages, messages.length, chat?.time, checkpoint, model, limit, apiKey,
-    settings.max, effortForModel(), !!settings.webSearch, settings.mcp !== false && mcpInfo.tools, new Date().toDateString()];
+    settings.max, effortForModel(), !!settings.webSearch, settings.mcp !== false && mcpInfo.tools,
+    health.vision_enabled, new Date().toDateString()];
   if (chatContextCount && key.every((value, i) => value === chatContextCount.key[i])) return chatContextCount.sample;
   chatContextCount?.controller?.abort();
   const request = {key, sample: null, controller: null};
@@ -184,15 +185,19 @@ async function applyIntelMemory({model, gib, onProgress}) {
   return resourceIntelMemory;
 }
 
-async function applyResourceModelSetting(model, path, payload, onProgress, accepted) {
+async function applyResourceModelSetting(model, path, payload, onProgress, accepted, kind = "placement") {
   if (modelOperationBusy() || model !== health.model) throw new Error(tr("resources.busy", "Wait for the current operation to finish."));
-  resourceOperation = "placement"; placementSampleValid = false; setBusy(false);
+  resourceOperation = kind; placementSampleValid = false; setBusy(false);
   try {
-    let result = await modelControl(path, {method: "POST", body: JSON.stringify(payload)});
+    let result = await modelControl(path, {method: "POST", body: JSON.stringify(payload)}).catch((error) => {
+      if (error.status) throw error;
+      // A dropped response may have followed an accepted POST. Read its state without sending it twice.
+      return modelControl(path);
+    });
     const deadline = performance.now() + 300000;
     while (result.operation?.switching) {
       if (performance.now() > deadline) throw new Error(tr("resources.failed", "The operation could not be completed. Please try again."));
-      onProgress(tr("resources.applying", "Reloading model…"));
+      onProgress?.(tr("resources.applying", "Reloading model…"));
       await new Promise((resolve) => setTimeout(resolve, 750));
       result = await modelControl(path);
     }
