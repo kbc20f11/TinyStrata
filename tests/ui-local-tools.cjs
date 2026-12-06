@@ -3,6 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const grounding=fs.readFileSync(path.join(__dirname,'..','ui','web','grounding.js'),'utf8');
 const source=fs.readFileSync(path.join(__dirname,'..','ui','web','local-tools.js'),'utf8');
+const app=fs.readFileSync(path.join(__dirname,'..','ui','web','app.js'),'utf8');
 let checks=0;
 const ok=(value,label)=>{assert(value,label);checks++;};
 function fixture(){
@@ -13,6 +14,76 @@ function fixture(){
  vm.createContext(ctx);vm.runInContext(grounding,ctx);vm.runInContext(source,ctx);return {api:ctx.StrataLocalTools,ctx,calls,executed};
 }
 const call=(name,args,id='call_test')=>({id,name,arguments:JSON.stringify(args)});
+function production(name) {
+  const match = new RegExp(`(?:async )?function ${name}\\(`).exec(app);
+  assert(match, 'Missing production function: ' + name);
+  return app.slice(match.index, app.indexOf('\n}\n', match.index) + 3);
+}
+function chunk(delta={}, finish_reason=null) {
+  return {choices:[{index:0,delta,finish_reason}]};
+}
+function toolRound(...calls) {
+  return [chunk({tool_calls:calls.map(({id,name,arguments:args},index)=>
+    ({id,index,function:{name,arguments:args}}))}),chunk({},'tool_calls'),'[DONE]'];
+}
+async function chatWithToolRounds(streams, {localReply, compactFinal=false}={}) {
+  const f=fixture(), ctx=f.ctx, requests=[], counts=[], summaries=[], saved=[];
+  const chat={id:'test',messages:[
+    {role:'user',text:'Unrelated older question'}, {role:'assistant',text:'Unrelated older answer'},
+    {role:'user',text:'Recent context'}, {role:'assistant',text:'Recent answer'},
+    {role:'user',text:'Please verify the current input'},
+  ]};
+  const execute=ctx.fetch, noop=()=>{};
+  Object.assign(ctx,{
+    AbortController,TextDecoder,performance,chat,messages:chat.messages,busy:null,
+    modelSwitching:false,resourceOperation:null,activeModelNeedsDownload:()=>false,canUseModelImages:()=>true,
+    health:{model:'qwen',images:false},settings:{autoCompact:true,webSearch:true},mcpInfo:{tools:1},globalTools:{max_concurrency:1},
+    saveChat:value=>saved.push(JSON.stringify(value)), renderChat:noop,renderSidebar:noop,terminalMessageElement:()=>null,
+    startTerminalClock:()=>noop,setBusy:noop,paintLive:noop,thinkingPayload:()=>({}),samplingUntouched:()=>true,
+    projectionLoaded:()=>false,headers:()=>({}),terminalBeginRound:noop,terminalFinalStats:value=>value,
+    terminalNumber:Number.isFinite,refreshTerminalStats:noop,requestAnimationFrame:()=>1,cancelAnimationFrame:noop,
+    toast:noop,tr:(_, fallback)=>typeof fallback==='string'?fallback:fallback.other,fmt:String,settlePending:noop,
+    StrataContextCompaction:require('../ui/web/context-compaction.js'),safeToolMedia:()=>false,
+    apiMessageSerializer:()=> (rows,summary)=>[
+      ...(summary?[{role:'assistant',content:summary}]:[]),
+      ...rows.flatMap(m=>m.role==='assistant'? ctx.assistantMessages(m,true):[{role:m.role,content:m.text}]),
+    ],
+    countContext:async request=>{
+      counts.push(structuredClone(request));
+      const final=request.messages.at(-1).content===f.api.wrapUpMessage;
+      return {prompt_tokens:compactFinal && final && !chat.compaction &&
+        request.messages.some(m=>m.content==='Unrelated older question') ? 3700:120,max_context:4096,model:'qwen'};
+    },
+    summarizeContext:async messages=>{summaries.push(structuredClone(messages));return 'Older context compressed';},
+    fetch:async(url,options)=>{
+      if(url!=='v1/chat/completions') return localReply?localReply(execute,url,options):execute(url,options);
+      requests.push(JSON.parse(options.body));
+      const packets=streams[requests.length-1]||[];
+      let index=0;
+      return {ok:true,body:{getReader:()=>({read:async()=>{
+        if(index>=packets.length)return {done:true};
+        const packet=packets[index++];
+        if(packet==='abort'){ctx.busy.controller.abort();return {done:true};}
+        const data=typeof packet==='string'?packet:JSON.stringify(packet);
+        return {done:false,value:Buffer.from('data: '+data+'\n\n')};
+      }})}};
+    },
+  });
+  for(const name of ['assistantMessages','onTool','prepareContext','generateReply']) vm.runInContext(production(name),ctx);
+  await ctx.generateReply();
+  return {...f,requests,counts,summaries,saved,message:chat.messages.at(-1)};
+}
+function checkFinalRequest(result){
+  const {requests,counts,message,api,saved}=result, final=requests.at(-1);
+  ok(requests.every((request,index)=>index===requests.length-1||request.strata_mcp===true&&request.tools.length>0),
+    'ordinary rounds retain both local and MCP tools');
+  ok(final.tool_choice==='none'&&final.strata_mcp===false&&!Object.hasOwn(final,'tools'),
+    'the final round cannot invoke any tools');
+  ok(final.messages.at(-1).content===api.wrapUpMessage&&final.messages.at(-1).role==='user'&&
+    final.messages.filter(m=>m.content===api.wrapUpMessage).length===1,'one answer instruction follows the evidence');
+  assert.deepEqual(counts.at(-1).messages,final.messages,'the token count sees the same final request');checks++;
+  ok(saved.every(value=>!value.includes(api.wrapUpMessage))&&!message.error,'the answer instruction stays out of saved chats');
+}
 async function main(){
  let f=fixture(),a=f.api;
  ok(a.definitions({}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','clock, calculator and Python work with search off');
@@ -80,6 +151,57 @@ async function main(){
  let active=0,peak=0;
  await a.mapLimit([1,2,3,4],2,async()=>{active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,2));active--;});
  ok(peak===2&&active===0,'parallel execution obeys configured concurrency');
+ const wrapupWithUnhandledCall=toolRound(call('calculate',{expression:'9+9'},'final_call'));
+ const rounds=await chatWithToolRounds([
+   toolRound(call('calculate',{expression:'2*21'},'calc1')),
+   toolRound(call('calculate',{expression:'50-8'},'calc2')),
+   toolRound(call('get_current_time',{},'clock')),
+   toolRound(call('run_python',{code:'print(42)'},'python')),
+   [chunk({content:'The verified result is 42.'}),...wrapupWithUnhandledCall],
+ ],{compactFinal:true});
+ checkFinalRequest(rounds);
+ ok(rounds.requests.length===5&&rounds.message.text==='The verified result is 42.'&&rounds.message.localToolLimit,
+   'four usable rounds are followed by one answer and a limit indication');
+ ok(rounds.calls.filter(call=>call.url==='local-ui/calculate').length===2,'an unoffered call in the final round does not execute');
+ ok(rounds.requests.at(-1).messages.filter(m=>m.role==='tool').length===4,'the final round retains every completed tool result');
+ ok(rounds.summaries.length===1&&rounds.summaries[0].every(m=>m.content!==rounds.api.wrapUpMessage),
+   'the final answer instruction is not included in the durable context summary');
+ const repeated=await chatWithToolRounds([
+   toolRound(call('calculate',{expression:'21+21'},'evidence')),
+   toolRound(call('calculate',{expression:'1/0'},'bad1')),
+   toolRound(call('calculate',{expression:'1/0'},'bad2')),
+   [chunk({content:'42, but the other calculation failed.'},'stop'),'[DONE]'],
+ ],{localReply:(execute,url,options)=>JSON.parse(options.body).expression==='1/0'
+   ?{ok:false,status:400,json:async()=>({error:'Division by zero'})}:execute(url,options)});
+ checkFinalRequest(repeated);
+ ok(repeated.requests.length===4&&repeated.message.localToolRepeatedFailure&&!repeated.message.localToolLimit,
+   'two identical definitive failures reach the final round before the round cap');
+ const transient=await chatWithToolRounds([
+   toolRound(call('web_search',{query:'Initial search'},'retry1')),
+   toolRound(call('web_search',{query:'Refined search'},'retry2')),
+   [chunk({content:'Answer with the refined results.'},'stop'),'[DONE]'],
+ ],{localReply:(execute,url,options)=>JSON.parse(options.body).query==='Initial search'
+   ?{ok:false,status:429,json:async()=>({error:{code:'rate_limited',message:'Try again',retry_after:1}})}:execute(url,options)});
+ ok(transient.requests.length===3&&transient.calls.length===1&&transient.requests.at(-1).strata_mcp===true&&
+   !transient.message.localToolRepeatedFailure&&!transient.message.error,'a transient search failure leaves an alternate query available');
+ const completedMcp=[
+   {strata_mcp:{event:'call',id:'mcp_tool',name:'mcp__inspect',round:1,arguments:{}}},
+   {strata_mcp:{event:'result',id:'mcp_tool',ok:true,text:'Verified MCP result'}},
+   {strata_mcp:{event:'limit',max_rounds:1}},
+ ];
+ const mcpLimit=await chatWithToolRounds([
+   [...completedMcp,chunk({},'stop'),'[DONE]'],
+   [chunk({content:'Answer with the MCP result.'},'stop'),'[DONE]'],
+ ]);
+ checkFinalRequest(mcpLimit);
+ ok(mcpLimit.requests.length===2&&mcpLimit.requests.at(-1).messages.some(m=>m.role==='tool'&&m.content==='Verified MCP result'),
+   'a completed server MCP limit allows one answer using its prior result');
+ ok(mcpLimit.saved.slice(0,-1).some(value=>value.includes('Verified MCP result')),
+   'the completed MCP result is saved before the one-shot follow-up can be interrupted');
+ for(const incomplete of [[],['abort'],[{error:{message:'Provider failed'}}]]){
+   const ended=await chatWithToolRounds([[...completedMcp,...incomplete]]);
+   ok(ended.requests.length===1,'disconnect, explicit abort and stream errors all prevent a new request');
+ }
  console.log(`PASS ${checks} local-tool protocol checks`);
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -41,7 +41,55 @@ const identityLine = (messages) => messages[0].content.split("\n").find((line) =
 const hasModel = (messages, model) => identityLine(messages) === `The local TinyStrata runtime reports the current model ID as ${JSON.stringify(model)}.`;
 const dateLine = (messages) => messages[0].content.split("\n").find((line) => line.startsWith("Current date from the TinyStrata computer clock:"));
 
+async function pythonOutputBudget() {
+  const f = fixture();
+  const head = "BEGIN fact: 担当は雨宮梓、締切は2026-12-18 16:40 JST。";
+  const tail = "END fact: 合計は78426円、田島の承認後に支払う。";
+  const log = [head, ...Array.from({length: 1000}, (_, i) =>
+    `task=${String(i).padStart(5, "0")} worker=alpha status=complete bytes=${String(i * 7931 % 97351).padStart(5, "0")}`), tail].join("\n");
+  const raw = JSON.stringify({stdout: log, stderr: "One worker retried successfully.", result: "1000",
+    truncated: false, exitstatus: 0, files: [{name: "full-log.txt", mime: "application/octet-stream", size: 54500}]});
+  const tool = {local: true, name: "run_python", id: "call-log", arguments: {code: "import json"},
+    state: "done", round: 1, at: 0, result: raw, files: [{name: "full-log.txt", data_url: "data:application/octet-stream;base64,AAAA"}]};
+  const rows = [{role: "user", text: "長い処理ログの先頭と末尾から、確定した条件を抽出してください。"},
+    {role: "assistant", text: "", tools: [tool]}];
+  const original = copy(rows);
+  const serialize = f.apiMessageSerializer();
+  const wire = serialize(rows).find((message) => message.role === "tool");
+  const projected = JSON.parse(wire.content);
+  const browserCompaction = vm.runInContext(read("context-compaction.js") + "\nStrataContextCompaction", f);
+  check(log.length > 50000 && projected.stdout.length + projected.stderr.length + projected.result.length <= 8192,
+    "a representative long Python log has an aggregate model-facing text cap");
+  check(browserCompaction.weight(rows[1]) < raw.length / 4,
+    "the browser's compaction estimate uses the projected tool payload");
+  check(projected.stdout.includes(head) && projected.stdout.includes(tail) &&
+    projected.stdout.includes("[Middle omitted from model input]") && !projected.stdout.includes("task=00500"),
+  "the visible edges keep confirmed facts and the omission is explicit");
+  check(projected.model_text_truncated === true && projected.truncated === false &&
+    projected.stderr === "One worker retried successfully." && projected.result === "1000" &&
+    projected.files[0].name === "full-log.txt" && projected.exitstatus === 0,
+  "the wire copy keeps concise diagnostics, status and downloadable file metadata distinct from model-only shortening");
+  check(JSON.stringify(rows) === JSON.stringify(original), "the display and stored tool result keep all output and downloadable bytes");
+  const short = ' { "stdout": "42", "stderr": "" } ';
+  check(f.StrataLocalTools.modelToolResult({...tool, result: short}) === short &&
+    f.StrataLocalTools.modelToolResult({...tool, local: false}) === raw &&
+    f.StrataLocalTools.modelToolResult({...tool, name: "read_webpage"}) === raw,
+  "short results are byte-identical and MCP and web results remain outside the Python log budget");
+  const task = {messages: rows, request: {model: f.health.model, max_tokens: 1024},
+    count: async (req) => ({model: f.health.model, prompt_tokens: Math.ceil(JSON.stringify(req.messages).length / 3), max_context: 8192}),
+    summarize: () => { throw new Error("The current turn must remain intact"); }};
+  const oldSerializer = (...args) => serialize(...args).map((message) =>
+    message.tool_call_id === tool.id ? {...message, content: raw} : message);
+  await assert.rejects(C.prepare({...task, serialize: oldSerializer}), {code: "recent_context_too_large"}); checks++;
+  const prepared = await C.prepare({...task, serialize});
+  const reloaded = f.apiMessageSerializer()(copy(rows)).find((message) => message.role === "tool");
+  check(!prepared.changed && prepared.request.messages.find((message) => message.role === "tool").content === wire.content &&
+    reloaded.content === wire.content && JSON.stringify(rows) === JSON.stringify(original),
+  "token counting, first answer, retry and reloaded history all share the same bounded tool payload");
+}
+
 async function main() {
+  await pythonOutputBudget();
   // Unloaded Intel auto has no allocated capacity until the real /load returns.
   // A send may load once and re-count; reads and other backends never invent it.
   for (const first of [

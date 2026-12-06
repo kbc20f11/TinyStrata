@@ -427,6 +427,7 @@ CMakeFiles/
 !/tests/installer-ui-flow.ps1
 !/tests/installer-service-update.ps1
 !/tests/ui-grounding-clock.cjs
+!/tests/ui-citations.cjs
 !/tests/test_ui_grounding_clock.py
 !/tests/test_ui_calculator.py
 !/tests/test_ui_web_page.py

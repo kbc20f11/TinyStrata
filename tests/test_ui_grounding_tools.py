@@ -16,5 +16,10 @@ class GroundingTools(unittest.TestCase):
         result = subprocess.run([shutil.which("node"), str(ROOT / "tests/ui-runtime-model.cjs")],
                                 capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_source_metadata_keeps_fetched_evidence_distinct(self):
+        result = subprocess.run([shutil.which("node"), str(ROOT / "tests/ui-citations.cjs")],
+                                capture_output=True, text=True, encoding="utf-8", timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 if __name__ == "__main__":
     unittest.main()

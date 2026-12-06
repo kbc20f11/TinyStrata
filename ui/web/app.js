@@ -2255,7 +2255,7 @@ function startTerminalClock(owner) {
   return () => { stopped = true; if (frame) cancelAnimationFrame(frame); frame = 0; };
 }
 
-function msgEl(m, i) {
+function msgEl(m, i, citationView = null) {
   const el = document.createElement("div");
   el.className = `st-msg st-msg--${m.role}`;
   el.dataset.i = i;
@@ -2294,9 +2294,9 @@ function msgEl(m, i) {
       `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<details class="st-collapse context-summary" hidden><summary></summary><div class="st-collapse__body"></div></details>` +
-      `<div class="st-bubble"></div><div class="terminal-phase" hidden></div><div class="terminal-stats" hidden aria-live="off"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+      `<div class="st-bubble"></div><details class="answer-evidence" hidden></details><div class="terminal-phase" hidden></div><div class="terminal-stats" hidden aria-live="off"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button></div>`;
-    updateAssistant(el, m, !!busy && busy.msg === m);
+    updateAssistant(el, m, !!busy && busy.msg === m, citationView);
   }
   mountMsgActions(el, m, i);
   return el;
@@ -2331,11 +2331,23 @@ function toolPreview(t, args) {
   }
   return String(preview).replace(/\s+/g, " ").slice(0, 200);
 }
-function toolSourcesHtml(t) {
-  return (t.sources || []).map((source) => {
-    const url = StrataLocalTools.safeURL(source.url);
-    return url ? `<a class="tool-source" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(source.title || new URL(url).hostname)}</a>` : "";
+function toolSourceLabel(kind) {
+  if (kind === "candidate") return tr("localTools.searchCandidates", "Search results");
+  if (kind === "evidence") return tr("localTools.readSources", "Sources read");
+  return tr("localTools.sources", "Sources");
+}
+function toolSourceKind(tool) {
+  return typeof StrataCitations === "undefined" ? "" : StrataCitations.kind(tool);
+}
+function toolSourcesHtml(t, kind = toolSourceKind(t)) {
+  const links = (Array.isArray(t.sources) ? t.sources : []).map((source) => {
+    const url = StrataLocalTools.safeURL(source?.url);
+    if (!url) return "";
+    const number = source.sourceNumber, prefix = kind === "evidence" && Number.isSafeInteger(number) && number > 0 ? `[${number}] ` : "";
+    const title = typeof source.title === "string" && source.title.trim() ? source.title : new URL(url).hostname;
+    return `<a class="tool-source" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${prefix}${esc(title)}</a>`;
   }).join("");
+  return links && kind ? `<span class="tool-sources__label">${esc(toolSourceLabel(kind))}</span>${links}` : links;
 }
 function toolHtml(t, k) {
   const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state];
@@ -2347,14 +2359,14 @@ function toolHtml(t, k) {
       body += `<div class="tool-call__label" data-tool-result-label></div><pre class="tool-call__pre" data-tool-result tabindex="0">${esc(t.result)}</pre>`;
     }
   }
-  const sources = toolSourcesHtml(t);
+  const sourceKind = toolSourceKind(t), sources = toolSourcesHtml(t, sourceKind);
   return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${t.open ? " open" : ""}>` +
     `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(t.tool || t.name || "tool")}</span>` +
     `<span class="tool-call__server muted small"${t.server ? "" : " hidden"}>${esc(t.server || "")}</span>` +
     `<span class="tool-call__preview muted">${esc(toolPreview(t, args))}</span>` +
     `<span class="st-badge st-badge--icon ${cls}" data-tool-badge>${statusIcon(t.state)}${esc(labelOf())}</span><span class="tool-call__time muted small" hidden></span>` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body">${body}</div></details>` +
-    `<div class="tool-sources" aria-label="${esc(tr("localTools.sources", "Sources"))}"${sources ? "" : " hidden"}>${sources}</div>`;
+    `<div class="tool-sources" data-source-kind="${sourceKind}" aria-label="${esc(toolSourceLabel(sourceKind))}"${sources ? "" : " hidden"}>${sources}</div>`;
 }
 
 // A tool's long arguments/output keep their element, text node and reading
@@ -2414,8 +2426,8 @@ function patchToolPart(part, t, k) {
       const saved = part._toolScroll[index]; if (saved) {pre.scrollTop = saved[0]; pre.scrollLeft = saved[1];}
     });
   }
-  const sources = find(".tool-sources"), sourceMarkup = toolSourcesHtml(t);
-  sources.hidden = !sourceMarkup; sources.setAttribute("aria-label", tr("localTools.sources", "Sources"));
+  const sources = find(".tool-sources"), sourceKind = toolSourceKind(t), sourceMarkup = toolSourcesHtml(t, sourceKind);
+  sources.hidden = !sourceMarkup; sources.dataset.sourceKind = sourceKind; sources.setAttribute("aria-label", toolSourceLabel(sourceKind));
   if (sources._sourceMarkup !== sourceMarkup) {sources.innerHTML = sourceMarkup; sources._sourceMarkup = sourceMarkup;}
   const media = find(".tool-media"), lang = StrataI18n.lang;
   if (media._images !== t.images || media._files !== t.files || media._lang !== lang) {
@@ -2725,7 +2737,7 @@ document.addEventListener("scroll", queueTerminalCursor, true);
 document.fonts?.ready.then(queueTerminalCursor);
 document.fonts?.addEventListener("loadingdone", queueTerminalCursor);
 
-function updateAssistant(el, m, streaming) {
+function updateAssistant(el, m, streaming, citationView = null) {
   const readingScroll = readingToolOutput ? $("chat-scroll").scrollTop : null;
   const thinkingNow = reasoningActive(m, streaming);
   const previousThought = el.querySelector('details.think[open][data-reasoning-active="true"] .thinking');
@@ -2769,6 +2781,12 @@ function updateAssistant(el, m, streaming) {
   } else {
     renderAnswerBubble(bubble, m, !!streaming, timeline, det);
   }
+  const evidence = el.querySelector(".answer-evidence");
+  if (!streaming && evidence && typeof StrataCitations !== "undefined") {
+    if ((m.text || "").includes("[source:") || (m.tools || []).some((tool) => StrataCitations.kind(tool) === "evidence")) {
+      StrataCitations.decorate(bubble, evidence, citationView || StrataCitations.forReply(messages, m), tr);
+    } else evidence.hidden = true;
+  }
   for (const button of bubble.querySelectorAll("[data-code-copy], [data-preview-toggle], [data-preview-scripts]"))
     if (button.disabled !== !!streaming) button.disabled = !!streaming;
   const activeThought = timeline ? bubble.querySelector('details.think[data-reasoning-active="true"]') : det;
@@ -2795,9 +2813,10 @@ function updateAssistant(el, m, streaming) {
 }
 function renderChat() {
   const chat = $("chat");
+  const catalog = typeof StrataCitations === "undefined" ? null : StrataCitations.create();
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
-  messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
+  messages.forEach((m, i) => chat.appendChild(msgEl(m, i, catalog && {catalog, sources: catalog.observe(m)})));
   if (busy) busy.element = terminalMessageElement(busy.msg);
   renderSidebar();
   renderParent();
@@ -3071,8 +3090,9 @@ function assistantMessages(m, includeImages = true) {
               tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
     for (const t of calls) {
       const pictures = includeImages && t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url) || StrataLocalTools.safeImage(im.data_url)) : [];
-      const content = pictures.length ? [{type: "text", text: t.result}, ...pictures.map((im) =>
-        ({type: "image_url", image_url: {url: im.data_url || "strata-tool-media:" + im.url.split("/").pop()}}))] : t.result;
+      const result = StrataLocalTools.modelToolResult(t);
+      const content = pictures.length ? [{type: "text", text: result}, ...pictures.map((im) =>
+        ({type: "image_url", image_url: {url: im.data_url || "strata-tool-media:" + im.url.split("/").pop()}}))] : result;
       out.push({role: "tool", tool_call_id: t.id, content});
     }
     pos = at;
@@ -3277,15 +3297,30 @@ async function generateReply(targetChat = chat) {
 
   const enabledTools = owner.settings, localSession = StrataLocalTools.session(enabledTools, {headers});
   const toolConcurrency = globalTools?.max_concurrency || 1;
+  let citationCatalog = null;
   const completedRounds = [];
   let firstAt = null, thinkStart = null, usage = null, timings = null, frame = 0;
+  let finishWithoutTools = false;
   const paint = () => { frame = 0; const target = currentElement(); if (target) { updateAssistant(target, m, true); scrollDown(); } };
   try {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
-    const offered = round < StrataLocalTools.MAX_ROUNDS ? StrataLocalTools.definitions(enabledTools) : [];
+    if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    const finalRound = finishWithoutTools || round === StrataLocalTools.MAX_ROUNDS;
+    const offered = finalRound ? [] : StrataLocalTools.definitions(enabledTools);
     if (offered.length) body.tools = offered; else delete body.tools;
+    if (finalRound) {
+      body.tool_choice = "none";
+      body.strata_mcp = false;
+    }
+    const serializeRound = finalRound ? (rows, summary) => {
+      const projected = serialize(rows, summary);
+      // Add the instruction to the current request and its token count, never
+      // to older turns being summarized or to the saved transcript.
+      if (rows.includes(m)) projected.push({role: "user", content: StrataLocalTools.wrapUpMessage});
+      return projected;
+    } : serialize;
     // Include completed local-tool rounds as a single intact UI exchange.
-    const prepared = await prepareContext(body, round ? owner.messages : owner.messages.filter((row) => row !== m), m, controller.signal, serialize, owner);
+    const prepared = await prepareContext(body, round ? owner.messages : owner.messages.filter((row) => row !== m), m, controller.signal, serializeRound, owner);
     body.messages = prepared.messages;
     const calls = new Map();
     const roundBase = Math.max(0, ...(m.tools || []).map((tool) => tool.round || 0)) + 1;
@@ -3364,9 +3399,15 @@ async function generateReply(targetChat = chat) {
     completedRounds.push({usage: roundUsage, timings: roundTimings});
     ({usage, timings} = StrataLocalTools.combined(completedRounds));
     if (usage) m.stats.generated = usage.completion_tokens;
+    if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    if (!streamComplete || finalRound) break;
+    if (m.limit) {
+      saveChat(owner.chat);
+      finishWithoutTools = true;
+      continue;
+    }
     const requested = [...calls.values()].sort((a, b) => a.index - b.index);
-    if (!requested.length || finishReason !== "tool_calls" || !streamComplete) break;
-    if (round >= StrataLocalTools.MAX_ROUNDS) { m.localToolLimit = true; break; }
+    if (!requested.length || finishReason !== "tool_calls") break;
     const localRound = Math.max(0, ...(m.tools || []).map((tool) => tool.round || 0)) + 1;
     for (const call of requested) {
       let args = {};
@@ -3380,8 +3421,10 @@ async function generateReply(targetChat = chat) {
     }
     paint();
     await StrataLocalTools.mapLimit(requested, toolConcurrency, async (call) => {
-      const started = performance.now(), result = await localSession.run(call, controller.signal);
+      const started = performance.now(), raw = await localSession.run(call, controller.signal);
       if (controller.signal.aborted) return;
+      const result = raw.ok && call.name === "read_webpage" && typeof StrataCitations !== "undefined"
+        ? StrataCitations.annotate(call.name, raw, citationCatalog ??= StrataCitations.forReply(owner.messages, m).catalog) : raw;
       onTool(m, {event: "result", id: call.id, ok: result.ok, text: result.text,
         chars: result.text.length, truncated: !!result.truncated, ms: performance.now() - started,
         images: result.images || [], vision: !!health.images});
@@ -3392,6 +3435,10 @@ async function generateReply(targetChat = chat) {
     saveChat(owner.chat);                           // Tool results survive a later round being interrupted.
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
     if (busy.cutAfterTool && !busy.cut) { busy.cut = true; controller.abort(); throw new DOMException("Cancelled", "AbortError"); }
+    const reason = localSession.wrapUpReason;
+    if (reason === "limit" || round + 1 === StrataLocalTools.MAX_ROUNDS) m.localToolLimit = true;
+    if (reason === "repeated_failure") m.localToolRepeatedFailure = true;
+    finishWithoutTools = Boolean(reason);
    }
   } catch (e) {
     controller.abort();                             // Also stop a stream rejected by local parser validation.
@@ -3419,7 +3466,8 @@ async function generateReply(targetChat = chat) {
   const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;
   if (ran) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.toolCalls", {one: "{n} tool call", other: "{n} tool calls"}, {n: ran})}`;
   if (m.limit) m.meta = `${m.meta || ""} · ${tr("chat.toolLimit", "stopped at the limit of {n} tool rounds (mcp.max_rounds)", {n: m.limit})}`;
-  if (m.localToolLimit) m.meta = `${m.meta || ""} · ${tr("localTools.limit", "Tool round limit reached")}`;
+  if (m.localToolLimit) m.meta = `${m.meta || ""} · ${tr("localTools.limit", "Tool limit reached")}`;
+  if (m.localToolRepeatedFailure) m.meta = `${m.meta || ""} · ${tr("localTools.repeatedFailure", "Repeated tool failure")}`;
   busy = null;
   setBusy(false);
   paintLive();

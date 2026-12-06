@@ -65,7 +65,8 @@
     const text = (value) => typeof value === "string" ? value.length : value == null ? 0 : canonical(value).length;
     return Math.max(1, text(message.text) + text(message.reasoning) +
       (message.images || []).length * 4096 + (message.files || []).reduce((sum, file) => sum + text(file.text), 0) +
-      (message.tools || []).reduce((sum, tool) => sum + text(tool.arguments) + text(tool.result) + (tool.images || []).length * 4096, 0));
+      (message.tools || []).reduce((sum, tool) => sum + text(tool.arguments) +
+        text(root.StrataLocalTools?.modelToolResult?.(tool) ?? tool.result) + (tool.images || []).length * 4096, 0));
   }
   function plan(messages, {checkpoint = null, keepUserTurns = 2, retainFraction = .4} = {}) {
     const from = checkpoint?.covered || 0;
