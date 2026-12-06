@@ -48,6 +48,7 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) 
     for filename in ("portable_api.py", "portable_hip.py" if backend == "hip" else "portable_intel.py"):
         shutil.copy2(base.ROOT / "installer" / filename, source)
     work = root / "TinyStrata-work"
+    qwen4 = backend == "hip"
     if backend == "hip":
         verify_hip(native, receipt, version["revision"])
         build = work / "build-hip"
@@ -70,7 +71,10 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) 
         if receipt.get("backend") != "sycl" or receipt.get("api_revision") != version["revision"]:
             raise ValueError("Intel staging receipt does not match the API source revision")
         shutil.copytree(native / "intel-stages", work / "intel-stages")
-    base.prepare_python(root / "python", embedded_python, qwen4=backend == "hip")
+        qwen4 = "b390-qwen4" in receipt["profiles"]
+        if qwen4:
+            shutil.copy2(base.ROOT / "cmake" / "windows-api-cuda.json", source / "qwen4-runtime-assets.json")
+    base.prepare_python(root / "python", embedded_python, qwen4=qwen4)
 
 
 def verify_archive(archive: Path) -> None:
@@ -83,9 +87,17 @@ def verify_archive(archive: Path) -> None:
         python = str(root / "python" / "python.exe")
         app = root / "TinyStrata"
         subprocess.run([python, "-B", str(app / "portable_api.py"), "--verify-package"], cwd=app, check=True)
-        tools = root / "TinyStrata-work" / "build-hip" / "qwen4-tools"
+        work = root / "TinyStrata-work"
+        tools = work / "build-hip" / "qwen4-tools"
+        intel_qwen4 = (app / "qwen4-runtime-assets.json").is_file()
+        if intel_qwen4:
+            receipt = json.loads((app / "intel-build.json").read_text(encoding="utf-8-sig"))
+            tools = work / receipt["profiles"]["b390-qwen4"]["stage"] / "qwen4-tools"
         if tools.is_dir():
-            for name in ("prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"):
+            names = ("prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py")
+            if intel_qwen4:
+                names += ("qwen4_split_gguf.py",)
+            for name in names:
                 subprocess.run([python, "-B", str(tools / name), "--help"], cwd=app, check=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=15)
 

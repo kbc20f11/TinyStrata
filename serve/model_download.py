@@ -818,8 +818,9 @@ class FixedQwen4BundleDownloader(FixedModelBundleDownloader):
     """Verify the trunk and Engram, and the matching projector when enabled."""
 
     def __init__(self, directory: Path, on_ready=None, existing_paths: Iterable[Path] = (), *,
-                 vision: bool = False, **transfer_options):
-        transfer_options.setdefault("_reserve_bytes", QWEN4_PACK_RESERVE_BYTES)
+                 vision: bool = False, split_trunk: bool = False, **transfer_options):
+        transfer_options.setdefault("_reserve_bytes", QWEN4_PACK_RESERVE_BYTES +
+                                    (FIXED_QWEN4_MODEL.size if split_trunk else 0))
         super().__init__(directory, on_ready=on_ready, existing_paths=existing_paths,
                          _manifests=(FIXED_QWEN4_MODEL, FIXED_QWEN4_ENGRAM), **transfer_options)
         self.vision = vision

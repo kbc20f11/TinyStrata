@@ -101,9 +101,11 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
     from serve.gguf_reader import GGUFFile
     metadata = GGUFFile(args.model).metadata
     from serve.intel_models import (QWEN_MODEL, TIEL_MODEL, GEMMA_MODEL, LFM_MODEL, CLOVER_MODEL,
-                                    TARGET_ONLY_MODELS)
+                                    TARGET_ONLY_MODELS, QWEN4_ARCH)
     from serve.model_download import manifest_for_arch
     arch, name = metadata.get("general.architecture"), str(metadata.get("general.name", ""))
+    if arch == QWEN4_ARCH:
+        parser.error("Use run.py --backend sycl --model-family qwen4 with the prepared, pinned Qwen4 bundle")
     selected = ({"gemma4": GEMMA_MODEL, "lfm2moe": LFM_MODEL, "clover_moe": CLOVER_MODEL}.get(arch) or
                 (QWEN_MODEL if arch == "qwen35moe" and "qwen3.6" in name.lower() else
                  TIEL_MODEL if arch == "qwen35moe" and name == "Ornith-1.5-35B" else None))

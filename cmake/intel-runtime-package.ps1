@@ -10,7 +10,7 @@ function Get-TinyStrataIntelRuntimeCatalog {
         $catalog.availability -notin @('pending_release','published') -or @($catalog.supported_devices).Count -eq 0) { throw 'Invalid experimental Intel runtime catalog.' }
     foreach ($device in @($catalog.supported_devices)) {
         if ($device.vendor_id -ne 32902 -or $device.integrated -ne $true -or $device.architecture -ne 'panther_lake_xe3' -or
-            $device.profile -notin @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover') -or $device.aot_target -ne 'intel_gpu_ptl_h' -or @($device.device_ids).Count -eq 0) { throw 'Intel runtime catalog contains an unvalidated device/profile/target.' }
+            $device.profile -notin @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover','b390-qwen4') -or $device.aot_target -ne 'intel_gpu_ptl_h' -or @($device.device_ids).Count -eq 0) { throw 'Intel runtime catalog contains an unvalidated device/profile/target.' }
         foreach ($id in @($device.device_ids)) { if ($id -isnot [int] -and $id -isnot [long] -or $id -lt 1 -or $id -gt 65535) { throw 'Invalid Intel catalog device ID.' } }
     }
     return $catalog
@@ -18,7 +18,7 @@ function Get-TinyStrataIntelRuntimeCatalog {
 
 function Assert-TinyStrataIntelBundleStage {
     param($Path)
-    if ($Path -isnot [string] -or $Path -cnotmatch '\ATinyStrata-work/intel-stages/b390-(?:qwen36|tiel-coder|gemma4|lfm25|clover)\z') {
+    if ($Path -isnot [string] -or $Path -cnotmatch '\ATinyStrata-work/intel-stages/b390-(?:qwen36|tiel-coder|gemma4|lfm25|clover|qwen4)\z') {
         throw 'Invalid Intel runtime bundle stage.'
     }
 }
@@ -28,8 +28,9 @@ function Get-TinyStrataIntelRuntimeArtifact {
           [AllowEmptyString()][string]$AotTarget = 'intel_gpu_ptl_h')
     $catalog = Get-TinyStrataIntelRuntimeCatalog $CatalogPath
     if ($catalog.availability -ne 'published') { throw 'The experimental Intel runtime package has not been published. Use a verified -IntelRuntimeDirectory offline stage; no SDK was installed.' }
-    $expectedModel = switch($Profile) { 'b390-qwen36' {'qwen3.6-35b-a3b'} 'b390-tiel-coder' {'tiel-coder-35b-a3b'} 'b390-gemma4' {'gemma-4-26b-a4b-it'} 'b390-lfm25' {'lfm2.5-24b-a2b'} 'b390-clover' {'clover-35b-a3b-preview'} 'generic' {$Model} default {throw 'Unknown experimental Intel runtime profile.'} }
-    if ($expectedModel -notin @('qwen3.6-35b-a3b','tiel-coder-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview') -or ($Model -and $Model -ne $expectedModel) -or
+    $expectedModel = switch($Profile) { 'b390-qwen36' {'qwen3.6-35b-a3b'} 'b390-tiel-coder' {'tiel-coder-35b-a3b'} 'b390-gemma4' {'gemma-4-26b-a4b-it'} 'b390-lfm25' {'lfm2.5-24b-a2b'} 'b390-clover' {'clover-35b-a3b-preview'} 'b390-qwen4' {'qwen4-35b-a3b'} 'generic' {$Model} default {throw 'Unknown experimental Intel runtime profile.'} }
+    if ($expectedModel -notin @('qwen3.6-35b-a3b','tiel-coder-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview','qwen4-35b-a3b') -or ($Model -and $Model -ne $expectedModel) -or
+        ($expectedModel -eq 'qwen4-35b-a3b' -and $Profile -ne 'b390-qwen4') -or
         ($Profile -eq 'generic' -and $AotTarget -ne '') -or ($Profile -ne 'generic' -and $AotTarget -ne 'intel_gpu_ptl_h')) { throw 'Intel runtime model/profile/target selection is inconsistent.' }
     $matchingArtifacts = @($catalog.artifacts | Where-Object { $_.profile -eq $Profile -and $_.model -eq $expectedModel -and [string]$_.aot_target -eq $AotTarget })
     if ($matchingArtifacts.Count -ne 1) { throw 'No unique published Intel runtime exists for the requested profile.' }
@@ -89,7 +90,7 @@ function Assert-TinyStrataIntelDevice {
 }
 
 function Expand-TinyStrataIntelRuntimeArchive {
-    param([string]$Archive, [string]$Destination, [string]$BundleStage)
+    param([string]$Archive, [string]$Destination, [string]$BundleStage, [switch]$Qwen4)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $root = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
     Assert-TinyStrataIntelUnlinkedPath $root
@@ -101,6 +102,7 @@ function Expand-TinyStrataIntelRuntimeArchive {
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     $created = New-Object 'System.Collections.Generic.List[string]'
     $parents = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $qwen4Tools = if ($Qwen4) { @((Get-TinyStrataIntelQwen4ToolPlan).Files | ForEach-Object { 'qwen4-tools/' + $_ }) }
     try {
         if ($zip.Entries.Count -lt 1 -or $zip.Entries.Count -gt 4096) { throw 'Intel runtime archive exceeds the entry bound.' }
         $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -129,10 +131,12 @@ function Expand-TinyStrataIntelRuntimeArchive {
                 if (-not $part -or $part -in @('.','..') -or $part -match '[. ]$' -or $part -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)') { throw 'Intel archive contains an unsafe path.' }
             }
             if ($directory) {
-                if ($relative -ne 'licenses' -and -not $relative.StartsWith('licenses/',[StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected Intel archive directory.' }
+                if ($relative -ne 'licenses' -and -not $relative.StartsWith('licenses/',[StringComparison]::OrdinalIgnoreCase) -and
+                    -not ($Qwen4 -and $relative -ceq 'qwen4-tools')) { throw 'Unexpected Intel archive directory.' }
                 continue
             }
-            if ($relative -ne '.tinystrata-intel-runtime.json' -and $relative -notmatch '^licenses/' -and ($relative.Contains('/') -or $relative -notmatch '\.(exe|dll)$')) { throw 'Unexpected Intel archive file.' }
+            if ($relative -ne '.tinystrata-intel-runtime.json' -and $relative -notmatch '^licenses/' -and $relative -cnotin $qwen4Tools -and
+                ($relative.Contains('/') -or $relative -notmatch '\.(exe|dll)$')) { throw 'Unexpected Intel archive file.' }
             if ($entry.Length -le 0 -or $entry.Length -gt 2147483648) { throw 'Intel archive file exceeds its size bound.' }
             $total += $entry.Length
             if ($total -gt 8589934592) { throw 'Intel archive exceeds its uncompressed size bound.' }
@@ -190,9 +194,11 @@ function Receive-TinyStrataIntelRuntime {
         throw 'Cached Intel runtime archive checksum mismatch.'
     }
     if (-not $StageDirectory) { $StageDirectory = Join-Path $cache ('stage-' + [Guid]::NewGuid().ToString('N')) }
-    $destination = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $StageDirectory -BundleStage $artifact.bundle_stage
+    $qwen4 = $Profile -eq 'b390-qwen4'
+    $destination = Expand-TinyStrataIntelRuntimeArchive -Archive $archive -Destination $StageDirectory -BundleStage $artifact.bundle_stage -Qwen4:$qwen4
     $plan = Get-TinyStrataIntelStagePlan $destination
     $exe = @($plan.Files | Where-Object {$_.RelativePath -eq 'tinystrata-intel.exe'})
-    if ($plan.ManifestSha256 -ne $artifact.manifest_sha256 -or $exe.Count -ne 1 -or $exe[0].Sha256 -ne $artifact.executable_sha256) { throw 'Intel runtime archive manifest/executable does not match the pinned descriptor.' }
+    if ($plan.ManifestSha256 -ne $artifact.manifest_sha256 -or $exe.Count -ne 1 -or $exe[0].Sha256 -ne $artifact.executable_sha256 -or
+        ($plan.Manifest.Qwen4Tools -eq $true) -ne $qwen4) { throw 'Intel runtime archive manifest/executable does not match the pinned descriptor.' }
     return [pscustomobject]@{ StageDirectory=$destination; Artifact=$artifact; Plan=$plan }
 }

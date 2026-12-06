@@ -16,7 +16,7 @@ import uuid
 from serve.model_download import (FIXED_GEMMA4_ASSISTANT, FIXED_QWEN4_ENGRAM, FIXED_QWEN4_PROJECTOR,
                                  manifest_for_arch, projector_for_arch)
 from serve.intel_gemma_mtp import assistant_path, wants_assistant
-from serve.model_setup import (QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST, TOKENIZER_FILES,
+from serve.model_setup import (QWEN4_PACK_MANIFEST, TOKENIZER_FILES, qwen4_pack_files,
                                qwen4_artifacts_ready, qwen4_pack_path, qwen4_projector_asset_ready, qwen4_projector_ready)
 from serve.tinyconfig import wants_vision_assets
 
@@ -222,11 +222,11 @@ def inventory(profile, peers):
         primary_info = _checked(primary, directory)
         if profile.arch == 'qwen4exp':
             from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, qwen4_mtp_pack_path
-            pack = qwen4_pack_path(profile.path)
+            pack = qwen4_pack_path(profile.path, sycl=intel)
             shared = _key(pack) in references or _key(pack / 'tokenizer') in references
-            for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST):
+            for name in (*qwen4_pack_files(sycl=intel), QWEN4_PACK_MANIFEST):
                 add(pack / name, pack.parent, shared)
-            draft = qwen4_mtp_pack_path(profile.path)
+            draft = qwen4_mtp_pack_path(profile.path, sycl=intel)
             for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST):
                 add(draft / name, pack.parent, shared or _key(draft) in references)
         elif primary_info is not None:

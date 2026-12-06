@@ -119,26 +119,40 @@ class ModelProfiles:
             self._hardware.setdefault("lib_dirs", [])
         self._engine = model_setup.resolve_executable(cfg)
         qwen4_exe = self._engine
-        if current_arch != qwen4.ARCH and self._engine is not None:
+        if not self._intel and current_arch != qwen4.ARCH and self._engine is not None:
             qwen4_exe = self._engine.with_name("tinystrata-qwen4" + self._engine.suffix)
         if current_arch == qwen4.ARCH:
             qwen4.validate_runtime(cfg, qwen4_exe)
             qwen4_available = True
-        else:
+        elif not self._intel:
             qwen4_available = qwen4.runtime_available(cfg, qwen4_exe)
+        else:
+            qwen4_available = False
         if self._intel and self._engine is not None:
             self._hardware["exe"] = str(self._engine)
         self._profiles = {self.current_id: ModelProfile(self.current_id, current_arch, current_path, deepcopy(cfg))}
         for name, arch in _MODELS.items():
             if name == self.current_id or self._intel and name not in _INTEL_PROFILE_FILES:
                 continue
-            if arch == qwen4.ARCH and not qwen4_available:
-                continue
             path = (current_path.parent / _INTEL_PROFILE_FILES[name] if self._intel else
                     self._profile_path(current_path.parent, arch, current_path, name))
+            if arch == qwen4.ARCH and not qwen4_available:
+                if not self._intel or self._generic_intel or not path.is_file():
+                    continue
+                try:
+                    loaded = {**config.load(path), "gpu": self._hardware["gpu"]}
+                    self._check_arch(path, loaded, arch, name)
+                    if loaded.get("backend") != "sycl":
+                        continue
+                    validate_config(loaded, allow_uninstalled=True)
+                    if not qwen4.runtime_available(loaded, model_setup.resolve_executable(loaded)):
+                        continue
+                except (OSError, ValueError):
+                    continue
+            else:
+                loaded = config.load(path) if path.is_file() else self._defaults(name, arch)
             if path == current_path:
                 raise ValueError("Intel models require separate configuration files")
-            loaded = config.load(path) if path.is_file() else self._defaults(name, arch)
             self._check_arch(path, loaded, arch, name)
             self._profiles[name] = ModelProfile(name, arch, path, loaded)
         # Both configured download directories and model folders can contain
@@ -432,7 +446,8 @@ class ModelProfiles:
                       profile.config.get("vision_mode", "gpu") != "no" and
                       (not self._intel or configured_images(profile.config)))
             if profile.arch == qwen4.ARCH and profile.config.get("vision_mode", "no") != "no":
-                vision = installed and model_setup.qwen4_projector_ready(profile.config, profile.path)
+                vision = (installed and model_setup.qwen4_projector_ready(profile.config, profile.path) and
+                          (not self._intel or configured_images(profile.config)))
             entries.append({"id": profile.id, "arch": profile.arch, "installed": installed,
                             "path": str(model) if model is not None else None,
                             "executable": str(exe) if exe is not None else None,

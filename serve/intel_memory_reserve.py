@@ -1,4 +1,4 @@
-"""The Windows memory reserve shared by an installation's Intel profiles."""
+"""Windows memory defaults and saved overrides for Intel profiles."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+
+from serve.intel_models import QWEN4_MODEL
 
 
 MIN_GIB = 1
@@ -22,8 +24,13 @@ def require_gib(gib):
     return gib
 
 
-def settings_path(config_path):
-    return Path(config_path).parent / "intel-memory-reserve.json"
+def default_gib(model=None):
+    return 1 if model == QWEN4_MODEL else DEFAULT_GIB
+
+
+def settings_path(config_path, *, model=None):
+    filename = "intel-memory-reserve-qwen4.json" if model == QWEN4_MODEL else "intel-memory-reserve.json"
+    return Path(config_path).parent / filename
 
 
 def read(path):
@@ -33,20 +40,20 @@ def read(path):
         return None
 
 
-def value(content):
+def value(content, *, model=None):
     if content is not None:
         try:
             return require_gib(json.loads(content)["gib"])
         except (KeyError, TypeError, ValueError):
             pass
-    return DEFAULT_GIB
+    return default_gib(model)
 
 
-def environment(base, config_path, *, gib=None):
+def environment(base, config_path, *, model=None, gib=None):
     if os.name != "nt" or config_path is None:
         return base
     if gib is None:
-        gib = value(read(settings_path(config_path)))
+        gib = value(read(settings_path(config_path, model=model)), model=model)
     result = {key: setting for key, setting in base.items() if key.upper() != ENVIRONMENT_KEY}
     result[ENVIRONMENT_KEY] = str(gib)
     return result

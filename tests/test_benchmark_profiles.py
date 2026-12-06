@@ -421,11 +421,27 @@ class IntelTextBenchmarkVariant(unittest.TestCase):
         self.assertEqual(bench.benchmark_models('tiel', intel_text=True), ['tiel'])
         for model in ('gemma', 'lfm', 'clover'):
             self.assertEqual(bench.benchmark_models(model, intel_text=True), [model])
-        for model in ('all', 'unknown'):
+        for model in ('all', 'qwen4', 'unknown'):
             with self.subTest(model=model), self.assertRaises(ValueError):
                 bench.benchmark_models(model, intel_text=True)
         with patch('serve.intel_backend.supports_model', return_value=False), self.assertRaises(ValueError):
             bench.benchmark_models('tiel', intel_text=True)
+
+    def test_qwen4_intel_v3_fits_only_the_dedicated_ready_profile(self):
+        from serve.intel_models import QWEN4_PROFILE
+
+        self.assertEqual(bench.benchmark_models('qwen4', intel=True, v3=True), ['qwen4'])
+        self.assertEqual(bench.INTEL_CONFIGS['qwen4'], 'config-qwen4-sycl.json')
+        cfg = dict(backend='sycl', arch='qwen4exp', model_name='qwen4-35b-a3b', intel_profile=QWEN4_PROFILE,
+                   model_source='managed', vision_mode='no', args=['--mtp', '1'])
+        health = dict(backend='sycl', model=cfg['model_name'], intel_profile=QWEN4_PROFILE,
+                      images=False, loaded=True, max_context=24576)
+        info = dict(backend='sycl', arch=cfg['arch'], images=False, vision=0, kv='int8', mtp=1, mtp_max=2,
+                    drafting='mtp', lookup_draft=0, max_context=24576, device_vendor=0x8086,
+                    device_id=0xB082, device_integrated=1, memory_model='uma', single_weight_store=1, chunk=512)
+        self.assertEqual(bench.validate_intel_engine(info, health, cfg, ['--prefill', '512']), 24576)
+        with self.assertRaisesRegex(ValueError, 'managed Intel Qwen4 B390'):
+            bench.validate_intel_engine({**info, 'single_weight_store': 0}, health, cfg, ['--prefill', '512'])
 
     def test_tiel_variant_uses_model_specific_profile_and_sampling(self):
         from serve.intel_backend import configure_backend, engine_args
@@ -845,6 +861,20 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
 
 
 class IntelApplicationBenchmarkTests(unittest.TestCase):
+    def test_qwen4_startup_records_budget_and_allocated_context_separately(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'engine.log'
+            log.write_text(
+                'Intel Qwen4 context_auto=204800 ready_budget=2394431488 remaining_kv_budget=2327322624\n'
+                'memory_pools stage=engine_ready model=uma os_headroom_bytes=4294967296\n',
+                encoding='utf-8',
+            )
+            self.assertEqual(bench.intel_memory_from_log(log), {
+                'context_planner': {'context_auto': 204800, 'ready_budget': 2394431488,
+                                    'remaining_kv_budget': 2327322624},
+                'ready_memory_pools': {'model': 'uma', 'os_headroom_bytes': 4294967296},
+            })
+
     @staticmethod
     def configured_vision(cfg, model):
         return {**cfg, 'vision': {'exe': cfg['vision_exe'], 'mmproj': cfg['vision_mmproj'],

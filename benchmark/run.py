@@ -48,6 +48,7 @@ QWEN4_MODEL = ('config-qwen4.json', qwen4_runtime.ARCH, qwen4_runtime.MODEL)
 INTEL_TEXT_CONFIGS = {'qwen': 'config-sycl.json', 'tiel': 'config-tiel-coder-sycl.json',
                       'gemma': 'config-gemma4-sycl.json', 'lfm': 'config-lfm2-sycl.json',
                       'clover': 'config-clover-sycl.json'}
+INTEL_CONFIGS = {**INTEL_TEXT_CONFIGS, 'qwen4': 'config-qwen4-sycl.json'}
 INTEL_TARGET_ONLY = ('gemma', 'lfm', 'clover')
 # Adding a model must not change the existing v1 texts/image or their hashes.
 CLOVER_SAMPLING = {'temperature': 0.0, 'top_p': 1.0, 'top_k': 64, 'min_p': 0.0,
@@ -83,6 +84,7 @@ ENGINE_KEYS += ('arch', 'layers', 'visits', 'drafting', 'drafter', 'vision_backe
 ENGINE_KEYS += ('requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')
 ENGINE_KEYS += ('spec', 'mtp_max', 'kv_resident', 'prefill_cap', 'vram_free_mib')
 INTEL_ENGINE_KEYS = ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
+                     'context_bytes', 'allocation_host_available_bytes', 'allocation_gpu_limit_bytes',
                      'context_bytes_host_visible', 'context_bytes_host_only', 'context_wddm_known',
                      'context_wddm_available_raw', 'context_wddm_headroom', 'context_wddm_usable',
                      'attention_route', 'prefill_attention_route', 'decode_attention_route')
@@ -187,8 +189,9 @@ def benchmark_models(model, saved_profile=False, *, intel_text=False, intel=Fals
     if intel_text or intel:
         if model == 'all' and intel:
             return benchmark_models(model, v2=True)
-        if model not in INTEL_TEXT_CONFIGS:
-            raise ValueError('Select qwen, tiel, gemma, lfm or clover with --intel-text; --intel also supports all')
+        profiles = INTEL_CONFIGS if intel else INTEL_TEXT_CONFIGS
+        if model not in profiles:
+            raise ValueError('Select qwen, tiel, gemma, lfm or clover with --intel-text; --intel also supports qwen4 and all')
         from serve.intel_backend import supports_model
         _, arch, name = model_definition(model)
         if not supports_model({'arch': arch, 'model_name': name}):
@@ -412,7 +415,7 @@ def intel_config(original, model, folder, port, *, gemma_mtp=None):
 
     model_path = model_setup.model_path(original)
     if model_path is None or not model_path.is_file():
-        raise ValueError(f'{INTEL_TEXT_CONFIGS[model]} needs its installed SYCL GGUF')
+        raise ValueError(f'{INTEL_CONFIGS[model]} needs its installed SYCL GGUF')
     cfg = fresh_profile_defaults(name, arch)
     # Intel resolves MTP from the runtime and the model's managed policy.
     if '--mtp' in cfg['args']:
@@ -428,6 +431,11 @@ def intel_config(original, model, folder, port, *, gemma_mtp=None):
                     if key.upper() in ('ONEAPI_DEVICE_SELECTOR', 'UR_LOADER_PRELOAD_FILTER')})
     for key in ('exe', 'tokenizer'):
         if original.get(key):
+            cfg[key] = resolved(original[key])
+    if model == 'qwen4':
+        for key in ('qwen4_engram', 'qwen4_pack', 'qwen4_mtp_pack'):
+            if not original.get(key):
+                raise ValueError(f'{INTEL_CONFIGS[model]} needs the managed {key} for v3')
             cfg[key] = resolved(original[key])
     if model == 'gemma' and original.get('draft_model'):
         cfg['draft_model'] = resolved(original['draft_model'])
@@ -468,6 +476,15 @@ def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
     if (health.get('backend') != 'sycl' or health.get('intel_profile') != cfg['intel_profile'] or
             health.get('model') != cfg['model_name'] or health.get('images') is not has_images):
         raise ValueError('The owned API does not identify the selected managed Intel profile')
+    model = cfg['model_name']
+    if model == qwen4_runtime.MODEL:
+        capacity = validate_qwen4_engine(info, health, cfg)
+        if (info.get('backend') != 'sycl' or info.get('device_vendor') != 0x8086 or
+                info.get('device_id') != 0xB082 or info.get('device_integrated') != 1 or
+                info.get('memory_model') != 'uma' or info.get('single_weight_store') != 1 or
+                info.get('chunk') != int(arguments[arguments.index('--prefill') + 1])):
+            raise ValueError(f'Native INFO does not match the managed Intel Qwen4 B390 profile: {info}')
+        return capacity
     resolved = {flag: arguments[arguments.index(flag) + 1] for flag in ('--kv-type', '--mtp', '--chunk')}
     from serve.intel_gemma_mtp import configured, validate_actual
     gemma_mtp = configured(cfg)
@@ -480,7 +497,6 @@ def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
     if auto_chunk and preferred in (512, 1024):
         valid_chunks.update(size for size in (128, 256, 512) if size < preferred)
     from serve.intel_models import MODEL_PROFILES, QWEN_MODEL, TIEL_MODEL
-    model = cfg['model_name']
     if (auto_chunk and preferred == 1024 and info.get('device_id') == 0xB082 and
             model in (QWEN_MODEL, TIEL_MODEL) and cfg['intel_profile'] == MODEL_PROFILES[model]):
         valid_chunks.add(2048)
@@ -520,8 +536,8 @@ def intel_memory_from_log(path):
     """Read the startup planner and native memory pool facts from the private log."""
     snapshots = {}
     for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
-        if line.startswith('Intel context_auto='):
-            key, start = 'context_planner', 1
+        if line.startswith(('Intel context_auto=', 'Intel Qwen4 context_auto=')):
+            key, start = 'context_planner', 2 if line.startswith('Intel Qwen4 ') else 1
         elif line.startswith('memory_pools stage=engine_ready '):
             key, start = 'ready_memory_pools', 2
         else:
@@ -1188,9 +1204,9 @@ def assets(cfg):
     if image_encoder(cfg) == 'native':
         names.append(cfg['inkling_vision'])
     if cfg.get('arch') == qwen4_runtime.ARCH:
-        from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST
+        from serve.model_setup import QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST, QWEN4_PACK_MANIFEST, qwen4_pack_files
         pack = base / cfg['qwen4_pack']
-        names += [cfg['qwen4_engram'], *(pack / name for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST))]
+        names += [cfg['qwen4_engram'], *(pack / name for name in (*qwen4_pack_files(sycl=cfg.get('backend') == 'sycl'), QWEN4_PACK_MANIFEST))]
         if draft := qwen4_runtime.mtp_pack(cfg):
             if qwen4_runtime.managed_mtp(cfg):
                 names.extend(draft / name for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST))
@@ -1227,9 +1243,10 @@ def render_report(report):
                       'GPU Vision, dynamic KV growth and independent Expert cache are unsupported. '
                       'Image is N/A. Canonical v1 text inputs, sampler, seed, warmup and repetitions are retained.', '']
     if report.get('intel'):
+        model_scope = ('Qwen4 keeps its GPU Vision encoder resident and reads PLE directly from SSD. '
+                       if report.get('qwen4_extension') else 'Four models keep GPU Vision resident. LFM is text-only. ')
         lines[4:4] = ['Intel SYCL uses the installed model and runtime assets with managed v3 settings. '
-                      'Four models keep GPU Vision resident. LFM is text-only. '
-                      'See result.json for READY capacity, actual KV and MTP, request memory samples and '
+                      + model_scope + 'See result.json for READY capacity, actual KV and MTP, request memory samples and '
                       'native Attention counters when available.', '']
     if report.get('inkling_extension'):
         lines[4:4] = ['Inkling extension: canonical v2 workloads, backend-selected KV, drafting off and in-process Vision. '
@@ -1447,7 +1464,7 @@ def main():
     if inkling_extension:
         variant_suffix = '-inkling'
     if qwen4_extension:
-        variant_suffix = '-qwen4'
+        variant_suffix += '-qwen4'
     clover_vision = modern_workload or options.clover_vision
     clover_profile = dict(mode=options.clover_mode, kv=options.kv_type or 'int8',
                           block_size=options.clover_block_size, threshold=options.clover_threshold,
@@ -1507,7 +1524,7 @@ def main():
     all_hashes = {}
     try:
         for model in models:
-            profile_path = options.config_dir / (INTEL_TEXT_CONFIGS[model] if intel_route else model_definition(model)[0])
+            profile_path = options.config_dir / (INTEL_CONFIGS[model] if intel_route else model_definition(model)[0])
             original = json.loads(profile_path.read_text(encoding='utf-8-sig'))
             sampling = (dict(tinyconfig.TIEL_SAMPLING) if options.intel_text and model == 'tiel' else
                         copy.deepcopy(original.get('sampling') or model_sampling(model, cases)) if options.saved_profile else model_sampling(model, cases))

@@ -14,7 +14,9 @@ function Get-TinyStrataIntelUiRuntimeCandidates {
         Write-Host 'Other Intel model runtimes are not published; install their dedicated runtime before selecting them.'
         return
     }
-    foreach ($name in @('qwen36','tiel','gemma4','lfm2','clover')) {
+    $families = @('qwen36','tiel','gemma4','lfm2','clover')
+    if ($AotTarget -eq 'intel_gpu_ptl_h' -and @($catalog.artifacts | Where-Object profile -CEQ 'b390-qwen4').Count) { $families += 'qwen4' }
+    foreach ($name in $families) {
         $family = Get-TinyStrataModelFamily -Name $name -Backend sycl
         if ($family.Model -eq $SelectedModel) { continue }
         $path = Join-Path (Join-Path $WorkRoot 'runtime\.tinystrata') $family.ConfigFile
@@ -80,7 +82,9 @@ function Prepare-TinyStrataIntelUiRuntimes {
     foreach ($entry in @(Get-TinyStrataIntelUiRuntimeCandidates -SourceRoot $SourceRoot -WorkRoot $WorkRoot `
         -CatalogPath $CatalogPath -SelectedModel $SelectedModel -AotTarget $AotTarget -Offline $Offline)) {
         $family=$entry.Family;$path=$entry.Path;$cfg=$entry.Configuration
-        $mode = if ($family.Arch -eq 'lfm2moe') { 'no' } elseif ($Vision) { $Vision } elseif ($cfg -and $cfg.vision_mode -eq 'gpu') { 'gpu' } else { 'no' }
+        $mode = if ($family.Arch -eq 'lfm2moe') { 'no' } elseif ($Vision) { $Vision }
+            elseif ($cfg -and $cfg.vision_mode -in @('gpu','no')) { $cfg.vision_mode }
+            elseif ($family.Name -eq 'qwen4') { 'gpu' } else { 'no' }
         $profile=$entry.Profile;$target=$entry.AotTarget;$artifact=$entry.Artifact
         $key = $artifact.manifest_sha256.ToLowerInvariant() + ':' + $artifact.executable_sha256.ToLowerInvariant()
         $runtime = $RuntimeCache[$key]

@@ -434,3 +434,9 @@ quantizations, adapting Niko1221/Strata commits
 5ab8fdbbb7a26513ad1e30f11dc1e61da875dac0 and
 5ebb3a83884af1c4cf037b7d25a19475c4f42ca6 (MIT; Copyright (c) 2026
 Niko1221 and the Strata contributors).
+
+The experimental Windows Qwen4 Intel engine builds the generic SYCL GGUF
+runner and preparation tools from Niko1221/Strata commit
+209be8e612f987e3f1ccb76f74e2dd16368106eb (MIT; Copyright (c) 2026 Niko1221
+and the Strata contributors). TinyStrata selects the Panther Lake-H XMX
+geometry and uses its existing Windows memory admission and command reader.

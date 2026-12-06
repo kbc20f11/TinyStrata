@@ -128,6 +128,23 @@ class IntelRuntimeBundleTests(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
                 self.assertFalse(self.destination.exists())
 
+    def test_qwen4_archive_allows_only_pinned_tool_paths(self):
+        stage = "TinyStrata-work/intel-stages/b390-qwen4"
+        known = f"{stage}/qwen4-tools/prepare_qwen4.py"
+        unknown = f"{stage}/qwen4-tools/unlisted.py"
+        command = ("Expand-TinyStrataIntelRuntimeArchive -Archive " + quote(self.archive) +
+                   " -Destination " + quote(self.destination) + " -BundleStage " + quote(stage))
+        self.write_zip({known: b"validated script", unknown: b"unexpected script"})
+        result = self.run_powershell(command + " -Qwen4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected Intel archive file", result.stderr)
+        self.assertFalse(self.destination.exists())
+        self.write_zip({known: b"validated script"})
+        self.assertNotEqual(self.run_powershell(command).returncode, 0)
+        result = self.run_powershell(command + " -Qwen4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.destination / "qwen4-tools/prepare_qwen4.py").read_bytes(), b"validated script")
+
     def test_generic_uses_only_a_verified_cached_flat_archive(self):
         self.write_zip(self.payloads)
         cached = self.write_catalog(cache_only=True)

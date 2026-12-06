@@ -226,6 +226,43 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertEqual(self.shard1.requests, [None])
         self.assertEqual(self.shard2.requests, [None])
 
+    def test_intel_prepares_and_reuses_its_split_trunk_without_consuming_discrete_pack(self):
+        self.run_transfer()
+        original = self.profile.config
+        # Store the tokenized trunk separately and keep the original for PLE,
+        # the image projector's identity, and the embedded draft.
+        config = {**original, "backend": "sycl"}
+        splitter = self.tool.with_name(qwen4.SYCL_SPLITTER)
+        splitter.write_text(
+            "import pathlib, sys\n"
+            "source = pathlib.Path(sys.argv[sys.argv.index('--gguf') + 1])\n"
+            f"assert source.name == {self.model_path.name!r}\n"
+            "pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_bytes(b'normalised rows')\n",
+            encoding='utf-8')
+        builder = self.tool.read_text(encoding='utf-8')
+        self.tool.write_text(builder +
+                             "assert pathlib.Path(sys.argv[sys.argv.index('--gguf') + 1]).read_bytes() == b'normalised rows'\n",
+                             encoding='utf-8')
+        with patch('serve.model_setup.shutil.disk_usage', return_value=SimpleNamespace(free=0)):
+            with self.assertRaisesRegex(OSError, 'Intel Qwen4 preparation needs'):
+                setup.prepare_qwen4_artifacts(config, self.config_path, self.model_path, self.engram_path)
+        self.assertEqual(list(self.pack.parent.glob('qwen4-prepare-*')), [])
+        trunk, draft = setup.prepare_qwen4_artifacts(config, self.config_path, self.model_path, self.engram_path)
+        self.assertNotEqual(trunk, self.pack)
+        self.assertNotEqual(draft, self.draft)
+        self.assertEqual((trunk / setup.QWEN4_SYCL_TRUNK).read_bytes(), b'normalised rows')
+        self.assertTrue(setup.qwen4_artifacts_ready(original, self.config_path))
+        config.update(qwen4_pack=str(trunk), qwen4_mtp_pack=str(draft), tokenizer=str(trunk / 'tokenizer'))
+        self.assertTrue(setup.qwen4_artifacts_ready(config, self.config_path))
+        splitter.unlink()
+        self.assertEqual(setup.prepare_qwen4_artifacts(config, self.config_path, self.model_path), (trunk, draft))
+        profile = SimpleNamespace(**{**vars(self.profile), 'config': config})
+        plan = library.inventory(profile, (profile,))
+        self.assertIn(trunk / setup.QWEN4_SYCL_TRUNK, [entry.path for entry in plan.files])
+        self.assertNotIn(self.pack / 'dense.bin', [entry.path for entry in plan.files])
+        (trunk / setup.QWEN4_SYCL_TRUNK).unlink()
+        self.assertFalse(setup.qwen4_artifacts_ready(config, self.config_path))
+
     def test_failed_mtp_preparation_reuses_trunk_and_retries_without_refetching(self):
         self.mtp_tool.write_text("raise RuntimeError('interrupted draft preparation')\n", encoding="utf-8")
         result = self.run_transfer("error")

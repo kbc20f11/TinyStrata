@@ -31,7 +31,7 @@ def report(*, mkl=True, xmx=True):
 
 class CompatibilityPolicy(unittest.TestCase):
     def test_images_require_explicit_protocol_and_model_contract(self):
-        from serve.intel_models import VISION_MODELS, VISION_MODEL_CONTRACTS
+        from serve.intel_models import VISION_MODELS, VISION_MODEL_CONTRACTS, QWEN4_MODEL, QWEN4_CONTRACT
         for model in VISION_MODELS:
             native = report()
             native.update(images=True, image_protocol="geni_sve1", vision_contract_version=1,
@@ -39,6 +39,10 @@ class CompatibilityPolicy(unittest.TestCase):
             if model in VISION_MODEL_CONTRACTS:
                 native.update(mtp=False, experimental_mtp_max_depth=0, kv_types=["int8"],
                               experimental_model_contracts={model: deepcopy(VISION_MODEL_CONTRACTS[model])})
+            if model == QWEN4_MODEL:
+                native.update(experimental_mtp_max_depth=1, kv_types=["int8"], context_auto=True, max_context=262144,
+                              experimental_model_contracts={model: deepcopy(QWEN4_CONTRACT)},
+                              os_headroom_control=True, allocation_budget=True)
             intel.validate_capabilities(native, model=model, profile=MODEL_PROFILES[model], require_images=True)
             self.assertTrue(intel.supports_images(native, model))
             for field, bad in (("image_protocol", "guess"), ("vision_contract_version", True),
@@ -50,6 +54,25 @@ class CompatibilityPolicy(unittest.TestCase):
             intel.validate_capabilities(old, allow_legacy=True)
             with self.assertRaisesRegex(intel.IntelCapabilityError, "lacks image"):
                 intel.validate_capabilities(old, allow_legacy=True, require_images=True)
+
+    def test_qwen4_needs_all_parts_of_its_dedicated_b390_contract(self):
+        from serve.intel_models import QWEN4_MODEL, QWEN4_PROFILE, QWEN4_CONTRACT
+        ready = report()
+        ready.update(experimental_models=[QWEN4_MODEL], experimental_profiles={QWEN4_PROFILE: 1},
+                     experimental_model_contracts={QWEN4_MODEL: deepcopy(QWEN4_CONTRACT)},
+                     images=True, image_protocol="geni_sve1", vision_contract_version=1,
+                     context_auto=True, max_context=262144, kv_types=["int8"], experimental_mtp_max_depth=1,
+                     os_headroom_control=True, allocation_budget=True)
+        intel.validate_capabilities(ready, model=QWEN4_MODEL, profile=QWEN4_PROFILE,
+                                    requested_context="auto", require_images=True)
+        for missing in ("experimental_profiles", "experimental_model_contracts", "context_auto", "image_protocol",
+                        "os_headroom_control", "allocation_budget"):
+            incomplete = deepcopy(ready)
+            del incomplete[missing]
+            with self.subTest(missing=missing), self.assertRaises(intel.IntelCapabilityError):
+                intel.validate_capabilities(incomplete, model=QWEN4_MODEL, profile=QWEN4_PROFILE)
+        with self.assertRaises(intel.IntelCapabilityError):
+            intel.validate_capabilities(ready, model=QWEN4_MODEL, profile="generic")
 
     def test_listing_uses_published_proof_without_process_or_model_reads(self):
         cfg = {"backend": "sycl", "arch": "qwen35moe", "model_name": intel.QWEN_MODEL,

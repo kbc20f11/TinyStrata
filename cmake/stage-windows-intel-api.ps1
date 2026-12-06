@@ -27,7 +27,10 @@ $receipt = [ordered]@{
     profiles = [ordered]@{}
 }
 $payloads = [ordered]@{}
-foreach ($profile in @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover')) {
+$profiles = @('b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover')
+$catalog = Get-TinyStrataIntelRuntimeCatalog $catalogPath
+if (@($catalog.artifacts | Where-Object profile -CEQ 'b390-qwen4').Count) { $profiles += 'b390-qwen4' }
+foreach ($profile in $profiles) {
     $artifact = Get-TinyStrataIntelRuntimeArtifact -CatalogPath $catalogPath -Profile $profile
     $archive = [string]$artifact.sha256
     $payload = $archive + ':' + [string]$artifact.bundle_stage

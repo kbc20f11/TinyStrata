@@ -59,6 +59,21 @@ class IntelLaunch(unittest.TestCase):
         restarted, _ = self.prepare(config=path, backend="auto", intel_profile=None)
         self.assertEqual(config.value_of(restarted, "mtp"), 0)
 
+    def test_qwen4_needs_its_runtime_and_creates_a_model_free_profile_after_validation(self):
+        profile = self.primary.with_name("config-qwen4-sycl.json")
+        with self.assertRaisesRegex(ValueError, "dedicated native SYCL engine"):
+            self.prepare(model_family="qwen4", intel_profile=None)
+        self.assertFalse(profile.exists())
+        with patch("serve.qwen4_runtime.runtime_available", return_value=True):
+            cfg, path = self.prepare(model_family="qwen4", intel_profile=None)
+        self.assertEqual(path, profile)
+        self.assertEqual(cfg["intel_profile"], intel_backend.QWEN4_PROFILE)
+        self.assertEqual(cfg["vision_mode"], "gpu")
+        self.assertEqual(cfg["reasoning_effort"], "high")
+        self.assertTrue(cfg["model_bootstrap"])
+        self.assertEqual(config.value_of(cfg, "mtp"), 1)
+        self.assertEqual(self.primary.read_bytes(), self.original_bytes)
+
     def test_explicit_other_config_cannot_overwrite_cuda_or_keys(self):
         with self.assertRaisesRegex(ValueError, "separate Intel"):
             self.prepare(config=self.primary)

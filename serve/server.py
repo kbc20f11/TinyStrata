@@ -8099,9 +8099,10 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         memory_reserve_supported = False
         memory_budget_supported = False
         if updated.get("backend") == "sycl":
+            from serve.intel_backend import canonical_model
             from serve.intel_memory_reserve import allocation_budget_supported, environment, supported
             from serve.model_setup import validate_intel_executable
-            env = environment(env, config_path)
+            env = environment(env, config_path, model=canonical_model(updated))
             proof = validate_intel_executable(updated, allow_legacy=True)
             memory_reserve_supported = supported(proof)
             memory_budget_supported = allocation_budget_supported(proof)
@@ -8185,11 +8186,12 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
     vision_assets = wants_vision_assets(cfg)
     if cfg.get("arch") == qwen4.ARCH:
         from serve.model_download import FixedQwen4BundleDownloader
-        from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_asset_ready, qwen4_projector_ready
+        from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_asset_ready, qwen4_projector_ready, qwen4_trunk_ready
         projector_ready = qwen4_projector_asset_ready if cfg.get("vision_mode") == "no" else qwen4_projector_ready
         svc.downloads = FixedQwen4BundleDownloader(directory,
                     on_ready=lambda model, engram, projector=None: activate(model, projector, engram=engram),
-                    vision=vision_assets, existing_paths=(existing,) if existing is not None else ())
+                    vision=vision_assets, split_trunk=cfg.get("backend") == "sycl" and not qwen4_trunk_ready(cfg, config_path),
+                    existing_paths=(existing,) if existing is not None else ())
         complete = qwen4_artifacts_ready(cfg, config_path) and (not vision_assets or projector_ready(cfg, config_path))
         svc.downloads.configure_managed_repair(directory, incomplete=not complete)
     elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and vision_assets:
@@ -8427,8 +8429,9 @@ def main() -> int:
         vision = None
         env = child_env(cfg)
         if cfg.get("backend") == "sycl":
+            from serve.intel_backend import canonical_model
             from serve.intel_memory_reserve import environment
-            env = environment(env, a.config)
+            env = environment(env, a.config, model=canonical_model(cfg))
         sampling_defaults = sampling_defaults_from_config(cfg)
         if sampling_defaults:
             pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())

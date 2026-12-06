@@ -7,13 +7,13 @@ import re
 import subprocess
 
 from serve.intel_models import (
-    CLOVER_MODEL, GEMMA_MODEL, LFM_MODEL, MODEL_CONFIGS, MODEL_PROFILES, QWEN_MODEL,
+    CLOVER_MODEL, GEMMA_MODEL, LFM_MODEL, MODEL_CONFIGS, MODEL_PROFILES, QWEN4_MODEL, QWEN4_PROFILE, QWEN_MODEL,
     TIEL_MODEL, VISION_MODELS,
 )
 
 
 INTEL_FAMILIES = {"qwen36": QWEN_MODEL, "gemma4": GEMMA_MODEL, "lfm2": LFM_MODEL,
-                  "clover": CLOVER_MODEL, "tiel": TIEL_MODEL}
+                  "clover": CLOVER_MODEL, "tiel": TIEL_MODEL, "qwen4": QWEN4_MODEL}
 INTEL_CONFIGS = {family: MODEL_CONFIGS[model] for family, model in INTEL_FAMILIES.items()}
 
 
@@ -51,16 +51,24 @@ def _check_sha256(path: Path, expected: str) -> None:
             raise ValueError(f"Invalid SHA-256 for portable Intel payload {path.name}.")
 
 
+def available_families(root: Path, record: dict | None = None) -> tuple[str, ...]:
+    record = _load_receipt(root) if record is None else record
+    present = set(record["profiles"])
+    supported = set(MODEL_PROFILES.values())
+    if not supported - {QWEN4_PROFILE} <= present <= supported:
+        raise ValueError("The portable Intel receipt does not cover the expected model profiles.")
+    return tuple(family for family, model in INTEL_FAMILIES.items() if MODEL_PROFILES[model] in present)
+
+
 def verify_intel_package(root: Path) -> None:
     """Recheck package data after extraction, without loading a driver or GPU."""
     record = _load_receipt(root)
     version = json.loads((root / "TinyStrata" / "VERSION.json").read_text(encoding="utf-8"))
     if (record.get("api_revision") != version["revision"]
-            or record.get("native_source") != "pinned-intel-runtime-catalog"
-            or set(record["profiles"]) != set(MODEL_PROFILES.values())):
-        raise ValueError("The portable Intel receipt does not match the API source revision and model profiles.")
+            or record.get("native_source") != "pinned-intel-runtime-catalog"):
+        raise ValueError("The portable Intel receipt does not match the API source revision.")
     inspected = {}
-    for family in INTEL_FAMILIES:
+    for family in available_families(root, record):
         entry, profile, stage = _runtime(root, family, record)
         if stage not in inspected:
             manifest_path = stage / ".tinystrata-intel-runtime.json"
@@ -90,6 +98,12 @@ def verify_intel_package(root: Path) -> None:
                     != entry.get("encoder_executable_sha256")
                 or ("tinystrata-vision.exe" in inventory) != entry["vision"]):
             raise ValueError(f"The Intel runtime receipt does not match its payload for {profile}.")
+        if family == "qwen4":
+            plan = json.loads((root / "TinyStrata" / "qwen4-runtime-assets.json").read_text(encoding="utf-8"))
+            expected_tools = {f"qwen4-tools/{name}" for name in (*plan["qwen4_tools"], *plan["intel_qwen4_extra_tools"])}
+            if ({name for name in inventory if name.startswith("qwen4-tools/")} != expected_tools
+                    or inventory.get("qwen4-tools/draft_vocab.bin") != plan["qwen4_draft_vocab_sha256"]):
+                raise ValueError("The portable Intel Qwen4 runtime lacks its verified preparation tools.")
 
 
 def intel_launch_args(root: Path, family: str, vision: str | None = None) -> list[str]:

@@ -134,6 +134,8 @@ class IntelServerIntegration(unittest.TestCase):
         directory = self.root / "model-files"
         directory.mkdir()
         for model, arch in intel_backend.MODEL_ARCHES.items():
+            if model == intel_backend.QWEN4_MODEL:
+                continue
             artifact = manifest_for_arch(arch, model)
             target = directory / artifact.filename
             target.write_bytes(b"CPU fixture; never open as GGUF")
@@ -376,7 +378,7 @@ class IntelServerIntegration(unittest.TestCase):
             path.write_bytes(data)
         with patch("serve.model_profiles.config.load", side_effect=AssertionError("Other config read")):
             profiles = ModelProfiles(self.path, self.cfg)
-        self.assertEqual({row["id"] for row in profiles.list()}, set(intel_backend.MODEL_PROFILES))
+        self.assertEqual({row["id"] for row in profiles.list()}, set(intel_backend.MODEL_PROFILES) - {intel_backend.QWEN4_MODEL})
         for model in intel_backend.TARGET_ONLY_MODELS:
             self.assertNotIn("exe", profiles.get(model).config)
             self.assertNotIn("lib_dirs", profiles.get(model).config)
@@ -388,6 +390,28 @@ class IntelServerIntegration(unittest.TestCase):
         self.assertEqual(profiles.context_info(QWEN), {"allocated_tokens": None, "model_limit": 262144, "requested": "auto"})
         for path, data in others.items():
             self.assertEqual(path.read_bytes(), data)
+
+    def test_qwen4_catalog_requires_its_staged_intel_profile_and_probe(self):
+        from serve import config
+        from serve.intel_models import QWEN4_MODEL, QWEN4_PROFILE, MODEL_CONFIGS
+        from serve.model_profiles import fresh_profile_defaults
+
+        path = self.path.with_name(MODEL_CONFIGS[QWEN4_MODEL])
+        exe = self.runtime / "tinystrata-intel-qwen4.exe"
+        exe.write_bytes(b"probe fixture")
+        cfg = fresh_profile_defaults(QWEN4_MODEL, "qwen4exp")
+        cfg.update(backend="sycl", intel_profile=QWEN4_PROFILE, exe=str(exe))
+        config.save(path, cfg)
+        with patch("serve.qwen4_runtime.runtime_available", return_value=False) as probe:
+            profiles = ModelProfiles(self.path, self.cfg)
+            self.assertNotIn(QWEN4_MODEL, {row["id"] for row in profiles.list()})
+        self.assertEqual(probe.call_args.args[1], exe)
+        with patch("serve.qwen4_runtime.runtime_available", return_value=True):
+            profiles = ModelProfiles(self.path, self.cfg)
+        qualified = profiles.get(QWEN4_MODEL)
+        self.assertEqual(qualified.config["exe"], str(exe))
+        self.assertNotEqual(qualified.config["exe"], profiles.get(QWEN).config["exe"])
+        self.assertTrue(any(row["id"] == QWEN4_MODEL and not row["installed"] for row in profiles.list()))
 
     def test_generic_runtime_keeps_generic_policy_when_selecting_tiel(self):
         cfg = {**self.cfg, "intel_profile": "generic"}
@@ -492,6 +516,80 @@ class IntelServerIntegration(unittest.TestCase):
             sibling = control.profiles.get(TIEL).path
             self.assertEqual(intel_memory_reserve.environment({}, sibling)[intel_memory_reserve.ENVIRONMENT_KEY], "5")
         svc.engine.restart.assert_not_called()
+
+    def test_windows_memory_reserve_keeps_qwen4_default_and_environment_separate(self):
+        qwen4 = intel_backend.QWEN4_MODEL
+        qwen4_path = self.path.with_name("config-qwen4-sycl.json")
+        shared = intel_memory_reserve.settings_path(self.path)
+        dedicated = intel_memory_reserve.settings_path(qwen4_path, model=qwen4)
+
+        self.assertEqual(shared, self.root / "intel-memory-reserve.json")
+        self.assertEqual(dedicated, self.root / "intel-memory-reserve-qwen4.json")
+        self.assertEqual(intel_memory_reserve.settings_path(qwen4_path, model=TIEL), shared)
+        for model, default in ((None, 4), (QWEN, 4), (TIEL, 4), (qwen4, 1)):
+            with self.subTest(model=model):
+                self.assertEqual(intel_memory_reserve.default_gib(model=model), default)
+                self.assertEqual(intel_memory_reserve.value(None, model=model), default)
+                self.assertEqual(intel_memory_reserve.value(b'{"gib": 6}', model=model), default)
+
+        intel_memory_reserve.write(shared, intel_memory_reserve.serialize(3))
+        if os.name == "nt":
+            key = intel_memory_reserve.ENVIRONMENT_KEY
+            parent = {key.lower(): "5", "ONEAPI_DEVICE_SELECTOR": "level_zero:gpu"}
+            self.assertEqual(intel_memory_reserve.environment(parent, self.path, model=QWEN),
+                             {"ONEAPI_DEVICE_SELECTOR": "level_zero:gpu", key: "3"})
+            self.assertEqual(intel_memory_reserve.environment(parent, qwen4_path, model=qwen4)[key], "1")
+            intel_memory_reserve.write(dedicated, intel_memory_reserve.serialize(2))
+            self.assertEqual(intel_memory_reserve.environment(parent, qwen4_path, model=qwen4)[key], "2")
+            self.assertEqual(intel_memory_reserve.environment(parent, qwen4_path, model=qwen4, gib=5)[key], "5")
+            self.assertEqual(parent[key.lower()], "5")
+
+    def test_windows_memory_reserve_persists_qwen4_and_legacy_choices_independently(self):
+        from serve.model_profiles import fresh_profile_defaults
+
+        qwen4 = intel_backend.QWEN4_MODEL
+        path = self.path.with_name("config-qwen4-sycl.json")
+        exe = self.runtime / "tinystrata-intel-qwen4.exe"
+        exe.write_bytes(b"CPU fixture; never execute")
+        cfg = fresh_profile_defaults(qwen4, "qwen4exp")
+        cfg.update(backend="sycl", intel_profile=intel_backend.QWEN4_PROFILE, cwd=str(self.root), exe=str(exe),
+                   lib_dirs=[str(self.runtime)], vision_mode="no")
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        shared = self.root / "intel-memory-reserve.json"
+        dedicated = self.root / "intel-memory-reserve-qwen4.json"
+        intel_memory_reserve.write(shared, intel_memory_reserve.serialize(3))
+
+        legacy_api = self.service()
+        with patch.object(model_setup, "validate_intel_executable", return_value=None):
+            qwen4_api = self.service(cfg)
+        for api in (legacy_api, qwen4_api):
+            api.model_available = False
+            api.intel_memory_reserve_supported = True
+            api.engine.alive.return_value = False
+        with patch("serve.qwen4_runtime.runtime_available", return_value=True):
+            legacy = ModelSwitcher(legacy_api, self.cfg, self.path, server)
+            control = ModelSwitcher(qwen4_api, cfg, path, server)
+
+        default = control.memory_reserve()["reserve"]
+        self.assertEqual((default["model"], default["gib"], default["default_gib"]), (qwen4, 1, 1))
+        legacy_value = legacy.memory_reserve()["reserve"]
+        self.assertEqual((legacy_value["gib"], legacy_value["default_gib"]), (3, 4))
+        self.assertFalse(dedicated.exists())
+        self.assertEqual(control.start_memory_reserve(qwen4, 5)["reserve"]["gib"], 5)
+        self.assertEqual(json.loads(dedicated.read_bytes()), {"gib": 5})
+        self.assertEqual(json.loads(shared.read_bytes()), {"gib": 3})
+        self.assertEqual(legacy.start_memory_reserve(QWEN, 2)["reserve"]["gib"], 2)
+        self.assertEqual(json.loads(shared.read_bytes()), {"gib": 2})
+        self.assertEqual(control.memory_reserve()["reserve"]["gib"], 5)
+        qwen4_api.engine.unload.assert_not_called()
+        legacy_api.engine.unload.assert_not_called()
+
+        qwen4_api.intel_allocation_budget_supported = True
+        with patch.object(intel_memory_reserve, "probe_allocation", return_value=None) as probe:
+            control.memory_reserve()
+        probe.assert_called_once()
+        if os.name == "nt":
+            self.assertEqual(probe.call_args.args[1][intel_memory_reserve.ENVIRONMENT_KEY], "5")
 
     def test_windows_memory_reserve_keeps_an_installed_unloaded_engine_lazy(self):
         svc = self.service()

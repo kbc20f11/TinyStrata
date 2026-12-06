@@ -286,9 +286,11 @@ class IntelBackendPolicy(unittest.TestCase):
             self.assertIsNone(intel.context_tokens(configuration(intel_profile=intel.B390_PROFILE)))
         for model, ceiling in intel.MODEL_CONTEXT_LIMITS.items():
             cfg = configuration("--max-context", str(ceiling), model_name=model, arch=intel.MODEL_ARCHES[model])
+            if model == intel.QWEN4_MODEL:
+                cfg.update(intel_profile=intel.QWEN4_PROFILE, model_source="managed")
             before = deepcopy(cfg)
             self.assertEqual(intel.context_tokens(cfg), ceiling)
-            self.assertEqual(value(intel.engine_args(cfg), "--max-context"), str(ceiling))
+            self.assertEqual(value(intel.engine_args(cfg, allow_uninstalled=model == intel.QWEN4_MODEL), "--max-context"), str(ceiling))
             self.assertEqual(cfg, before)
             cfg["args"][cfg["args"].index("--max-context") + 1] = str(ceiling + 1)
             with self.assertRaisesRegex(ValueError, "Intel context"):
@@ -393,6 +395,15 @@ class IntelBackendPolicy(unittest.TestCase):
             child = intel.runtime_environment(configuration())
             self.assertEqual(child["ONEAPI_DEVICE_SELECTOR"], "explicit")
             self.assertEqual(dict(os.environ), before)
+
+    def test_qwen4_only_defaults_to_fused_prefill_and_respects_overrides(self):
+        name = "STRATA_PF_XMX"
+        cfg = configuration(arch=intel.QWEN4_ARCH, model_name=intel.QWEN4_MODEL,
+                            intel_profile=intel.QWEN4_PROFILE)
+        self.assertNotIn(name, intel.runtime_environment(configuration(), {}))
+        self.assertEqual(intel.runtime_environment(cfg, {})[name], "2")
+        self.assertEqual(intel.runtime_environment(cfg, {name: "0"})[name], "0")
+        self.assertEqual(intel.runtime_environment({**cfg, "env": {name: "0"}}, {name.lower(): "1"})[name.lower()], "0")
 
 
 if __name__ == "__main__":

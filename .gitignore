@@ -218,6 +218,7 @@
 /cmake/**
 !/cmake/build-windows-cuda.ps1
 !/cmake/apply-qwen4-patch.py
+!/cmake/qwen4_intel_upstream.patch
 !/cmake/prepare_qwen4.py
 !/cmake/prepare_qwen4_mtp.py
 !/cmake/qwen4-requirements.txt

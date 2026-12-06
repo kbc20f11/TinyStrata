@@ -17,6 +17,8 @@ param(
     [string]$VcRedistributionNotice,
     [string]$VisionEncoder,
     [string]$VisionBuildReceipt,
+    [string]$Qwen4ToolsDirectory,
+    [string]$Qwen4LicenseDirectory,
     [switch]$PlanOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -135,9 +137,13 @@ function Get-IntelRuntimePlan {
           [string]$TcmRoot = 'C:\Program Files (x86)\Intel\oneAPI\tcm\latest',
           [string]$UmfRoot = 'C:\Program Files (x86)\Intel\oneAPI\umf\latest',
           [string]$SystemDirectory = [Environment]::SystemDirectory,
-          [string]$VcRuntimeDirectory, [string]$VcRedistributionNotice, [string]$VisionEncoder, [string]$VisionBuildReceipt)
+          [string]$VcRuntimeDirectory, [string]$VcRedistributionNotice, [string]$VisionEncoder, [string]$VisionBuildReceipt,
+          [string]$Qwen4ToolsDirectory, [string]$Qwen4LicenseDirectory)
     $mkl = $null; $tbb = $null; $tcm = $null; $umf = $null
     $exe = (Get-Item -LiteralPath $ExecutablePath -ErrorAction Stop).FullName
+    if ([bool]$Qwen4ToolsDirectory -ne [bool]$Qwen4LicenseDirectory -or ($Qwen4ToolsDirectory -and -not $VisionEncoder)) {
+        throw 'Intel Qwen4 staging requires its preparation tools, license directory and GPU Vision encoder.'
+    }
     $vision = $null
     if ($VisionEncoder) {
         $vision = (Get-Item -LiteralPath $VisionEncoder -ErrorAction Stop).FullName
@@ -283,7 +289,22 @@ function Get-IntelRuntimePlan {
     $files = @()
     foreach ($entry in $chosen.Values) {
         $info = Get-Item -LiteralPath $entry.Path
-        $files += [pscustomobject]@{ Source = $info.FullName; RelativePath = $info.Name; Component = $entry.Component; RedistributionEvidence = $entry.Evidence; Bytes = (Get-IntelPayloadLength $info.FullName); FileVersion = $info.VersionInfo.FileVersion; Sha256 = (Get-FileHash -LiteralPath $info.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+        $relative = if ($Qwen4ToolsDirectory -and $info.FullName -eq $exe) { 'tinystrata-intel.exe' } else { $info.Name }
+        $files += [pscustomobject]@{ Source = $info.FullName; RelativePath = $relative; Component = $entry.Component; RedistributionEvidence = $entry.Evidence; Bytes = (Get-IntelPayloadLength $info.FullName); FileVersion = $info.VersionInfo.FileVersion; Sha256 = (Get-FileHash -LiteralPath $info.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+    }
+    if ($Qwen4ToolsDirectory) {
+        . (Join-Path $PSScriptRoot 'install-intel-runtime.ps1')
+        $qwen4Plan = Get-TinyStrataIntelQwen4ToolPlan
+        foreach ($name in $qwen4Plan.Files) {
+            $tool = Join-Path $Qwen4ToolsDirectory $name
+            Assert-TinyStrataIntelUnlinkedPath $tool
+            $tool = Get-Item -LiteralPath $tool -ErrorAction Stop
+            $hash = (Get-FileHash -LiteralPath $tool.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($name -eq 'draft_vocab.bin' -and $hash -cne $qwen4Plan.DraftSha256) {
+                throw 'The Intel Qwen4 shortlist does not match its pinned hash.'
+            }
+            $files += [pscustomobject]@{ Source=$tool.FullName; RelativePath=('qwen4-tools/' + $name); Component='tinystrata'; RedistributionEvidence='Strata Qwen4 preparation tools'; Bytes=$tool.Length; FileVersion=$null; Sha256=$hash }
+        }
     }
     $notices = @([pscustomobject]@{ Source = $redist; RelativePath = 'licenses/compiler/credist.txt'; Component = 'compiler' })
     if ($VcRuntimeDirectory) { $notices += [pscustomobject]@{ Source=$VcRedistributionNotice; RelativePath='licenses/microsoft-vc/redistribution.txt'; Component='microsoft-vc' } }
@@ -306,6 +327,11 @@ function Get-IntelRuntimePlan {
     if ($vision) {
         $notices += [pscustomobject]@{ Source = (Join-Path $sourceRoot 'third_party/licenses/llama-vision.txt'); RelativePath = 'licenses/TinyStrata/third_party/licenses/llama-vision.txt'; Component = 'tinystrata' }
     }
+    if ($Qwen4ToolsDirectory) {
+        foreach ($name in @('LICENSE', 'ggml/LICENSE')) {
+            $notices += [pscustomobject]@{ Source=(Join-Path $Qwen4LicenseDirectory $name); RelativePath=('licenses/TinyStrata/strata-qwen4/' + $name); Component='tinystrata' }
+        }
+    }
     foreach ($entry in $notices) {
         $info = Get-Item -LiteralPath $entry.Source -ErrorAction Stop
         $files += [pscustomobject]@{ Source = $info.FullName; RelativePath = $entry.RelativePath; Component = $entry.Component; RedistributionEvidence = 'license / attribution'; Bytes = (Get-IntelPayloadLength $info.FullName); FileVersion = $null; Sha256 = (Get-FileHash -LiteralPath $info.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -320,7 +346,7 @@ function Get-IntelRuntimePlan {
             $visionMetadata | Add-Member EncoderSourceDirty $false
         }
     }
-    return [pscustomobject][ordered]@{
+    $plan = [pscustomobject][ordered]@{
         Schema = 1; Backend = 'sycl'; Experimental = $true; ModelFamilies = @(); ModelsIncluded = $false
         CreatedUtc = [DateTime]::UtcNow.ToString('o'); Destination = $destinationPath; ExecutablePath = $exe
         VisionEnabled = [bool]$vision; VisionEncoderPath = $vision
@@ -332,6 +358,8 @@ function Get-IntelRuntimePlan {
         DynamicRuntimeSeeds = @($seeds | Sort-Object -Unique); ExternalPrerequisites = @($external.Values | Sort-Object Name)
         Files = @($files | Sort-Object RelativePath); State = 'planned'
     }
+    if ($Qwen4ToolsDirectory) { $plan | Add-Member Qwen4Tools $true }
+    return $plan
 }
 
 function Write-IntelRuntimeStage {
@@ -353,7 +381,7 @@ function Write-IntelRuntimeStage {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $plan = Get-IntelRuntimePlan -ExecutablePath $ExecutablePath -Destination $Destination -VisionEncoder $VisionEncoder -VisionBuildReceipt $VisionBuildReceipt -CompilerRoot $CompilerRoot -MklRoot $MklRoot -TbbRoot $TbbRoot -TcmRoot $TcmRoot -UmfRoot $UmfRoot -VcRuntimeDirectory $VcRuntimeDirectory -VcRedistributionNotice $VcRedistributionNotice
+    $plan = Get-IntelRuntimePlan -ExecutablePath $ExecutablePath -Destination $Destination -VisionEncoder $VisionEncoder -VisionBuildReceipt $VisionBuildReceipt -CompilerRoot $CompilerRoot -MklRoot $MklRoot -TbbRoot $TbbRoot -TcmRoot $TcmRoot -UmfRoot $UmfRoot -VcRuntimeDirectory $VcRuntimeDirectory -VcRedistributionNotice $VcRedistributionNotice -Qwen4ToolsDirectory $Qwen4ToolsDirectory -Qwen4LicenseDirectory $Qwen4LicenseDirectory
     if ($PlanOnly) { $plan | ConvertTo-Json -Depth 8 }
     else { Write-Output (Write-IntelRuntimeStage $plan) }
 }

@@ -12,6 +12,7 @@ from copy import deepcopy
 import os
 from collections.abc import Mapping
 from serve.intel_models import (QWEN_MODEL, TIEL_MODEL, GEMMA_MODEL, LFM_MODEL, CLOVER_MODEL,
+                                QWEN4_MODEL, QWEN4_ARCH, QWEN4_PROFILE,
                                 MODEL_PROFILES, MODEL_ARCHES, MODEL_CONTEXT_LIMITS, TARGET_ONLY_MODELS,
                                 QWEN_ENGINE_MODELS, VISION_MODELS)
 
@@ -22,7 +23,8 @@ _MODEL_NAMES = {QWEN_MODEL: QWEN_MODEL, "qwen36": QWEN_MODEL, "qwen3.6": QWEN_MO
                 "qwen35moe": QWEN_MODEL, TIEL_MODEL: TIEL_MODEL, "tiel": TIEL_MODEL, "tiel-coder": TIEL_MODEL,
                 GEMMA_MODEL: GEMMA_MODEL, "gemma4": GEMMA_MODEL, "gemma-4": GEMMA_MODEL,
                 LFM_MODEL: LFM_MODEL, "lfm2": LFM_MODEL, "lfm2.5": LFM_MODEL, "lfm2moe": LFM_MODEL,
-                CLOVER_MODEL: CLOVER_MODEL, "clover": CLOVER_MODEL, "clover_moe": CLOVER_MODEL}
+                CLOVER_MODEL: CLOVER_MODEL, "clover": CLOVER_MODEL, "clover_moe": CLOVER_MODEL,
+                QWEN4_MODEL: QWEN4_MODEL, QWEN4_ARCH: QWEN4_MODEL, "qwen4": QWEN4_MODEL}
 _VALUES = {"--model", "--max-context", "--kv-type", "--chunk", "--mtp",
            "--device", "--weight-memory", "--draft-vocab", "--clover-mode", "--clover-draft", "--draft-model"}
 _OPTIMIZATIONS = ("--prefill-mkl", "--decode-dp4a", "--verify-xmx", "--prefill-int8-xmx",
@@ -60,6 +62,8 @@ def _profile(cfg):
     if profile not in ("generic", *MODEL_PROFILES.values()):
         raise ValueError("Unknown Intel model-specific profile (requested profile only)")
     model = canonical_model(cfg)
+    if model == QWEN4_MODEL and profile != QWEN4_PROFILE:
+        raise ValueError("Intel Qwen4 requires its dedicated B390 profile")
     if profile != "generic" and MODEL_PROFILES[model] != profile:
         raise ValueError("Intel profile must match its pinned model")
     return profile
@@ -117,6 +121,8 @@ def _chunk(cfg, values):
     model = canonical_model(cfg)
     value = values.get("--chunk", "auto")
     if value in ("auto", "0"):
+        if model == QWEN4_MODEL:
+            return 512
         if model == CLOVER_MODEL and _profile(cfg) == MODEL_PROFILES[model]:
             # A resident GPU encoder shares the B390 memory budget. The
             # existing 512-row kernels save 162 MiB of language workspace;
@@ -142,7 +148,7 @@ def _profile_arguments(cfg):
     selected = _profile(cfg)
     model = canonical_model(cfg)
     if "--mtp" not in values:
-        _put(args, "--mtp", "3" if model in QWEN_ENGINE_MODELS and selected in MODEL_PROFILES.values() else "0")
+        _put(args, "--mtp", _default_mtp(cfg, model, selected))
     if model in QWEN_ENGINE_MODELS and selected in MODEL_PROFILES.values():
         for flag in _OPTIMIZATIONS:
             if flag not in switches:
@@ -178,6 +184,12 @@ def _profile_arguments(cfg):
             at = args.index("--draft-model")
             del args[at:at + 2]
     return args
+
+
+def _default_mtp(cfg, model, profile):
+    if model == QWEN4_MODEL:
+        return int(cfg.get("model_source") == "managed")
+    return 3 if model in QWEN_ENGINE_MODELS and profile in MODEL_PROFILES.values() else 0
 
 
 def validate_config(cfg: dict, *, allow_uninstalled: bool = False) -> None:
@@ -271,6 +283,14 @@ def validate_config(cfg: dict, *, allow_uninstalled: bool = False) -> None:
         if model == LFM_MODEL:
             from serve import thinking
             thinking.template_kwargs({key: cfg[key] for key in ("enable_thinking", "reasoning_effort") if key in cfg}, thinking.capabilities(model), True)
+    elif model == QWEN4_MODEL:
+        if (cfg.get("model_source") != "managed" or mode == "cpu" or kv != "int8" or mtp not in (0, 1) or
+                values.get("--weight-memory", "host") != "host" or switches - {"--vision"} or
+                any(flag in values for flag in ("--draft-model", "--draft-vocab", "--clover-mode", "--clover-draft"))):
+            raise ValueError("Intel Qwen4 requires its managed bundle, host weights, INT8 KV and MTP0 or MTP1 with optional GPU Vision")
+        from serve import thinking
+        thinking.template_kwargs({key: cfg[key] for key in ("enable_thinking", "reasoning_effort") if key in cfg},
+                                 thinking.capabilities(model), True)
     elif any(flag in switches for flag in ("--no-prefill-mkl", "--experimental-clover")) or any(flag in values for flag in ("--clover-mode", "--clover-draft")):
         raise ValueError("Model-specific Intel options do not match this engine")
     if "--draft-model" in values and model != GEMMA_MODEL:
@@ -331,8 +351,9 @@ def configure_backend(cfg: dict, *, profile: str | None = None, explicit_kv: str
     if canonical_model(new) == GEMMA_MODEL:
         from serve.intel_gemma_mtp import POLICY, policy
         new[POLICY] = policy(new)
+    model = canonical_model(new)
     for flag, default in (("--max-context", "auto"), ("--kv-type", "auto"), ("--chunk", "auto"),
-                          ("--mtp", "3" if canonical_model(new) in QWEN_ENGINE_MODELS and selected in MODEL_PROFILES.values() else "0"), ("--weight-memory", "host")):
+                          ("--mtp", _default_mtp(new, model, selected)), ("--weight-memory", "host")):
         if flag not in values:
             _put(args, flag, default)
     if explicit_kv is not None:
@@ -354,6 +375,9 @@ def engine_args(cfg: dict, *, allow_uninstalled: bool = False) -> list[str]:
     args = _profile_arguments(new)
     values, _ = _options({"args": args})
     requested_context = context_tokens(new)
+    if canonical_model(new) == QWEN4_MODEL:
+        from serve.qwen4_runtime import intel_engine_args
+        return intel_engine_args(new, values, requested_context, _chunk(new, values), allow_uninstalled=allow_uninstalled)
     _put(args, "--max-context", "auto" if requested_context is None else requested_context)
     _put(args, "--kv-type", _kv(values))
     _put(args, "--chunk", _chunk(new, values))
@@ -386,6 +410,10 @@ def runtime_environment(cfg: dict, inherited: Mapping | None = None) -> dict[str
         environment[key_for(name)] = str(value)
     for name, default in (("ONEAPI_DEVICE_SELECTOR", "level_zero:gpu"), ("UR_LOADER_PRELOAD_FILTER", "1")):
         environment.setdefault(key_for(name), default)
+    if cfg.get("intel_profile") == QWEN4_PROFILE:
+        # The fused XMX kernels unpack Expert weights in the matrix tile.
+        name = "STRATA_PF_XMX"
+        environment.setdefault(key_for(name), "2")
     if cfg.get("args") and canonical_model(cfg) in (QWEN_MODEL, TIEL_MODEL, CLOVER_MODEL):
         values, _ = _options(cfg)
         # Only pass the adaptive workspace hint for a managed automatic chunk.

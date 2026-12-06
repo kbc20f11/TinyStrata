@@ -64,6 +64,69 @@ class Qwen4RuntimeTest(unittest.TestCase):
         self.assertIn("--no-kv-grow", args)
         self.assertEqual(child_env(cfg)["STRATA_KV_GROW"], "0")
 
+    def test_intel_qwen4_uses_int8_direct_ple_and_dedicated_mtp1(self):
+        from serve import intel_backend
+        from serve.intel_models import QWEN4_PROFILE
+
+        with tempfile.TemporaryDirectory() as folder:
+            draft = Path(folder)
+            for name in (*qwen4_runtime.MTP_PACK_FILES, qwen4_runtime.MTP_SHORTLIST):
+                (draft / name).touch()
+            cfg = self.config()
+            cfg.update(backend="sycl", intel_profile=QWEN4_PROFILE, model_source="managed", gpu=0,
+                       exe="tinystrata-intel-qwen4.exe", qwen4_mtp_pack=str(draft))
+            args = intel_backend.engine_args(cfg)
+            for flag, expected in (("--native", str(Path('pack') / 'trunk40.gguf')), ("--pack", "pack"), ("--kv", "int8"),
+                                   ("--ple-gguf", "engram.gguf"), ("--ple-io", "direct"), ("--device", "0"),
+                                   ("--max-context", "auto"), ("--mtp-window", "2048"), ("--spec", "2")):
+                self.assertEqual(args[args.index(flag) + 1], expected)
+            self.assertNotIn("--kv-grow", args)
+            self.assertEqual(args[args.index("--expert-profile") + 1], str(Path('pack') / 'expert-profile-40x256.bin'))
+            self.assertEqual(args[args.index("--mtp") + 1], str(draft.resolve()))
+            self.assertEqual(qwen4_runtime.mtp_depth(cfg), 1)
+            self.assertNotIn("--mtp-q4", args)
+            self.assertFalse(qwen4_runtime.mtp_q4_head(cfg))
+            shortlist = draft / qwen4_runtime.MTP_SHORTLIST
+            shortlist.unlink()
+            with self.assertRaisesRegex(ValueError, 'requires draft_vocab.bin'):
+                intel_backend.engine_args(cfg)
+            shortlist.touch()
+            causal = {**cfg, "args": [*cfg["args"], "--mtp", "0"]}
+            self.assertNotIn("--mtp", intel_backend.engine_args(causal))
+            for override in ({"intel_profile": "generic"}, {"vision_mode": "cpu"}, {"expert_gpu_count": 10},
+                             {"args": [*cfg["args"], "--mtp", "2"]}):
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    intel_backend.engine_args({**cfg, **override})
+
+    def test_intel_qwen4_only_accepts_the_probed_b390_device_and_dedicated_runtime(self):
+        from serve.intel_models import QWEN4_PROFILE
+
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'tinystrata-intel-qwen4.exe'
+            exe.touch()
+            tools = exe.parent / 'qwen4-tools'
+            tools.mkdir()
+            for name in ('prepare_qwen4.py', 'iq_pack.py', qwen4_runtime.SYCL_SPLITTER, *qwen4_runtime.MTP_TOOLS):
+                (tools / name).touch()
+            cfg = self.config()
+            cfg.update(backend='sycl', intel_profile=QWEN4_PROFILE, model_source='managed', gpu=0)
+            device = dict(schema=1, backend='sycl', vendor_id=0x8086, device_id=0xB082, integrated=True,
+                          device_index=0, architecture='panther_lake_xe3', adapter_luid='00000000:00000001', adapter_node_mask=1)
+            with patch('serve.qwen4_runtime.os', SimpleNamespace(name='nt')), \
+                    patch('serve.qwen4_runtime.find_spec', return_value=object()), \
+                    patch('serve.model_setup.validate_intel_executable', return_value=object()) as verify, \
+                    patch('serve.intel_capabilities.query_runtime_report', return_value=device) as query:
+                self.assertTrue(qwen4_runtime.runtime_available(cfg, exe))
+                self.assertEqual(query.call_args.args[1], ['--device-info', '--device', '0'])
+                for field, invalid in (('device_id', 0xB080), ('device_index', 1), ('integrated', False),
+                                       ('adapter_luid', 'bad-luid'), ('adapter_node_mask', 0)):
+                    query.return_value = {**device, field: invalid}
+                    self.assertFalse(qwen4_runtime.runtime_available(cfg, exe))
+                verify.return_value = None
+                query.reset_mock()
+                self.assertFalse(qwen4_runtime.runtime_available(cfg, exe))
+                query.assert_not_called()
+
     def test_manual_expert_placement_sets_the_native_cache_ceiling(self):
         cases = (({}, None), ({"expert_gpu_count": 0}, "0"),
                  ({"expert_gpu_count": 8193}, "8193"), ({"expert_gpu_count": 10240}, "10240"),

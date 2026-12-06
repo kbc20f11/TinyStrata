@@ -33,7 +33,8 @@ INTEL_PROFILES = {"qwen36": ("b390-qwen36", "config-sycl.json", "server-state-sy
                   "tiel": ("b390-tiel-coder", "config-tiel-coder-sycl.json", "server-state-tiel-coder-sycl.json"),
                   "gemma4": ("b390-gemma4", "config-gemma4-sycl.json", "server-state-gemma4-sycl.json"),
                   "lfm2": ("b390-lfm25", "config-lfm2-sycl.json", "server-state-lfm2-sycl.json"),
-                  "clover": ("b390-clover", "config-clover-sycl.json", "server-state-clover-sycl.json")}
+                  "clover": ("b390-clover", "config-clover-sycl.json", "server-state-clover-sycl.json"),
+                  "qwen4": ("b390-qwen4", "config-qwen4-sycl.json", "server-state-qwen4-sycl.json")}
 
 
 def api_source_fingerprint(source):
@@ -383,15 +384,18 @@ class Launcher:
             if self.family not in INTEL_PROFILES:
                 raise ValueError("Select a pinned Intel model with its own compatible runtime")
             expected = INTEL_PROFILES[self.family][0]
-            if self.intel_profile is not None and self.intel_profile not in ("generic", expected):
+            allowed = (expected,) if self.family == "qwen4" else ("generic", expected)
+            if self.intel_profile is not None and self.intel_profile not in allowed:
                 raise ValueError("The explicit Intel profile does not match the selected model family")
-            self.intel_profile = self.intel_profile or ("generic" if settings.get("intel_profile") == "generic" else expected)
+            self.intel_profile = self.intel_profile or ("generic" if "generic" in allowed and
+                                                        settings.get("intel_profile") == "generic" else expected)
         if self.family not in PROFILES:
             choices = ", ".join(PROFILES)
             raise ValueError(f"Unknown saved model family; choose --model-family from {choices}")
         default_api_port = 18085 if self.backend == "sycl" else 18087 if self.family == "qwen4" else 18080
         saved_qwen4 = saved_family in ("qwen4", "qwen4-35b-a3b")
-        changes_qwen4_profile = args.model_family is not None and saved_qwen4 != (self.family == "qwen4")
+        changes_qwen4_profile = (self.backend != "sycl" and args.model_family is not None and
+                                 saved_qwen4 != (self.family == "qwen4"))
         saved_api_port = default_api_port if changes_qwen4_profile else settings.get("api_port", default_api_port)
         self.api_port = port_number(args.api_port if args.api_port is not None else saved_api_port)
         if self.family == "lfm2" and self.vision is not None:
@@ -698,7 +702,8 @@ class Launcher:
             family = MODELS.get(health.get("model"))
             return (health.get("backend") == "sycl" and isinstance(health.get("experimental"), bool) and
                     (health.get("intel_profile") != "generic" or health["experimental"]) and
-                    family in INTEL_PROFILES and health.get("intel_profile") in ("generic", INTEL_PROFILES[family][0]) and
+                    family in INTEL_PROFILES and health.get("intel_profile") in (
+                        (INTEL_PROFILES[family][0],) if family == "qwen4" else ("generic", INTEL_PROFILES[family][0])) and
                     (not self._intel_selection_explicit or (family == self.family and health.get("intel_profile") == self.intel_profile)))
         return True
 

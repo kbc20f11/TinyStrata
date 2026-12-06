@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from serve.intel_models import MODEL_CONFIGS, MODEL_PROFILES
+from serve.intel_models import MODEL_CONFIGS
 from serve.install_guard import assert_installation_ready
 
 
@@ -141,7 +141,10 @@ def main() -> int:
             if args.config:
                 launch += ["--config", str(args.config.resolve())]
         else:
-            from portable_intel import confirm_b390_device, intel_launch_args
+            from portable_intel import available_families, confirm_b390_device, intel_launch_args
+            installed = available_families(ROOT)
+            if family not in installed:
+                raise ValueError(f"The portable Intel package does not include {family}.")
             launch = intel_launch_args(ROOT, family)
             if args.check_device:
                 confirm_b390_device(ROOT)
@@ -151,8 +154,9 @@ def main() -> int:
                 extra += ["--gpu", str(args.gpu)]
             config_dir = (args.config.resolve().parent if args.config else WORK / "runtime" / ".tinystrata")
             selected = args.config.resolve() if args.config else config_dir / MODEL_CONFIGS[model]
-            for peer, peer_model in FAMILIES.items():
-                if peer != family and peer_model in MODEL_PROFILES:
+            for peer in installed:
+                if peer != family:
+                    peer_model = FAMILIES[peer]
                     peer_config = config_dir / MODEL_CONFIGS[peer_model]
                     status = run_api(intel_launch_args(ROOT, peer) + ["--config", str(peer_config), "--configure-only"])
                     if status:

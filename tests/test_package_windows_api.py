@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 import zipfile
 
-from installer import portable_api, portable_hip
+from installer import portable_api, portable_hip, portable_intel
+from serve.intel_models import MODEL_PROFILES, QWEN4_PROFILE
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "package-windows-api.py"
@@ -21,6 +22,16 @@ GPU_SPEC = importlib.util.spec_from_file_location(
     "package_windows_gpu_api", SCRIPT.with_name("package-windows-gpu-api.py"))
 gpu_packager = importlib.util.module_from_spec(GPU_SPEC)
 GPU_SPEC.loader.exec_module(gpu_packager)
+
+
+class PortableIntelProfilesTest(unittest.TestCase):
+    def test_qwen4_requires_a_dedicated_receipt_entry(self):
+        old = {profile: {} for profile in MODEL_PROFILES.values() if profile != QWEN4_PROFILE}
+        self.assertNotIn("qwen4", portable_intel.available_families(Path(), {"profiles": old}))
+        new = {**old, QWEN4_PROFILE: {}}
+        self.assertIn("qwen4", portable_intel.available_families(Path(), {"profiles": new}))
+        with self.assertRaisesRegex(ValueError, "expected model profiles"):
+            portable_intel.available_families(Path(), {"profiles": {QWEN4_PROFILE: {}}})
 
 
 class ApiPackageTest(unittest.TestCase):

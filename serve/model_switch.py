@@ -637,17 +637,19 @@ class ModelSwitcher:
             self._open()
             supported = getattr(self.svc, 'intel_memory_reserve_supported', False)
             error = None
-            gib = intel_memory_reserve.DEFAULT_GIB
+            model = self.active_id
+            default_gib = intel_memory_reserve.default_gib(model)
+            gib = default_gib
             try:
                 if self._config_path is not None:
-                    gib = intel_memory_reserve.value(intel_memory_reserve.read(
-                        intel_memory_reserve.settings_path(self._config_path)))
+                    path = intel_memory_reserve.settings_path(self._config_path, model=model)
+                    gib = intel_memory_reserve.value(intel_memory_reserve.read(path), model=model)
             except OSError:
                 error = 'The Intel Windows memory reserve settings could not be read.'
-            reserve = {'model': self.active_id,
+            reserve = {'model': model,
                        'supported': bool(supported and self._config_path is not None and error is None),
                        'loaded': self.svc.loaded(),
-                       'gib': gib, 'default_gib': intel_memory_reserve.DEFAULT_GIB,
+                       'gib': gib, 'default_gib': default_gib,
                        'min_gib': intel_memory_reserve.MIN_GIB, 'max_gib': intel_memory_reserve.MAX_GIB,
                        'pending_gib': self._reserve_pending, 'error': error}
             result = {'reserve': reserve, 'operation': self.status()}
@@ -667,7 +669,8 @@ class ModelSwitcher:
         # A device query can initialize the driver. Keep it outside the model
         # lock and discard its sample if the engine starts or changes.
         try:
-            budget = intel_memory_reserve.probe_allocation(profile.config, self.api.child_env(profile.config))
+            env = intel_memory_reserve.environment(self.api.child_env(profile.config), profile.path, model=model, gib=gib)
+            budget = intel_memory_reserve.probe_allocation(profile.config, env)
         except (OSError, ValueError):
             budget = None
         with self._lock:
@@ -685,12 +688,12 @@ class ModelSwitcher:
             if not getattr(self.svc, 'intel_memory_reserve_supported', False) or self._config_path is None:
                 raise ModelControlError(400, 'This Intel runtime does not support changing the Windows memory reserve')
             self._require_idle_reload(model, 'Windows memory reserve')
-            path = intel_memory_reserve.settings_path(self._config_path)
+            path = intel_memory_reserve.settings_path(self._config_path, model=model)
             try:
                 previous_content = intel_memory_reserve.read(path)
             except OSError as error:
                 raise ModelControlError(409, 'The Intel Windows memory reserve settings could not be read') from error
-            if intel_memory_reserve.value(previous_content) == gib:
+            if intel_memory_reserve.value(previous_content, model=model) == gib:
                 return self.memory_reserve(probe_unloaded=False)
             change = MemoryReserveChange(gib, path, previous_content)
             if not self.svc.model_available:
@@ -803,7 +806,7 @@ class ModelSwitcher:
             raise ValueError('live switching requires both model profiles to use this server GPU')
         native_env = api.child_env(cfg)
         if getattr(self, '_intel', False):
-            native_env = intel_memory_reserve.environment(native_env, profile.path, gib=reserve_gib)
+            native_env = intel_memory_reserve.environment(native_env, profile.path, model=model, gib=reserve_gib)
             def value(environment, key):
                 return next((value for name, value in (environment or {}).items() if name.upper() == key), None)
             if any(value(native_env, key) != value(self._intel_env, key)
@@ -1145,7 +1148,9 @@ class ModelSwitcher:
 
         from serve.intel_gemma_mtp import wants_assistant
         if profile.arch == 'qwen4exp':
+            from serve.model_setup import qwen4_trunk_ready
             manager = FixedQwen4BundleDownloader(directory, on_ready=prepared_qwen4, vision=vision_assets,
+                                                split_trunk=cfg.get('backend') == 'sycl' and not qwen4_trunk_ready(cfg, profile.path),
                                                 existing_paths=(existing,) if existing is not None else ())
         elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and vision_assets:
             projector = (cfg.get('vision') or {}).get('mmproj') or cfg.get('vision_mmproj')

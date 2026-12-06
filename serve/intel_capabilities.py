@@ -22,7 +22,8 @@ import stat
 import subprocess
 from serve.intel_models import (MODEL_PROFILES, MODEL_CONTRACTS, TARGET_ONLY_MODELS,
                                 QWEN_ENGINE_MODELS, VISION_MODELS, VISION_MODEL_CONTRACTS,
-                                VISION_PROTOCOL, VISION_CONTRACT_VERSION, GEMMA_MODEL, GEMMA_MTP_CONTRACT)
+                                VISION_PROTOCOL, VISION_CONTRACT_VERSION, GEMMA_MODEL, GEMMA_MTP_CONTRACT,
+                                QWEN4_MODEL, QWEN4_PROFILE, QWEN4_CONTRACT)
 
 
 QWEN_MODEL = "qwen3.6-35b-a3b"
@@ -119,7 +120,7 @@ def _check_report(report):
             build.get("aot_target") not in ("", "intel_gpu_ptl_h")):
         raise IntelCapabilityError("Invalid Intel compiled build metadata")
     for name, model in _PROFILE_MODELS.items():
-        if name in profiles and (profiles[name] != 1 or not build["mkl"] or
+        if name != QWEN4_PROFILE and name in profiles and (profiles[name] != 1 or not build["mkl"] or
                 model in QWEN_ENGINE_MODELS and not build["int8_xmx"] or model not in models):
             features = "MKL and INT8 XMX" if model in QWEN_ENGINE_MODELS else "MKL"
             raise IntelCapabilityError(f"The {name} contract requires its model and compiled {features}")
@@ -142,6 +143,16 @@ def _check_report(report):
             raise IntelCapabilityError("Gemma MTP requires the explicit assistant/depth3 native contract")
         if not set(declared["kv_types"]) <= set(kv):
             raise IntelCapabilityError(f"The Intel build lacks the declared KV baseline for {model}")
+    if QWEN4_MODEL in models or QWEN4_PROFILE in profiles:
+        declared = contracts.get(QWEN4_MODEL)
+        if (QWEN4_MODEL not in models or profiles.get(QWEN4_PROFILE) != 1 or
+                not isinstance(declared, dict) or set(declared) != set(QWEN4_CONTRACT) or
+                any(type(declared[key]) is not type(value) or declared[key] != value
+                    for key, value in QWEN4_CONTRACT.items()) or
+                report["images"] is not True or report["mtp"] is not True or depth != 1 or kv != ["int8"] or
+                report.get("context_auto") is not True or report.get("os_headroom_control") is not True or
+                report.get("allocation_budget") is not True or build["aot_target"] != "intel_gpu_ptl_h"):
+            raise IntelCapabilityError("The Intel Qwen4 runtime has not declared the complete B390 contract")
     paths = report.get("weight_types")
     if not isinstance(paths, dict) or set(paths) != set(_PATHS):
         raise IntelCapabilityError("Intel weight_types must describe scalar, dp4a and int8_xmx paths")
@@ -206,8 +217,10 @@ def validate_capabilities(report: dict, *, model: str = QWEN_MODEL, profile: str
         raise IntelCapabilityError(f"The Intel build does not declare experimental model {model}")
     if model in QWEN_ENGINE_MODELS and (report["mtp"] is not True or report["experimental_mtp_max_depth"] < 1):
         raise IntelCapabilityError("The retained Qwen/Tiel native contract requires MTP support")
-    if model not in (*QWEN_ENGINE_MODELS, *TARGET_ONLY_MODELS):
+    if model not in (*QWEN_ENGINE_MODELS, *TARGET_ONLY_MODELS, QWEN4_MODEL):
         raise IntelCapabilityError("Unknown Intel model capability contract")
+    if model == QWEN4_MODEL and profile != QWEN4_PROFILE:
+        raise IntelCapabilityError("Intel Qwen4 requires its dedicated B390 profile")
     if profile != "generic" and report["experimental_profiles"].get(profile) != 1:
         raise IntelCapabilityError(f"The Intel build does not declare experimental profile {profile} version 1")
     if profile in _PROFILE_MODELS and model != _PROFILE_MODELS[profile]:
@@ -229,7 +242,7 @@ def supports_images(report: dict, model: str) -> bool:
     _check_report(report)
     if model not in VISION_MODELS or report["images"] is not True or model not in report.get("experimental_models", ()):
         return False
-    if model in TARGET_ONLY_MODELS:
+    if model in TARGET_ONLY_MODELS or model == QWEN4_MODEL:
         return report.get("experimental_model_contracts", {}).get(model, {}).get("images") is True
     return True
 

@@ -22,6 +22,7 @@ QWEN4_EXPERT_PROFILE = "expert-profile-40x256.bin"
 QWEN4_PACK_FILES = ("dense.bin", "index.txt", "native_experts.txt", "conversions.json",
                     "compat-bf16.json", QWEN4_EXPERT_PROFILE,
                     *(f"tokenizer/{name}" for name in TOKENIZER_FILES))
+QWEN4_SYCL_TRUNK = "trunk40.gguf"
 QWEN4_PACK_MANIFEST = "ready.json"
 _QWEN4_PACK_FORMAT = 1
 QWEN4_MTP_FILES = (*qwen4.MTP_PACK_FILES, qwen4.MTP_SHORTLIST)
@@ -154,7 +155,7 @@ def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
         executable = Path(cfg.get("cwd") or ROOT) / executable
     if not executable.is_file():
         return None
-    from serve.intel_backend import canonical_model, context_tokens, engine_args, MODEL_PROFILES, TIEL_MODEL, QWEN_ENGINE_MODELS
+    from serve.intel_backend import canonical_model, context_tokens, engine_args, MODEL_PROFILES, TIEL_MODEL, QWEN_ENGINE_MODELS, QWEN4_MODEL
     from serve.intel_capabilities import probe_capabilities, validate_capabilities
     proof = probe_capabilities(cfg)
     model = canonical_model(cfg)
@@ -187,7 +188,8 @@ def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
     launch = engine_args(launch_cfg, allow_uninstalled=True)
     if "--prefill-mkl" in launch and not proof.report.get("build", {}).get("mkl") and not proof.legacy:
         raise ValueError("The selected Intel runtime does not compile the requested MKL path")
-    kv = launch[launch.index("--kv-type") + 1]
+    kv_flag = "--kv" if model == QWEN4_MODEL else "--kv-type"
+    kv = launch[launch.index(kv_flag) + 1]
     if kv not in proof.report["kv_types"]:
         raise ValueError("The selected Intel runtime does not support the requested KV format")
     return proof
@@ -320,13 +322,18 @@ def _matches_identity(path: Path, size: int, sha256: str, *, verify: bool = True
         return False
 
 
-def qwen4_pack_path(config_path: str | Path) -> Path:
+def qwen4_pack_path(config_path: str | Path, *, sycl=False) -> Path:
     from serve.model_download import FIXED_QWEN4_MODEL
-    return Path(config_path).expanduser().resolve().parent / "models" / f"qwen4-{FIXED_QWEN4_MODEL.revision[:7]}"
+    prefix = "qwen4-sycl" if sycl else "qwen4"
+    return Path(config_path).expanduser().resolve().parent / "models" / f"{prefix}-{FIXED_QWEN4_MODEL.revision[:7]}"
 
 
-def qwen4_mtp_pack_path(config_path: str | Path) -> Path:
-    return qwen4_pack_path(config_path) / "mtp"
+def qwen4_mtp_pack_path(config_path: str | Path, *, sycl=False) -> Path:
+    return qwen4_pack_path(config_path, sycl=sycl) / "mtp"
+
+
+def qwen4_pack_files(*, sycl=False):
+    return (*QWEN4_PACK_FILES, QWEN4_SYCL_TRUNK) if sycl else QWEN4_PACK_FILES
 
 
 def _qwen4_shards(config_path):
@@ -379,12 +386,13 @@ def qwen4_trunk_ready(cfg: dict, config_path: str | Path | None) -> bool:
     if config_path is None or cfg.get("model_source") == "local":
         return False
     shards = _qwen4_shards(config_path)
-    pack = qwen4_pack_path(config_path)
+    sycl = cfg.get("backend") == "sycl"
+    pack = qwen4_pack_path(config_path, sycl=sycl)
     if (model_path(cfg) != shards[0][0] or cfg.get("qwen4_engram") != str(shards[1][0])
             or cfg.get("qwen4_pack") != str(pack) or cfg.get("tokenizer") != str(pack / "tokenizer")):
         return False
     try:
-        return _qwen4_pack_ready(pack, _qwen4_source_stamps(shards))
+        return _qwen4_pack_ready(pack, _qwen4_source_stamps(shards), qwen4_pack_files(sycl=sycl))
     except (OSError, ValueError):
         return False
 
@@ -406,7 +414,7 @@ def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
         if not qwen4.managed_mtp(cfg):
             qwen4.mtp_pack(cfg)
             return True
-        pack = qwen4_mtp_pack_path(config_path)
+        pack = qwen4_mtp_pack_path(config_path, sycl=cfg.get("backend") == "sycl")
         return cfg.get("qwen4_mtp_pack") == str(pack) and _qwen4_mtp_ready(
             pack, _qwen4_mtp_sources(_qwen4_shards(config_path)))
     except (OSError, ValueError):
@@ -488,15 +496,24 @@ def _configure_qwen4_vision(cfg, config_path, model, projector, verified):
     return cfg
 
 
+def _qwen4_tools(cfg, tool_dir):
+    if tool_dir is not None:
+        return Path(tool_dir)
+    exe = resolve_executable(cfg)
+    return exe.parent / "qwen4-tools" if exe is not None else None
+
+
 def prepare_qwen4_pack(cfg: dict, config_path: str | Path, model: Path, engram: Path | None = None,
-                       *, verified: bool = False) -> Path:
+                       *, verified: bool = False, tool_dir: Path | None = None) -> Path:
     """Build in a private staging directory and record readiness after replacing all output files."""
     shards = _qwen4_shards(config_path)
     if cfg.get("model_source") == "local" or model != shards[0][0] or (engram is not None and engram != shards[1][0]):
         raise ValueError("Qwen4 requires the two pinned managed GGUF shards")
-    pack = qwen4_pack_path(config_path)
+    sycl = cfg.get("backend") == "sycl"
+    names = qwen4_pack_files(sycl=sycl)
+    pack = qwen4_pack_path(config_path, sycl=sycl)
     sources = _qwen4_source_stamps(shards)
-    if _qwen4_pack_ready(pack, sources):
+    if _qwen4_pack_ready(pack, sources, names):
         return pack
     if not verified:
         for path, spec in shards:
@@ -504,31 +521,50 @@ def prepare_qwen4_pack(cfg: dict, config_path: str | Path, model: Path, engram: 
                 raise ValueError(f"Qwen4 SHA-256 verification failed: {spec.filename}")
         if _qwen4_source_stamps(shards) != sources:
             raise ValueError("The Qwen4 shards changed during verification; retry preparation")
-    exe = resolve_executable(cfg)
-    tool = exe.parent / "qwen4-tools" / "prepare_qwen4.py" if exe is not None else None
+    tools = _qwen4_tools(cfg, tool_dir)
+    tool = tools / "prepare_qwen4.py" if tools is not None else None
     if tool is None or not tool.is_file():
         raise ValueError("The Qwen4 pack preparation tools are missing from the installed runtime")
+    splitter = tool.with_name(qwen4.SYCL_SPLITTER) if sycl else None
+    if splitter is not None and not splitter.is_file():
+        raise ValueError("The Qwen4 Intel trunk preparation tool is missing from the installed runtime")
     _qwen4_file_stamp(pack / QWEN4_PACK_MANIFEST, pack.parent)
     pack.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="qwen4-prepare-", dir=pack.parent) as temporary:
-        staging = Path(temporary)
-        _extract_tokenizer(model, staging)
-        result = subprocess.run([sys.executable, str(tool), "--gguf", str(model), "--out", str(staging)],
+    if sycl:
+        from serve.model_download import QWEN4_PACK_RESERVE_BYTES
+        # The split writes one contiguous trunk from memory-mapped quantized
+        # rows. Bound staging by the pinned source shard plus the ordinary pack.
+        needed = shards[0][1].size + QWEN4_PACK_RESERVE_BYTES
+        free = shutil.disk_usage(pack.parent).free
+        if free < needed:
+            raise OSError(f"Intel Qwen4 preparation needs {needed:,} free bytes for its GGUF trunk and pack; {free:,} are available")
+
+    def prepare(tool, arguments):
+        result = subprocess.run([sys.executable, str(tool), *map(str, arguments)],
                                 cwd=tool.parent, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode:
             detail = result.stdout.strip().splitlines()
-            raise ValueError(f"Qwen4 pack preparation failed: {detail[-1] if detail else result.returncode}")
-        _qwen4_pack_stamps(staging)
+            raise ValueError(f"Qwen4 {tool.stem} failed: {detail[-1] if detail else result.returncode}")
+
+    with tempfile.TemporaryDirectory(prefix="qwen4-prepare-", dir=pack.parent) as temporary:
+        staging = Path(temporary)
+        _extract_tokenizer(model, staging)
+        weights = model
+        if splitter is not None:
+            weights = staging / QWEN4_SYCL_TRUNK
+            prepare(splitter, ("--gguf", model, "--out", weights))
+        prepare(tool, ("--gguf", weights, "--out", staging))
+        _qwen4_pack_stamps(staging, names)
         if _qwen4_source_stamps(shards) != sources:
             raise ValueError("The Qwen4 shards changed during preparation; retry the download")
-        for name in (*QWEN4_PACK_FILES, QWEN4_PACK_MANIFEST):
+        for name in (*names, QWEN4_PACK_MANIFEST):
             _qwen4_file_stamp(pack / name, pack.parent)
         (pack / "tokenizer").mkdir(parents=True, exist_ok=True)
-        for name in QWEN4_PACK_FILES:
+        for name in names:
             os.replace(staging / name, pack / name)
-        record = {"format": _QWEN4_PACK_FORMAT, "sources": sources, "files": _qwen4_pack_stamps(pack)}
+        record = {"format": _QWEN4_PACK_FORMAT, "sources": sources, "files": _qwen4_pack_stamps(pack, names)}
         marker = staging / QWEN4_PACK_MANIFEST
         marker.write_text(json.dumps(record), encoding="utf-8")
         os.replace(marker, pack / QWEN4_PACK_MANIFEST)
@@ -536,18 +572,17 @@ def prepare_qwen4_pack(cfg: dict, config_path: str | Path, model: Path, engram: 
 
 
 def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, engram: Path | None = None,
-                            *, verified: bool = False) -> tuple[Path, Path | None]:
+                            *, verified: bool = False, tool_dir: Path | None = None) -> tuple[Path, Path | None]:
     """Prepare trunk and managed drafter, preserving user-provided draft packs."""
-    trunk = prepare_qwen4_pack(cfg, config_path, model, engram, verified=verified)
+    trunk = prepare_qwen4_pack(cfg, config_path, model, engram, verified=verified, tool_dir=tool_dir)
     if not qwen4.managed_mtp(cfg):
         return trunk, None
-    pack = qwen4_mtp_pack_path(config_path)
+    pack = qwen4_mtp_pack_path(config_path, sycl=cfg.get("backend") == "sycl")
     shards = _qwen4_shards(config_path)
     sources = _qwen4_mtp_sources(shards)
     if _qwen4_mtp_ready(pack, sources):
         return trunk, pack
-    exe = resolve_executable(cfg)
-    tools = exe.parent / "qwen4-tools" if exe is not None else None
+    tools = _qwen4_tools(cfg, tool_dir)
     if tools is None or not all((tools / name).is_file() for name in qwen4.MTP_TOOLS):
         raise ValueError("The installed runtime lacks the Qwen4 MTP preparation files")
     helper, shortlist = (tools / name for name in qwen4.MTP_TOOLS)
@@ -910,9 +945,10 @@ def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str 
         new = shared_library_dirs(configure_download(cfg, path))
         pack, draft = prepare_qwen4_artifacts(new, path, model, engram, verified=engram_verified)
         new["args"][new["args"].index("--model") + 1] = str(model)
+        log = "engine-intel-qwen4.log" if cfg.get("backend") == "sycl" else "engine-qwen4.log"
         new.update(qwen4_pack=str(pack), qwen4_engram=str(_qwen4_shards(path)[1][0]),
                    tokenizer=str(pack / "tokenizer"), model_source="managed", vision_mode=cfg.get("vision_mode", "no"),
-                   log=str(path.parent / "engine-qwen4.log"))
+                   log=str(path.parent / log))
         if draft is not None:
             new["qwen4_mtp_pack"] = str(draft)
         else:

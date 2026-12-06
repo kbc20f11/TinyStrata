@@ -147,8 +147,19 @@ class LauncherUpgradeTests(unittest.TestCase):
                      mock.patch.object(restarted, "spawn") as spawn:
                     restarted.ensure_api(no_start=True)
                 spawn.assert_not_called()
+
+    def test_qwen4_intel_uses_dedicated_bootstrap_and_only_follows_its_api(self):
+        args = argparse.Namespace(api_port=18085, port=3005, model_family="qwen4", backend="sycl")
+        item = launch.Launcher(args, self.source, self.work)
+        self.assertEqual(item.intel_profile, "b390-qwen4")
+        self.assertEqual(launch.profile_path(item.runtime, item.family, item.backend).name, "config-qwen4-sycl.json")
+        health = {"status": "ok", "service": "tinystrata", "model": "qwen4-35b-a3b", "backend": "sycl",
+                  "intel_profile": "b390-qwen4", "experimental": True}
+        self.assertTrue(item.selected_api_identity(health))
+        self.assertFalse(item.selected_api_identity({**health, "intel_profile": "generic"}))
+        self.assertFalse(item.selected_api_identity({**health, "backend": "cuda"}))
         with self.assertRaises(ValueError):
-            launch.Launcher(argparse.Namespace(**{**vars(args), "backend": "sycl"}), self.source, self.work)
+            launch.Launcher(argparse.Namespace(**{**vars(args), "intel_profile": "generic"}), self.source, self.work)
 
     def test_existing_tiel_api_is_followed_by_model_identity(self):
         health = {"status": "ok", "service": "strata", "model": "tiel-coder-35b-a3b", "loaded": True}

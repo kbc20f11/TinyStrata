@@ -4,6 +4,8 @@ from __future__ import annotations
 from importlib.util import find_spec
 import os
 from pathlib import Path
+import re
+import subprocess
 
 from serve import config
 
@@ -21,6 +23,7 @@ MTP_MAX_DEPTH = 3
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 MTP_SHORTLIST = "draft_vocab.bin"
 MTP_TOOLS = ("prepare_qwen4_mtp.py", MTP_SHORTLIST)
+SYCL_SPLITTER = "qwen4_split_gguf.py"
 THINKING_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
                      "presence_penalty": 0.0, "repetition_penalty": 1.0}
 DIRECT_SAMPLING = {**THINKING_SAMPLING, "temperature": 0.7, "top_p": 0.80, "presence_penalty": 1.5}
@@ -75,6 +78,32 @@ def runtime_available(cfg: dict, exe: Path | None) -> bool:
     tools = exe.parent / "qwen4-tools"
     if not all((tools / name).is_file() for name in ("prepare_qwen4.py", "iq_pack.py", *MTP_TOOLS)) or find_spec("numpy") is None:
         return False
+    if cfg.get("backend") == "sycl":
+        from serve.intel_backend import runtime_environment
+        from serve.intel_capabilities import query_runtime_report
+        from serve.intel_models import QWEN4_PROFILE
+        from serve.model_setup import validate_intel_executable
+
+        if os.name != "nt" or cfg.get("intel_profile") != QWEN4_PROFILE or not (tools / SYCL_SPLITTER).is_file():
+            return False
+        native = {**cfg, "exe": str(exe)}
+        try:
+            if validate_intel_executable(native, allow_legacy=False) is None:
+                return False
+            from serve.intel_backend import engine_args as intel_args
+            arguments = intel_args(native, allow_uninstalled=True)
+            ordinal = arguments[arguments.index("--device") + 1]
+            device = query_runtime_report(str(exe), ["--device-info", "--device", ordinal], native,
+                                          runtime_environment(native), timeout=10)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+        luid = device.get("adapter_luid")
+        return (device.get("backend") == "sycl" and device.get("schema") == 1 and
+                device.get("vendor_id") == 0x8086 and device.get("device_id") == 0xB082 and
+                device.get("integrated") is True and type(device.get("device_index")) is int and
+                device["device_index"] == int(ordinal) and device.get("architecture") == "panther_lake_xe3" and
+                isinstance(luid, str) and re.fullmatch(r"[0-9a-fA-F]{8}:[0-9a-fA-F]{8}", luid) is not None and
+                type(device.get("adapter_node_mask")) is int and device["adapter_node_mask"] > 0)
     if cfg.get("backend") == "hip":
         from serve.backend import executable_backend
         from serve.hip_runtime import HipRuntimeError
@@ -90,6 +119,8 @@ def runtime_available(cfg: dict, exe: Path | None) -> bool:
 
 def validate_runtime(cfg: dict, exe: Path | None) -> None:
     if not runtime_available(cfg, exe):
+        if cfg.get("backend") == "sycl":
+            raise ValueError("Qwen4 requires its dedicated native SYCL engine, verified B390 adapter and packaged Qwen4 tools")
         raise ValueError("Qwen4 requires its matching engine, packer files and NumPy on an SM86, SM89 or SM120 CUDA GPU "
                          "or a gfx1200/gfx1201 Windows HIP GPU")
 
@@ -108,12 +139,19 @@ def mtp_depth(cfg: dict) -> int:
     depth = config.value_of(cfg, "mtp")
     if depth is None:
         depth = 1 if cfg.get("model_source") == "managed" and "--draft-model" not in cfg["args"] else 0
-    if not 0 <= depth <= MTP_MAX_DEPTH:
+    limit = 1 if cfg.get("backend") == "sycl" else MTP_MAX_DEPTH
+    if not 0 <= depth <= limit:
+        if cfg.get("backend") == "sycl":
+            raise ValueError("Intel Qwen4 supports MTP0 and MTP1")
         raise ValueError("Qwen4 supports --mtp 0 through 3")
     return depth
 
 
 def mtp_q4_head(cfg: dict) -> bool:
+    if cfg.get("backend") == "sycl":
+        # The B390 Q6_K head uses planar weights. Native MTP can gather those
+        # rows directly; its packed-row Q4 conversion cannot read that layout.
+        return False
     default = "1" if managed_mtp(cfg) else "0"
     return (cfg.get("env") or {}).get("TINYSTRATA_QWEN4_MTP_HEAD_Q4", default) == "1"
 
@@ -144,10 +182,10 @@ def mtp_pack(cfg: dict, *, allow_uninstalled: bool = False) -> Path | None:
         if managed and allow_uninstalled:
             return None
         raise ValueError(f"The Qwen4 MTP pack is incomplete: {pack}")
-    if mtp_q4_head(cfg) and not (pack / MTP_SHORTLIST).is_file():
+    if (cfg.get("backend") == "sycl" or mtp_q4_head(cfg)) and not (pack / MTP_SHORTLIST).is_file():
         if managed and allow_uninstalled:
             return None
-        raise ValueError("The Q4 draft head requires draft_vocab.bin in the Qwen4 MTP pack")
+        raise ValueError("The Qwen4 draft head requires draft_vocab.bin in the Qwen4 MTP pack")
     return pack.resolve()
 
 
@@ -166,6 +204,9 @@ def expert_cache_limit(cfg: dict) -> int | None:
 
 
 def engine_args(cfg: dict) -> list[str]:
+    if cfg.get("backend") == "sycl":
+        from serve.intel_backend import engine_args as intel_args
+        return intel_args(cfg)
     args = cfg["args"]
     # These paths are populated after the model bundle and derived pack are verified.
     model = args[args.index("--model") + 1]
@@ -205,4 +246,29 @@ def engine_args(cfg: dict) -> list[str]:
     for flag in ("--vram-reserve-mib", "--cpu-threads"):
         if flag in args:
             command += ["--pool-workers" if flag == "--cpu-threads" else flag, args[args.index(flag) + 1]]
+    return command
+
+
+def intel_engine_args(cfg: dict, values: dict, context: int | None, chunk: int, *, allow_uninstalled=False) -> list[str]:
+    """Translate saved Intel Qwen4 settings to the q4_lite native GGUF CLI."""
+    from serve.model_setup import QWEN4_EXPERT_PROFILE, QWEN4_SYCL_TRUNK
+
+    depth = mtp_depth(cfg)
+    command = ["--device", str(values.get("--device", cfg.get("gpu") or 0)),
+               "--max-context", "auto" if context is None else str(context),
+               "--prefill", str(chunk), "--kv", "int8", "--ple-io", "direct",
+               "--spec", str(depth + 1 if depth else 2), "--suffix-draft", "0", "--eos-ids", "248044,248046"]
+    pack = cfg.get("qwen4_pack")
+    for option, path in (("--native", Path(pack) / QWEN4_SYCL_TRUNK if pack else None), ("--pack", pack),
+                         ("--ple-gguf", cfg.get("qwen4_engram"))):
+        if path:
+            command.extend((option, str(path)))
+        elif not allow_uninstalled:
+            raise ValueError("The managed Qwen4 GGUF shards and pack must be prepared before loading")
+    if pack:
+        command += ["--expert-profile", str(Path(pack) / QWEN4_EXPERT_PROFILE)]
+    if draft := mtp_pack(cfg, allow_uninstalled=allow_uninstalled):
+        command += ["--mtp", str(draft), "--mtp-window", "2048"]
+    if cfg.get("vision") and cfg.get("vision_mode") == "gpu":
+        command.append("--vision")
     return command

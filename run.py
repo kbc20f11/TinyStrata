@@ -123,11 +123,9 @@ def prepare(a) -> tuple[dict, Path]:
     if intel_requested:
         if requested_arch == "inkling2_loop":
             raise ValueError("Inkling 2 Mini is unavailable on the configured Intel backend")
-        if requested_arch == qwen4.ARCH:
-            raise ValueError("Qwen4 is unavailable on the configured Intel backend")
         from serve.intel_models import MODEL_CONFIGS, QWEN_MODEL, TIEL_MODEL
         intel_model = TIEL_MODEL if tiel else {"lfm2moe": "lfm2.5-24b-a2b", "gemma4": "gemma-4-26b-a4b-it",
-                                             "clover_moe": "clover-35b-a3b-preview"}.get(requested_arch, QWEN_MODEL)
+                                             "clover_moe": "clover-35b-a3b-preview", qwen4.ARCH: qwen4.MODEL}.get(requested_arch, QWEN_MODEL)
     path = (config_path or RUNTIME / ".tinystrata" / ("config-tiel-coder-sycl.json" if intel_requested and tiel else
             MODEL_CONFIGS[intel_model] if intel_requested else "config-tiel-coder.json" if tiel else
             {"lfm2moe": "config-lfm2.json", "gemma4": "config-gemma4.json", "clover_moe": "config-clover.json",
@@ -156,9 +154,12 @@ def prepare(a) -> tuple[dict, Path]:
         raise ValueError("Use a separate configuration when selecting another backend")
     if intel_requested or cfg.get("backend") == "sycl":
         if fresh:
-            cfg.update(backend="sycl", vision_mode="no")
+            cfg.update(backend="sycl", vision_mode="gpu" if arch == qwen4.ARCH else "no")
         if intel_profile is not None:
             cfg["intel_profile"] = intel_profile
+        elif cfg.get("arch") == qwen4.ARCH:
+            from serve.intel_models import QWEN4_PROFILE
+            cfg.setdefault("intel_profile", QWEN4_PROFILE)
         # Explicit MTP0 must be present before profile defaults are filled.
         if getattr(a, "mtp", None) is not None:
             set_arg(cfg, "--mtp", a.mtp)

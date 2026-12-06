@@ -15,5 +15,6 @@
     "make_profile.py", "strata_tokenizer.py", "strata_gguf.py", "strata_gguf_core.py",
     "strata_quants.py", "strata_quant_tables.py", "draft_vocab.bin"
   ],
+  "intel_qwen4_extra_tools": ["qwen4_split_gguf.py"],
   "qwen4_draft_vocab_sha256": "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
 }

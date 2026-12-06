@@ -27,7 +27,7 @@ param(
     [switch]$SelectBackend,
     # Optional offline override; otherwise use the pinned published runtime catalog.
     [string]$IntelRuntimeDirectory,
-    [ValidateSet('generic','b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover')][string]$IntelProfile = 'b390-qwen36',
+    [ValidateSet('generic','b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover','b390-qwen4')][string]$IntelProfile = 'b390-qwen36',
     [string]$HipDirectory,
     # An omitted value is empty under irm | iex and selects GPU auto-detection.
     [ValidatePattern('^(gfx[0-9a-f]+(;gfx[0-9a-f]+)*)?$')][string]$HipArchitectures,
@@ -665,13 +665,14 @@ function Test-TinyStrataInteractiveConsole {
 
 function Get-TinyStrataIntelRuntimeSelection {
     param([string]$Model, [string]$RequestedProfile, [object[]]$Controllers)
-    if ($Model -notin @('qwen3.6-35b-a3b','tiel-coder-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview')) { throw 'Unsupported Intel model identity.' }
+    if ($Model -notin @('qwen3.6-35b-a3b','tiel-coder-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview','qwen4-35b-a3b')) { throw 'Unsupported Intel model identity.' }
     if ($null -eq $Controllers) { $Controllers = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue) }
     $intel = @($Controllers | Where-Object { $_.PNPDeviceID -match '(?i)VEN_8086' })
     # WMI chooses a candidate package only. The installed binary must later
     # certify the actual selected SYCL device and its baseline capabilities.
     $knownB390 = $intel.Count -eq 1 -and $intel[0].PNPDeviceID -match '(?i)VEN_8086&DEV_B082(?:&|$)'
-    $fast = switch ($Model) { 'tiel-coder-35b-a3b' {'b390-tiel-coder'} 'gemma-4-26b-a4b-it' {'b390-gemma4'} 'lfm2.5-24b-a2b' {'b390-lfm25'} 'clover-35b-a3b-preview' {'b390-clover'} default {'b390-qwen36'} }
+    $fast = switch ($Model) { 'tiel-coder-35b-a3b' {'b390-tiel-coder'} 'gemma-4-26b-a4b-it' {'b390-gemma4'} 'lfm2.5-24b-a2b' {'b390-lfm25'} 'clover-35b-a3b-preview' {'b390-clover'} 'qwen4-35b-a3b' {'b390-qwen4'} default {'b390-qwen36'} }
+    if ($fast -eq 'b390-qwen4' -and (-not $knownB390 -or $RequestedProfile -eq 'generic')) { throw 'Intel Qwen4 requires the B390 AOT device and profile.' }
     if ($RequestedProfile -and $RequestedProfile -notin @('generic',$fast)) { throw 'Intel profile does not match the selected model.' }
     if ($RequestedProfile -and $RequestedProfile -ne 'generic' -and -not $knownB390) { throw 'B390 AOT tuning requires the known B390 device; select generic for another Intel GPU.' }
     if ($knownB390 -and $RequestedProfile -ne 'generic') { return [pscustomobject]@{Profile=$fast;AotTarget='intel_gpu_ptl_h'} }
@@ -1705,7 +1706,7 @@ function Get-TinyStrataRunningApiProfiles {
             $originalStatePath = $statePath
             if ($Backend -eq 'sycl') {
                 $health = Invoke-TinyStrataApi -BaseUrl "http://127.0.0.1:$savedPort" -Path '/health'
-                $active = @('qwen36','tiel','gemma4','lfm2','clover') | ForEach-Object { Get-TinyStrataModelFamily -Name $_ -Backend sycl } |
+                $active = @('qwen36','tiel','gemma4','lfm2','clover','qwen4') | ForEach-Object { Get-TinyStrataModelFamily -Name $_ -Backend sycl } |
                           Where-Object { $_.Model -eq $health.model } | Select-Object -First 1
                 if (-not $active -or $health.backend -ne 'sycl') { throw 'The saved Intel API does not identify a supported active model; it was left unchanged.' }
                 $family = $active
@@ -1761,6 +1762,7 @@ function Get-TinyStrataModelFamily {
         if ($Name -in @('gemma4','gemma-4')) { return [pscustomobject]@{ Name='gemma4'; Model='gemma-4-26b-a4b-it'; Arch='gemma4'; IntelProfile='b390-gemma4'; ConfigFile='config-gemma4-sycl.json'; StateFile='server-state-gemma4-sycl.json'; NativeFile='tinystrata-intel.exe'; Port=18085 } }
         if ($Name -in @('lfm2','lfm2.5')) { return [pscustomobject]@{ Name='lfm2'; Model='lfm2.5-24b-a2b'; Arch='lfm2moe'; IntelProfile='b390-lfm25'; ConfigFile='config-lfm2-sycl.json'; StateFile='server-state-lfm2-sycl.json'; NativeFile='tinystrata-intel.exe'; Port=18085 } }
         if ($Name -eq 'clover') { return [pscustomobject]@{ Name='clover'; Model='clover-35b-a3b-preview'; Arch='clover_moe'; IntelProfile='b390-clover'; ConfigFile='config-clover-sycl.json'; StateFile='server-state-clover-sycl.json'; NativeFile='tinystrata-intel.exe'; Port=18085 } }
+        if ($Name -eq 'qwen4') { return [pscustomobject]@{ Name='qwen4'; Model='qwen4-35b-a3b'; Arch='qwen4exp'; IntelProfile='b390-qwen4'; ConfigFile='config-qwen4-sycl.json'; StateFile='server-state-qwen4-sycl.json'; NativeFile='tinystrata-intel.exe'; Port=18085 } }
         throw 'Select a pinned Intel model; a published model-specific runtime is required.'
     }
     switch ($Name) {
@@ -2254,7 +2256,7 @@ PROFILES={'qwen3.6-35b-a3b':('qwen36','config.json','server-state.json'),
  'qwen4-35b-a3b':('qwen4','config-qwen4.json','server-state-qwen4.json')}
 INTEL_PROFILES={model:(family,'config-sycl.json' if family=='qwen36' else filename[:-5]+'-sycl.json',
     'server-state-sycl.json' if family=='qwen36' else statename[:-5]+'-sycl.json')
-    for model,(family,filename,statename) in PROFILES.items() if family not in ('inkling2','qwen4')}
+    for model,(family,filename,statename) in PROFILES.items() if family != 'inkling2'}
 def norm(p):return os.path.normcase(str(Path(p).resolve()))
 def same(a,b):
     try:return os.path.samefile(a,b)
@@ -2703,7 +2705,7 @@ function Backup-TinyStrataUpdateSettings {
     # model files, databases, keys in other files, or mutable chat history.
     $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($backend in @('auto','sycl')) {
-        foreach ($name in @('qwen36','tiel','gemma4','lfm2','clover')) {
+        foreach ($name in @('qwen36','tiel','gemma4','lfm2','clover','qwen4')) {
             $family = Get-TinyStrataModelFamily -Name $name -Backend $backend
             $path = Join-Path (Join-Path $WorkRoot 'runtime\.tinystrata') $family.ConfigFile
             [void]$paths.Add($path); [void]$paths.Add($path + '.bak')
@@ -2904,7 +2906,7 @@ function Invoke-TinyStrataInstaller {
     $runtimeRoot = Join-Path $workRoot 'runtime'
     if ($SelectBackend) { $Backend = Select-TinyStrataBackend -Requested $Backend -Interactive $true }
     if ($IntelRuntimeDirectory -and $Backend -notin @('auto','sycl')) { throw '-IntelRuntimeDirectory requires an Intel backend selection.' }
-    if ($IntelProfile -notin @('generic','b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover')) { throw 'Unknown Intel profile.' }
+    if ($IntelProfile -notin @('generic','b390-qwen36','b390-tiel-coder','b390-gemma4','b390-lfm25','b390-clover','b390-qwen4')) { throw 'Unknown Intel profile.' }
     $portAutomatic = $ApiPort -eq 0
     $familyExplicitHere = if ($PSBoundParameters.ContainsKey('FamilyExplicit')) { $FamilyExplicit } else { $PSBoundParameters.ContainsKey('Family') }
     $selectedFamily = if ($Backend -eq 'sycl') { Get-TinyStrataModelFamily -Name $Family -Backend sycl } else { Get-TinyStrataModelFamily -Name $Family }
@@ -2927,7 +2929,7 @@ function Invoke-TinyStrataInstaller {
         if ($IncludeUI -and (Test-Path -LiteralPath $intelSettings -PathType Leaf)) {
             try { $settings = Get-Content -LiteralPath $intelSettings -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
         }
-        $familyHint = if ($familyExplicitHere) { $Family } elseif ($settings -and $settings.model_family -in @('qwen36','qwen3.6','tiel','tiel-coder','gemma4','gemma-4','lfm2','lfm2.5','clover')) { $settings.model_family } else { 'qwen36' }
+        $familyHint = if ($familyExplicitHere) { $Family } elseif ($settings -and $settings.model_family -in @('qwen36','qwen3.6','tiel','tiel-coder','gemma4','gemma-4','lfm2','lfm2.5','clover','qwen4')) { $settings.model_family } else { 'qwen36' }
         $selectedFamily = Get-TinyStrataModelFamily -Name $familyHint -Backend sycl
         $profileExplicitHere = if ($PSBoundParameters.ContainsKey('IntelProfileExplicit')) { $IntelProfileExplicit } else { $PSBoundParameters.ContainsKey('IntelProfile') }
         $intelRuntimeSelection = Get-TinyStrataIntelRuntimeSelection -Model $selectedFamily.Model -RequestedProfile $(if ($profileExplicitHere) {$IntelProfile} else {''})
@@ -2943,7 +2945,9 @@ function Invoke-TinyStrataInstaller {
         }
     }
     if ($selectedBackend -eq 'sycl' -and $selectedFamily.Arch -ne 'lfm2moe' -and $Vision -eq 'cpu') { throw 'Intel images require -Vision gpu or -Vision no.' }
-    $selectedVision = if ($selectedFamily.Arch -eq 'lfm2moe') { 'no' } elseif ($Vision) { $Vision } elseif ($cfg -and $cfg.vision_mode -eq 'gpu') { 'gpu' } else { 'no' }
+    $selectedVision = if ($selectedFamily.Arch -eq 'lfm2moe') { 'no' } elseif ($Vision) { $Vision }
+        elseif ($cfg -and $cfg.vision_mode -in @('gpu','no')) { $cfg.vision_mode }
+        elseif ($selectedBackend -eq 'sycl' -and $selectedFamily.Name -eq 'qwen4') { 'gpu' } else { 'no' }
     if ($ApiPort -eq 0) { $ApiPort = if ($cfg -and $cfg.port) { [int]$cfg.port } else { $selectedFamily.Port } }
     if ($ApiPort -lt 1 -or $ApiPort -gt 65535) { throw 'Port must be between 1 and 65535.' }
     if ($IncludeUI -and ($UiPort -lt 1 -or $UiPort -gt 65535 -or $UiPort -eq $ApiPort)) {
@@ -2988,7 +2992,7 @@ function Invoke-TinyStrataInstaller {
     if ($sourceReady -and (-not $IncludeUI -or $selectedBackend -eq 'sycl')) {
         $families = @($selectedFamily.Name)
         if (-not $familyExplicitHere) {
-            $otherFamilies = if ($selectedBackend -eq 'sycl') { @('qwen36','gemma4','lfm2','clover','tiel') } else { @('qwen36','gemma4','lfm2','clover','tiel','inkling2') }
+            $otherFamilies = if ($selectedBackend -eq 'sycl') { @('qwen36','gemma4','lfm2','clover','tiel','qwen4') } else { @('qwen36','gemma4','lfm2','clover','tiel','inkling2') }
             if ($selectedBackend -in @('cuda', 'hip')) { $otherFamilies += 'qwen4' }
             $families = @($families + $otherFamilies | Select-Object -Unique)
         }
@@ -3133,10 +3137,20 @@ function Invoke-TinyStrataInstaller {
         $nativeBuildInputs = $null
         $cudaArchitectures = if ($selectedBackend -eq 'cuda') { Get-TinyStrataBuildArchitectures } else { '' }
         $qwen4Build = $selectedBackend -eq 'cuda' -and (Test-TinyStrataQwen4Architectures -Architectures $cudaArchitectures)
-        if ($selectedFamily.Name -eq 'qwen4' -and $selectedBackend -ne 'hip' -and -not $qwen4Build) {
+        if ($selectedFamily.Name -eq 'qwen4' -and $selectedBackend -eq 'cuda' -and -not $qwen4Build) {
             throw 'Qwen4 requires Windows CUDA on SM86, SM89 or SM120, or RDNA 4 HIP on gfx1200 or gfx1201.'
         }
-        $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4:$qwen4Build
+        $qwen4Python = $qwen4Build
+        if ($selectedBackend -eq 'sycl') {
+            $qwen4Python = $IntelProfile -eq 'b390-qwen4'
+            if (-not $qwen4Python -and $IncludeUI -and -not $IntelRuntimeDirectory -and $intelRuntimeSelection.AotTarget) {
+                . (Join-Path $sourceRoot 'cmake\install-intel-runtime.ps1')
+                . (Join-Path $sourceRoot 'cmake\intel-runtime-package.ps1')
+                $runtimeCatalog = Get-TinyStrataIntelRuntimeCatalog (Join-Path $sourceRoot 'cmake\intel-runtime-catalog.json')
+                $qwen4Python = $runtimeCatalog.availability -eq 'published' -and @($runtimeCatalog.artifacts | Where-Object profile -CEQ 'b390-qwen4').Count -gt 0
+            }
+        }
+        $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4:$qwen4Python
         if ($selectedBackend -eq 'hip') {
             $hipRoot = Ensure-TinyStrataHipToolkit -DestinationDirectory (Join-Path $workRoot 'rocm-venv') -Python $python -Directory $HipDirectory -Architectures $HipArchitectures
             $hipArchs = Get-TinyStrataHipArchitectures -Directory $hipRoot -Requested $HipArchitectures
@@ -3166,7 +3180,7 @@ function Invoke-TinyStrataInstaller {
             }
             if ($IntelRuntimeDirectory) {
                 $stage = Get-TinyStrataIntelStagePlan -StageDirectory $IntelRuntimeDirectory
-                if ($IntelProfile -ne 'generic' -and $stage.Manifest.MklEnabled -ne $true) { throw 'The B390 profile requires an app-local MKL-enabled Intel stage.' }
+                if ($IntelProfile -notin @('generic','b390-qwen4') -and $stage.Manifest.MklEnabled -ne $true) { throw 'The B390 profile requires an app-local MKL-enabled Intel stage.' }
                 $generation = Join-Path (Join-Path $workRoot 'native') ('sycl-' + [Guid]::NewGuid().ToString('N'))
                 $imported = Install-TinyStrataIntelRuntime -StageDirectory $stage.Root -Destination $generation
                 $exe = $imported.Exe
@@ -3180,9 +3194,10 @@ function Invoke-TinyStrataInstaller {
                     (Split-Path -Leaf $savedGeneration) -notmatch '^sycl-[a-f0-9]{32}$' -or
                     (Split-Path -Leaf $exe) -ne 'tinystrata-intel.exe') { throw 'Saved Intel runtime is not an installed immutable sycl generation; specify -IntelRuntimeDirectory.' }
                 $stage = Get-TinyStrataIntelStagePlan -StageDirectory $savedGeneration
-                if (($IntelProfile -ne 'generic' -and $stage.Manifest.MklEnabled -ne $true) -or [string]$stage.Manifest.ImportedFromManifestSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Saved Intel runtime import evidence is missing; specify -IntelRuntimeDirectory.' }
+                if (($IntelProfile -notin @('generic','b390-qwen4') -and $stage.Manifest.MklEnabled -ne $true) -or [string]$stage.Manifest.ImportedFromManifestSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Saved Intel runtime import evidence is missing; specify -IntelRuntimeDirectory.' }
                 $dllDirs = @($savedGeneration)
             }
+            if (($stage.Manifest.Qwen4Tools -eq $true) -ne ($IntelProfile -eq 'b390-qwen4')) { throw 'The Intel stage does not match the requested Qwen4 profile.' }
             $exeEvidence = @($stage.Files | Where-Object { $_.RelativePath -eq 'tinystrata-intel.exe' })
             if ($exeEvidence.Count -ne 1) { throw 'Intel stage has no unique executable hash evidence.' }
             $null = Assert-TinyStrataIntelCapabilities -Python $python -SourceRoot $sourceRoot -Executable $exe -DllDirectories $dllDirs `
