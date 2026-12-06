@@ -2,8 +2,100 @@
   "use strict";
   const MAX_EXCERPT = 400;
   const MAX_RESULT = 128 * 1024;
-  const SOURCE_MARKER = /\[source:([1-9][0-9]*)\]/g;
+  const SOURCE_MARKER = /[\[(][ \t\u3000]*source[ \t\u3000]*:[ \t\u3000]*([1-9]\d*)[ \t\u3000]*[\])]/gi;
+  const CLOSER = {"[": "]", "(": ")", "［": "］", "（": "）"};
   const parsed = new WeakMap();
+
+  function markers(value) {
+    if (typeof value !== "string") return [];
+    // Fold only the single-code-unit fullwidth ASCII range. The offsets and
+    // original delimiters still identify the exact text to replace.
+    const folded = value.replace(/[\uff01-\uff5e]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0));
+    return [...folded.matchAll(SOURCE_MARKER)].flatMap((match) => {
+      const start = match.index, end = start + match[0].length, number = Number(match[1]);
+      return CLOSER[value[start]] === value[end - 1] && Number.isSafeInteger(number) ? [{start, end, number}] : [];
+    });
+  }
+  const hasMarker = (value) => markers(value).length > 0;
+  const words = (value) => value.replace(/\s+/g, " ").trim();
+  const sentences = (value) => value.split(/\r?\n|(?<=[。！？!?])|(?<=\.)[ \t]+/u);
+  const bibliography = /^[#*\s-]*(?:出典|参考(?:文献|資料)?|情報源|来源|参考资料|sources?|references?|quellen?|fuentes?|fontes?|références?)[*\s]*[:：]/iu;
+
+  function proseMarkers(value) {
+    let offset = 0;
+    return (root.StrataMath?.split(value) || [{raw: value}]).flatMap((part) => {
+      const startOffset = offset;
+      offset += part.raw.length;
+      if (part.source !== undefined || part.incomplete) return [];
+      return markers(part.raw).map(({start, end, number}) => ({start: startOffset + start, end: startOffset + end, number}));
+    });
+  }
+
+  function searchTerms(value) {
+    const terms = new Set();
+    for (const word of value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []) {
+      if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)) {
+        for (let i = 0; i + 3 <= word.length; i++) terms.add(word.slice(i, i + 3));
+      } else if (word.length >= 3 || /^\d{2}$/.test(word)) terms.add(word);
+    }
+    return terms;
+  }
+
+  function citationContext(answer) {
+    const clauses = new Map(), content = [];
+    let previous = "";
+    for (const part of sentences(answer)) {
+      if (bibliography.test(part)) continue;
+      const matches = markers(part);
+      let last = 0, clause = "";
+      for (const match of matches) {
+        clause += part.slice(last, match.start);
+        last = match.end;
+      }
+      clause = words((clause + part.slice(last)).replace(/https?:\/\/\S+/gi, ""));
+      const context = searchTerms(clause).size ? clause : "";
+      for (const {number} of matches) clauses.set(number, ((clauses.get(number) || "") + " " + (context || previous)).slice(0, 8000));
+      if (context) { content.push(context); previous = context; }
+    }
+    return {clauses, content: content.join(" ")};
+  }
+
+  function selectExcerpt(text, nearby = "", answer = "", truncated = false) {
+    const fallback = words(text);
+    const queries = [searchTerms(nearby.slice(0, 8000)), searchTerms(answer.slice(0, 16000))].filter((query) => query.size >= 2);
+    const candidates = [];
+    for (const paragraph of queries.length ? text.split(/\r?\n/u) : []) {
+      const line = words(paragraph);
+      if (!line) continue;
+      // A fact can be late in a long paragraph. Overlap the bounded passages
+      // so a fact at a window boundary is still visible in a complete passage.
+      for (let i = 0; i < line.length; i += MAX_EXCERPT - 80) {
+        const excerpt = line.slice(i, i + MAX_EXCERPT);
+        candidates.push({excerpt, clipped: i > 0 || i + excerpt.length < line.length, terms: searchTerms(excerpt)});
+        if (i + excerpt.length >= line.length) break;
+      }
+    }
+    for (const query of queries) {
+      // Common course/website headings count less than matched proper names
+      // or measurements that only occur once. Repetition earns no credit.
+      const frequencies = new Map();
+      const matches = candidates.map(({terms}) => [...terms].filter((term) => {
+        if (!query.has(term)) return false;
+        frequencies.set(term, (frequencies.get(term) || 0) + 1);
+        return true;
+      }));
+      let best = null, score = 0;
+      for (let i = 0; i < candidates.length; i++) {
+        if (matches[i].length < 2) continue;
+        const candidate = candidates[i];
+        const weight = matches[i].reduce((sum, term) => sum + (/^\d+$/.test(term) ? 2 : 1) / Math.sqrt(frequencies.get(term)), 0);
+        const rank = weight * (candidate.excerpt.length < 24 ? .65 : 1);
+        if (rank > score) { best = candidate; score = rank; }
+      }
+      if (best) return {excerpt: best.excerpt, clipped: best.clipped};
+    }
+    return {excerpt: fallback.slice(0, MAX_EXCERPT), clipped: fallback.length > MAX_EXCERPT || truncated};
+  }
 
   function sourceURL(value) {
     const safe = typeof value === "string" && root.StrataLocalTools.safeURL(value);
@@ -35,9 +127,8 @@
     const url = sourceURL(body?.url) || sourceURL(saved?.url);
     const title = (typeof body?.title === "string" ? body.title : typeof saved?.title === "string" ? saved.title : "").trim().slice(0, 300);
     const legacy = typeof tool.result === "string" && tool.result.length <= MAX_RESULT && !tool.result.trimStart().startsWith("{") ? tool.result : "";
-    const excerpt = (typeof body?.text === "string" ? body.text : body ? "" : legacy).replace(/\s+/g, " ").trim();
-    const source = url ? {url, title: title || new URL(url).hostname, excerpt: excerpt.slice(0, MAX_EXCERPT),
-      clipped: excerpt.length > MAX_EXCERPT || body?.truncated === true,
+    const text = typeof body?.text === "string" ? body.text : body ? "" : legacy;
+    const source = url ? {url, title: title || new URL(url).hostname, text, truncated: body?.truncated === true,
       sourceNumber: sourceURL(saved?.url) === url ? saved?.sourceNumber : undefined} : null;
     parsed.set(tool, {result: tool.result, saved, source});
     return source;
@@ -52,7 +143,7 @@
       const number = earlier?.sourceNumber || (Number.isSafeInteger(saved) && saved > 0 && !numbers.has(saved) ? saved : nextNumber);
       const entry = {...source, sourceNumber: number};
       // Link-only legacy records must not replace an available excerpt.
-      const shown = earlier?.excerpt && !entry.excerpt ? earlier : entry;
+      const shown = earlier?.text && !entry.text ? earlier : entry;
       urls.set(shown.url, shown);
       numbers.set(number, shown);
       while (numbers.has(nextNumber)) nextNumber++;
@@ -91,7 +182,7 @@
     row.scrollIntoView({block: "nearest"});
   }
 
-  function decorate(bubble, container, view, tr) {
+  function decorate(bubble, container, view, tr, answer = "") {
     const document = bubble.ownerDocument;
     const records = new Map(view.sources.map((source) => [source.sourceNumber, source]));
     const found = new Map();
@@ -99,16 +190,16 @@
       const walker = document.createTreeWalker(part, 4);
       const nodes = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (node.data.includes("[source:") && !node.parentElement.closest("a, button, code, pre, .math, .katex")) nodes.push(node);
+        if (hasMarker(node.data) && !node.parentElement.closest("a, button, code, pre, .chat-math, .katex")) nodes.push(node);
       }
       for (const node of nodes) {
         let end = 0;
         const fragment = document.createDocumentFragment();
-        for (const match of node.data.matchAll(SOURCE_MARKER)) {
-          const number = Number(match[1]), source = view.catalog.byNumber(number);
+        for (const {start, end: next, number} of proseMarkers(node.data)) {
+          const source = view.catalog.byNumber(number);
           if (!source) continue;
           found.set(number, records.get(number) || source);
-          fragment.append(node.data.slice(end, match.index));
+          fragment.append(node.data.slice(end, start));
           const button = document.createElement("button");
           button.type = "button";
           button.className = "answer-citation";
@@ -117,7 +208,7 @@
           button.setAttribute("aria-label", tr("localTools.showSource", "Show source {n} ({title})", {n: number, title: source.title}));
           button.addEventListener("click", () => show(container, number));
           fragment.append(button);
-          end = match.index + match[0].length;
+          end = next;
         }
         if (end) {
           fragment.append(node.data.slice(end));
@@ -133,12 +224,17 @@
     for (const [number, source] of records) if (!found.has(number)) found.set(number, source);
     container.hidden = !found.size;
     const label = tr("localTools.readSources", "Sources read");
-    const signature = JSON.stringify([label, ...found.values()]);
+    if (!found.size) return;
+    const context = citationContext(answer);
+    const rows = [...found.values()].map(({sourceNumber, url, title, text, truncated}) => ({
+      sourceNumber, url, title, ...selectExcerpt(text, context.clauses.get(sourceNumber), context.content, truncated),
+    }));
+    const signature = JSON.stringify([label, ...rows]);
     if (container._sourceSignature === signature) return;
     container._sourceSignature = signature;
     const summary = document.createElement("summary"), list = document.createElement("ul");
     summary.textContent = label;
-    for (const {sourceNumber, url, title, excerpt, clipped} of found.values()) {
+    for (const {sourceNumber, url, title, excerpt, clipped} of rows) {
       const row = document.createElement("li"), link = document.createElement("a");
       row.dataset.sourceId = String(sourceNumber);
       link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
@@ -154,7 +250,7 @@
     container.replaceChildren(summary, list);
   }
 
-  const api = {create, forReply, annotate, decorate, kind};
+  const api = {create, forReply, annotate, decorate, kind, hasMarker, selectExcerpt};
   root.StrataCitations = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

@@ -2783,8 +2783,8 @@ function updateAssistant(el, m, streaming, citationView = null) {
   }
   const evidence = el.querySelector(".answer-evidence");
   if (!streaming && evidence && typeof StrataCitations !== "undefined") {
-    if ((m.text || "").includes("[source:") || (m.tools || []).some((tool) => StrataCitations.kind(tool) === "evidence")) {
-      StrataCitations.decorate(bubble, evidence, citationView || StrataCitations.forReply(messages, m), tr);
+    if (StrataCitations.hasMarker(m.text) || (m.tools || []).some((tool) => StrataCitations.kind(tool) === "evidence")) {
+      StrataCitations.decorate(bubble, evidence, citationView || StrataCitations.forReply(messages, m), tr, m.text);
     } else evidence.hidden = true;
   }
   for (const button of bubble.querySelectorAll("[data-code-copy], [data-preview-toggle], [data-preview-scripts]"))
