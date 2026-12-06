@@ -83,11 +83,12 @@ ENGINE_KEYS += ('backend', 'experimental', 'intel_profile', 'memory_model', 'sin
 ENGINE_KEYS += ('arch', 'layers', 'visits', 'drafting', 'drafter', 'vision_backend')
 ENGINE_KEYS += ('requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')
 ENGINE_KEYS += ('spec', 'mtp_max', 'kv_resident', 'prefill_cap', 'vram_free_mib')
+ENGINE_KEYS += ('os_headroom_bytes',)
 INTEL_ENGINE_KEYS = ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
                      'context_bytes', 'allocation_host_available_bytes', 'allocation_gpu_limit_bytes',
                      'context_bytes_host_visible', 'context_bytes_host_only', 'context_wddm_known',
                      'context_wddm_available_raw', 'context_wddm_headroom', 'context_wddm_usable',
-                     'attention_route', 'prefill_attention_route', 'decode_attention_route')
+                     'attention_route', 'prefill_attention_route', 'decode_attention_route', 'os_headroom_bytes')
 CLOVER_INFO_FLOATS = ('clover_threshold', 'clover_last_threshold', 'clover_preview_ms',
                       'clover_replay_ms', 'clover_select_ms', 'clover_preview_cpu_ms',
                       'clover_accept_ratio', 'clover_accept_delta', 'clover_last_accept_ratio', 'clover_last_accept_delta')
@@ -805,8 +806,12 @@ def exact_length_text(count_fn, paragraph, question, target):
 
 def cache_bytes(info, *, intel_text=False):
     if intel_text:
+        # Qwen4 reports the resident Expert allocation inside the shared UMA arena.
+        # Preserve that native INFO, but keep the separate-cache column unavailable.
+        qwen4_arena = info.get('arch') == qwen4_runtime.ARCH and info.get('device_id') == 0xB082
+        reports_cache_bytes = info.get('expert_cache_bytes') is not None or info.get('expert_cache_mib') is not None
         if (info.get('backend') != 'sycl' or info.get('memory_model') != 'uma' or
-                info.get('expert_cache_bytes') is not None or info.get('expert_cache_mib') is not None):
+                (reports_cache_bytes and not qwen4_arena)):
             raise ValueError('Intel UMA has no separately reported Expert cache; do not substitute arena or RAM usage')
         return None
     value = info.get('expert_cache_bytes')

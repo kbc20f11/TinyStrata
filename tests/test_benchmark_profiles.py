@@ -861,6 +861,20 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
 
 
 class IntelApplicationBenchmarkTests(unittest.TestCase):
+    def test_qwen4_uma_expert_allocation_remains_available_as_native_info(self):
+        engine = bench.engine_snapshot(dict(backend='sycl', memory_model='uma', arch='qwen4exp', device_id=0xB082,
+                                           expert_cache_mib=13520, expert_slots=10240, os_headroom_bytes=1073741824))
+        run = {'complete': True, 'records': [], 'startup_engine': engine, 'after_16k_engine': engine}
+        self.assertIsNone(bench.cache_bytes(engine, intel_text=True))
+        cache = bench.aggregate_model([run], intel_text=True)['expert_cache']
+        self.assertEqual(cache['startup_engine'], [None])
+        self.assertEqual(engine['expert_cache_mib'], 13520)
+        self.assertEqual(engine['expert_slots'], 10240)
+        self.assertEqual(bench.intel_measurement({'engine': engine})['os_headroom_bytes'], 1073741824)
+        for invalid in (dict(engine, arch='qwen35moe'), dict(engine, device_id=0xE20B)):
+            with self.assertRaises(ValueError):
+                bench.cache_bytes(invalid, intel_text=True)
+
     def test_qwen4_startup_records_budget_and_allocated_context_separately(self):
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / 'engine.log'
