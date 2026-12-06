@@ -64,6 +64,27 @@ class Qwen4RuntimeTest(unittest.TestCase):
         self.assertIn("--no-kv-grow", args)
         self.assertEqual(child_env(cfg)["STRATA_KV_GROW"], "0")
 
+    def test_manual_expert_placement_sets_the_native_cache_ceiling(self):
+        cases = (({}, None), ({"expert_gpu_count": 0}, "0"),
+                 ({"expert_gpu_count": 8193}, "8193"), ({"expert_gpu_count": 10240}, "10240"),
+                 ({"expert_gpu_percent": 30}, "3072"))
+        for backend in ("cuda", "hip"):
+            for override, expected in cases:
+                with self.subTest(backend=backend, override=override):
+                    cfg = {**self.config(), "backend": backend, **override}
+                    validate(cfg, allow_uninstalled=True)
+                    with patch("serve.qwen4_runtime._device", return_value=None), \
+                         patch("serve.qwen4_runtime._hip_device", return_value={}):
+                        args = engine_args(cfg)
+                    self.assertEqual(args[args.index("--expert-cache") + 1], "auto")
+                    if expected is None:
+                        self.assertNotIn("--expert-cache-max-slots", args)
+                    else:
+                        self.assertEqual(args[args.index("--expert-cache-max-slots") + 1], expected)
+        for invalid in (-1, 10241, True, 8.0):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Qwen4 Expert count"):
+                validate({**self.config(), "expert_gpu_count": invalid}, allow_uninstalled=True)
+
     def test_windows_hip_gate_reads_the_visible_rdna4_device(self):
         with tempfile.TemporaryDirectory() as folder:
             executable = Path(folder) / "tinystrata-qwen4.exe"

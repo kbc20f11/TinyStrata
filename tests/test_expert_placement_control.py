@@ -324,6 +324,39 @@ class PlacementTests(unittest.TestCase):
             self.svc.engine.loaded = False
             self.assertEqual(self.control.expert_placement()['placement']['count_step'], 40)
 
+    def test_qwen4_uses_single_slot_controls_and_reports_native_residency(self):
+        cfg = {**self.profiles.get(MODEL).config, 'arch': 'qwen4exp'}
+        self.profiles.update(MODEL, cfg)
+        self.svc.engine.info = {'kv_grow': 1, 'experts': 10240, 'expert_slots': 10240}
+        self.candidate_native_info = {'kv_grow': 1, 'experts': 10240, 'expert_slots': 8100}
+        sizes = {'total_expert_bytes': 14176747520, 'expert_total': 10240, 'experts_per_layer': 256}
+        # The Qwen4 engine reports its total as "experts" in READY.
+        def activate(bundle):
+            count = bundle.config.get('expert_gpu_count')
+            bundle.engine.info.pop('expert_total')
+            bundle.engine.info.update(expert_cache_max_slots=-1 if count is None else count)
+            bundle.engine.restart(tries=1)
+
+        with mock.patch('serve.model_switch.expert_geometry', return_value=sizes), \
+             mock.patch.object(self.control, '_activate', side_effect=activate):
+            old_engine = self.http()[1]['placement']
+            self.assertFalse(old_engine['supported'])
+            self.assertEqual(self.http('POST', {'model': MODEL, 'gpu_experts': 8193})[0], 400)
+            self.control._prepare.assert_not_called()
+            self.svc.engine.info['expert_cache_max_slots'] = -1
+            before = self.http()[1]['placement']
+            self.assertTrue(before['supported'])
+            self.assertEqual((before['count_step'], before['expert_total'], before['expert_slots']), (1, 10240, 10240))
+            result = self.apply_count(8193)
+            self.assertEqual(result['operation']['state'], 'ready')
+            self.assertEqual(result['placement']['gpu_experts'], 8193)
+            self.assertEqual(result['placement']['expert_slots'], 8100)
+            self.assertIsNone(result['placement']['expert_vram_gib'])
+            self.assertEqual(self.control._prepare.call_count, 1)
+            self.assertEqual(self.profiles.get(MODEL).config['expert_gpu_count'], 8193)
+            self.assertTrue(self.apply_count(None)['placement']['auto'])
+            self.assertNotIn('expert_gpu_count', self.profiles.get(MODEL).config)
+
     def test_count_zero_full_and_auto_have_distinct_persisted_descriptors(self):
         self.svc.engine.info['kv_grow'] = 1
         value = self.apply_count(0)['placement']

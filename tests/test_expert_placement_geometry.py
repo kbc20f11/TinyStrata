@@ -202,6 +202,20 @@ class ExpertGeometryTests(unittest.TestCase):
             self.assertEqual(E.geometry({})["expert_total"], 8)
             reader.assert_called_once_with(Path(__file__))
 
+    def test_qwen4_counts_the_native_pack_without_mtp_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = Path(folder) / "native_experts.txt"
+            rows = [f"{layer} 18 21 0 {257 if layer == 0 else 256} 0 0 0" for layer in range(40)]
+            layout.write_text("# strata native experts v3\n" + "\n".join(rows), encoding="utf-8")
+            cfg = {"arch": "qwen4exp", "qwen4_pack": folder}
+            with patch.object(E, "model_path", return_value=Path(__file__)), patch.object(E, "GGUFFile") as reader:
+                self.assertEqual(E.geometry(cfg), {"total_expert_bytes": (512 + 39 * 256) * 256,
+                                                   "expert_total": 10240, "experts_per_layer": 256})
+                reader.assert_not_called()
+                layout.write_text("\n".join(rows[:-1]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "all routed layers"):
+                    E.geometry(cfg)
+
     def test_missing_model_and_wrong_config_rejected(self):
         with self.assertRaises(ValueError):
             E.geometry({})

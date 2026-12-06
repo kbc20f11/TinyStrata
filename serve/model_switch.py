@@ -13,6 +13,7 @@ import time
 from serve.model_profiles import ModelProfiles
 from serve import config as engine_config
 from serve import intel_memory_reserve
+from serve import qwen4_runtime as qwen4
 from serve.expert_placement import geometry as expert_geometry
 from serve.tinyconfig import automatic_experts
 from serve import thinking as thinking_api
@@ -455,7 +456,10 @@ class ModelSwitcher:
             percent = self._placement_percent(choice)
             count = total * percent // (100 * step) * step if percent is not None else None
         requested_bytes = round(total_bytes * count / total) if count is not None else None
-        budget = requested_bytes / 2 ** 30 if count not in (None, total) else None
+        # Qwen4's globally ranked cache takes a count ceiling. Its mixed-size
+        # slots and automatic VRAM reserve are resolved by the native engine.
+        budget = (requested_bytes / 2 ** 30
+                  if original.get('arch') != qwen4.ARCH and count not in (None, total) else None)
         slots = None
         # A GiB budget includes a permanent staging pair on some Qwen paths.
         # Fixed slots express the requested Expert count directly, while VMM
@@ -513,12 +517,15 @@ class ModelSwitcher:
             if not self._busy and self.svc.loaded():
                 info = getattr(self.svc.engine, 'info', {}) or {}
                 try:
-                    observed_total, observed_slots = int(info['expert_total']), int(info['expert_slots'])
+                    observed_total = int(info.get('expert_total', info.get('experts')))
+                    observed_slots = int(info['expert_slots'])
                     if observed_total > 0 and 0 <= observed_slots <= observed_total:
                         total, slots = observed_total, observed_slots
                         actual = 100 * slots / total
                 except (KeyError, TypeError, ValueError, OverflowError):
                     pass
+                if cfg.get('arch') == qwen4.ARCH and 'expert_cache_max_slots' not in info:
+                    error = error or 'Update the Qwen4 engine to change Expert placement'
             controlled = percent is not None or cfg.get('expert_gpu_count') is not None
             requested_bytes = (round(total_bytes * requested_count / sizes['expert_total'])
                                if total_bytes is not None and requested_count is not None
@@ -534,7 +541,7 @@ class ModelSwitcher:
                     'expert_vram_gib': budget if explicit else None, 'total_expert_bytes': total_bytes,
                     'requested_expert_bytes': requested_bytes, 'actual_percent': actual,
                     'expert_slots': slots, 'expert_total': total, 'pending': deepcopy(self._placement_pending),
-                    'supported': total_bytes is not None and total_bytes > 0, 'error': error},
+                    'supported': error is None and total_bytes is not None and total_bytes > 0, 'error': error},
                     'operation': self.status()}
 
     def start_expert_placement(self, model, gpu_percent) -> dict:
@@ -648,8 +655,10 @@ class ModelSwitcher:
             total_bytes = sizes['total_expert_bytes']
             if not isinstance(total_bytes, int) or total_bytes <= 0:
                 raise ValueError('the model routed-expert size is unavailable')
-            cfg, public = self._placement_configuration(profile.config, choice, sizes,
-                                                         getattr(self.svc.engine, 'info', {}) or {}, mode=mode)
+            info = getattr(self.svc.engine, 'info', {}) or {}
+            if profile.config.get('arch') == qwen4.ARCH and self.svc.loaded() and 'expert_cache_max_slots' not in info:
+                raise ModelControlError(400, 'Update the Qwen4 engine to change Expert placement')
+            cfg, public = self._placement_configuration(profile.config, choice, sizes, info, mode=mode)
             if cfg == profile.config:
                 return self.expert_placement()
             previous_content = profile.path.read_bytes() if profile.path.is_file() else None
@@ -850,7 +859,16 @@ class ModelSwitcher:
         self.profiles.update(profile.id, profile.config)
 
     def _adjust_placement_bundle(self, bundle, change):
-        if change is None or change.geometry is None or change.public['gpu_experts'] in (None, 0, change.geometry['expert_total']):
+        if change is None or change.geometry is None:
+            return bundle
+        count = change.public['gpu_experts']
+        if bundle.config.get('arch') == qwen4.ARCH:
+            info = bundle.engine.info
+            if (info.get('expert_cache_max_slots') != (-1 if count is None else count)
+                    or count is not None and not 0 <= info.get('expert_slots', -1) <= count):
+                raise ValueError('The Qwen4 engine did not apply the requested Expert placement')
+            return bundle
+        if count in (None, 0, change.geometry['expert_total']):
             return bundle
         # A cold/unloaded API may not yet know whether this device supports
         # VMM. Once READY reports the capability, use fixed slots when safe.

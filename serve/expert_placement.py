@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import struct
 
+from serve import qwen4_runtime as qwen4
 from serve.gguf_reader import BLOCK_GEOMETRY, GGUFFile
 from serve.model_setup import model_path
 
@@ -279,6 +280,28 @@ def _cached_geometry(signatures, arch, mtp, backend, hip_transcode):
     return tuple(result[key] for key in ("total_expert_bytes", "expert_total", "experts_per_layer"))
 
 
+def _qwen4_geometry(cfg):
+    pack = cfg.get("qwen4_pack")
+    if not pack:
+        raise ValueError("The Qwen4 Expert pack is not available")
+    layout = Path(pack) / "native_experts.txt"
+    with layout.open(encoding="utf-8") as file:
+        data = file.read(64 * 1024 + 1)
+    if len(data) > 64 * 1024:
+        raise ValueError("Invalid Qwen4 Expert pack layout")
+    rows = [line.split() for line in data.splitlines() if line.strip() and not line.startswith("#")]
+    if len(rows) != qwen4.EXPERT_LAYERS:
+        raise ValueError("The Qwen4 Expert pack does not contain all routed layers")
+    packed_bytes = 0
+    for layer, row in enumerate(rows):
+        if len(row) < 5 or int(row[0]) != layer or int(row[4]) <= 0:
+            raise ValueError("Invalid Qwen4 Expert pack layer")
+        # The native ranked cache aligns each prepared layer's blob to 256 bytes.
+        packed_bytes += (int(row[4]) + 255) // 256 * 256
+    return {"total_expert_bytes": packed_bytes * qwen4.EXPERTS_PER_LAYER,
+            "expert_total": qwen4.EXPERT_TOTAL, "experts_per_layer": qwen4.EXPERTS_PER_LAYER}
+
+
 def geometry(cfg):
     """Full native cache budget and Expert count, using only local GGUF headers.
 
@@ -296,6 +319,8 @@ def geometry(cfg):
         path = model_path(cfg)
         if path is None or not path.is_file():
             raise ValueError("The configured GGUF model is not available")
+        if cfg.get("arch") == qwen4.ARCH:
+            return _qwen4_geometry(cfg)
         args = cfg.get("args", [])
         mtp = str(args[args.index("--mtp") + 1]) if "--mtp" in args[:-1] else "0"
         arch, backend = cfg.get("arch"), cfg.get("backend", "cuda")

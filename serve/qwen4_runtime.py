@@ -14,6 +14,9 @@ CUDA_CAPABILITIES = {(8, 6), (8, 9), (12, 0)}
 HIP_CAPABILITY = [12, 0]  # HIP reports the same major/minor for gfx1200 and gfx1201.
 BACKENDS = ("cuda", "hip")
 CONTEXT_LIMIT = 262144
+EXPERT_LAYERS = 40
+EXPERTS_PER_LAYER = 256
+EXPERT_TOTAL = EXPERT_LAYERS * EXPERTS_PER_LAYER
 MTP_MAX_DEPTH = 3
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 MTP_SHORTLIST = "draft_vocab.bin"
@@ -148,6 +151,20 @@ def mtp_pack(cfg: dict, *, allow_uninstalled: bool = False) -> Path | None:
     return pack.resolve()
 
 
+def expert_cache_limit(cfg: dict) -> int | None:
+    if 'expert_gpu_count' in cfg:
+        count = cfg['expert_gpu_count']
+        if count is not None and (type(count) is not int or not 0 <= count <= EXPERT_TOTAL):
+            raise ValueError(f"Qwen4 Expert count must be 0 through {EXPERT_TOTAL}")
+        return count
+    percent = cfg.get('expert_gpu_percent')
+    if percent is None:
+        return None
+    if type(percent) is not int or not 0 <= percent <= 100 or percent % 10:
+        raise ValueError("Qwen4 Expert percentage must be 0 through 100 in steps of 10")
+    return EXPERT_TOTAL * percent // 100
+
+
 def engine_args(cfg: dict) -> list[str]:
     args = cfg["args"]
     # These paths are populated after the model bundle and derived pack are verified.
@@ -172,6 +189,8 @@ def engine_args(cfg: dict) -> list[str]:
                "--prefill", str(chunk),
                "--expert-cache", "auto", "--spec", window, "--suffix-draft", "0", "--lookup-chain", "0",
                "--ple-io", "direct", "--eos-ids", "248044,248046"]
+    if (limit := expert_cache_limit(cfg)) is not None:
+        command += ["--expert-cache-max-slots", str(limit)]
     if draft := mtp_pack(cfg):
         command += ["--mtp", str(draft), "--mtp-max-t", window, "--mtp-hnorm", "stream"]
         if mtp_q4_head(cfg):
