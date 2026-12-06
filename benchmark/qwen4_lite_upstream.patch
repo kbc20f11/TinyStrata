@@ -203,7 +203,7 @@ index 2479c2179..033b9d982 100644
                      // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
                      const bool f32_inject = hc_q8_inject_env() && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index cb4752323..a2f51b78b 100644
+index cb47523..3fe2643 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
 @@ -905,6 +905,7 @@
@@ -314,8 +314,11 @@ index cb4752323..a2f51b78b 100644
              const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard);
              if (used + b > cap) break;
              used += b;
-@@ -11660,6 +11703,16 @@
+@@ -11658,8 +11701,19 @@
+         int64_t step = 8192;              // the K/V grows in whole steps of cells
+         int64_t cells = 0;                // what every K/V pool holds now
          std::vector<strata::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
++        std::vector<std::pair<int32_t, int32_t>> moved_slots;   // (loaned front slot, larger tail slot)
          int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
      } kvg;
 +    const char* q4_free_first = std::getenv("TINYSTRATA_Q4_KV_FREE_FIRST");
@@ -331,7 +334,7 @@ index cb4752323..a2f51b78b 100644
      // Pools made elastic at session init map only their first cells, so they grow whenever the session is elastic: a
      // cache that cannot give slots (no VMM range, residency table or expert source, or a top at or under the floor)
      // only means the K/V grows from new VRAM (kv_grow_rules.hpp).  Before, such a start left the pools at their first
-@@ -11673,6 +11726,8 @@
+@@ -11673,6 +11727,8 @@
          if (!kvg.on) return;
          kvg.top = kvg.lo = top;
          kvg.cells = strata::core::qsa_kv_elastic_cells();
@@ -340,7 +343,7 @@ index cb4752323..a2f51b78b 100644
          if (const char* v = std::getenv("STRATA_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
          if (!kvg.from_cache) return;
          // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
-@@ -11689,13 +11744,35 @@
+@@ -11689,13 +11745,35 @@
      auto kvg_ensure = [&](int64_t cells, const std::function<void()>& quiesce) -> bool {
          if (!kvg.on || cells <= kvg.cells) return true;
          const int64_t target = strata::core::kv_grow_target(cells, kvg.step, o.max_context);
@@ -378,7 +381,17 @@ index cb4752323..a2f51b78b 100644
              strata::core::VmmRange& r = *xcache.vmm_range();
              const uint64_t G = strata::core::vmm_granularity();
              std::vector<int32_t> owner;   // slot -> residency index
-@@ -11772,14 +11849,7 @@
+@@ -11746,6 +11824,9 @@
+                             cold.pop_back();
+                             host_res[(size_t) oi] = vs;
+                             host_res[(size_t) vi] = strata::core::kNotResident;
++                            if (xcache.slot_offset(vs + 1) - xcache.slot_offset(vs) >
++                                xcache.slot_offset(kvg.lo + 1) - xcache.slot_offset(kvg.lo))
++                                kvg.moved_slots.emplace_back((int32_t) kvg.lo, vs);
+                             ++moved;
+                         }
+                     }
+@@ -11772,14 +11853,7 @@
                  return false;
              }
          }
@@ -394,7 +407,7 @@ index cb4752323..a2f51b78b 100644
          // STRATA_PARK_VRAM_MIB: the parked conversations' VRAM copies of their K/V give way to the K/V itself
          if (!ok && strata::core::conversation_park_vram_release_all() > 0) {
              (void) cudaGetLastError();
-@@ -11793,10 +11863,12 @@
+@@ -11793,10 +11867,12 @@
                       (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
                       (long long) gave, (long long) moved, (long long) (kvg.lo + (xcache.slots() - kvg.top)),
                       (long long) xcache.slots(),
@@ -408,15 +421,115 @@ index cb4752323..a2f51b78b 100644
          return ok;
      };
      // A request that needs far fewer cells than the K/V holds gives the rest back: the slots refill with the
-@@ -11868,6 +11940,7 @@
+@@ -11835,28 +11911,80 @@
+             if (!all) break;
+             ++kvg.lo;
+         }
+-        // the refills on one stream and one sync (a blocking copy each was a driver round trip per expert)
+         const auto& lay = strata::kernels::cpu::expert_layout();
++        const auto slot_room = [&](int32_t s) { return xcache.slot_offset(s + 1) - xcache.slot_offset(s); };
++        std::vector<int32_t> refill_slots;
++        std::vector<uint8_t> restored_front((size_t) (kvg.lo - lo0), 0);
++        int64_t moved_back = 0;
++        if (lo0 < kvg.lo && !kvg.moved_slots.empty()) {
++            std::vector<int32_t> owner((size_t) xcache.slots(), -1);
++            for (size_t i = 0; i < host_res.size(); ++i)
++                if (host_res[i] >= 0 && host_res[i] < xcache.slots()) owner[(size_t) host_res[i]] = (int32_t) i;
++            // Restore the current tail occupant. The adaptive tier may have replaced the original Expert.
++            std::vector<std::pair<int32_t, int32_t>> restored;   // (Expert, reclaimed front slot)
++            for (auto it = kvg.moved_slots.rbegin(); it != kvg.moved_slots.rend(); ++it) {
++                const auto [front, tail] = *it;
++                if (front < lo0 || front >= kvg.lo || restored_front[(size_t) (front - lo0)]) continue;
++                const int32_t expert = owner[(size_t) tail];
++                if (expert < 0) continue;
++                const int64_t layer = expert / g.n_expert;
++                const uint64_t bytes = lay.blob_bytes(layer);
++                if (!strata::core::kv_trim_should_undo_move(slot_room(front), slot_room(tail), bytes)) continue;
++                nib::guard_raw(layer, "the elastic K/V's move undo (kvg_trim)");
++                const cudaError_t status = cudaMemcpyAsync(xcache.device_slot(front), xcache.device_slot(tail),
++                                                           (size_t) bytes, cudaMemcpyDeviceToDevice, nullptr);
++                if (status != cudaSuccess) {
++                    (void) cudaDeviceSynchronize();
++                    std::fprintf(stderr, "strata: restoring moved experts failed: %s\n", cudaGetErrorString(status));
++                    return false;
++                }
++                restored.emplace_back(expert, front);
++                restored_front[(size_t) (front - lo0)] = 1;
++                refill_slots.push_back(tail);
++                owner[(size_t) tail] = -1;
++            }
++            if (!restored.empty()) {
++                const cudaError_t status = cudaDeviceSynchronize();
++                if (status != cudaSuccess) {
++                    std::fprintf(stderr, "strata: restoring moved experts failed: %s\n", cudaGetErrorString(status));
++                    return false;
++                }
++                for (const auto& [expert, front] : restored) host_res[(size_t) expert] = front;
++                moved_back = (int64_t) restored.size();
++            }
++            kvg.moved_slots.erase(std::remove_if(kvg.moved_slots.begin(), kvg.moved_slots.end(), [&](const auto& move) {
++                return move.first >= lo0 && move.first < kvg.lo;
++            }), kvg.moved_slots.end());
++        }
++        for (int64_t s = lo0; s < kvg.lo; ++s)
++            if (!restored_front[(size_t) (s - lo0)]) refill_slots.push_back((int32_t) s);
++        // Fill smaller slots first. An Expert skipped there can still fit in a later, larger slot.
++        std::stable_sort(refill_slots.begin(), refill_slots.end(),
++                         [&](int32_t a, int32_t b) { return slot_room(a) < slot_room(b); });
+         std::vector<std::pair<size_t, int32_t>> filled;   // (residency index, slot), resident once the copies landed
+-        size_t pi = 0;
+-        for (int64_t s = lo0; s < kvg.lo; ++s) {
+-            const uint64_t room = xcache.slot_offset(s + 1) - xcache.slot_offset(s);
+-            for (; pi < profile.size(); ++pi) {
+-                const int32_t l = profile[pi].first, e = profile[pi].second;
++        std::vector<uint8_t> queued(host_res.size(), 0);
++        for (const int32_t s : refill_slots) {
++            const uint64_t room = slot_room(s);
++            for (const auto& [l, e] : profile) {
+                 const size_t i = (size_t) l * (size_t) g.n_expert + (size_t) e;
+-                if (host_res[i] >= 0 || lay.blob_bytes(l) > room) continue;
++                if (host_res[i] >= 0 || queued[i] || lay.blob_bytes(l) > room) continue;
+                 const uint8_t* b = srcp->blob_stable(l, e);
+                 if (b == nullptr) continue;
+                 nib::guard_raw(l, "the elastic K/V's refill (kvg_trim)");
+-                cudaMemcpyAsync(xcache.device_slot((int32_t) s), b, (size_t) lay.blob_bytes(l), cudaMemcpyHostToDevice,
+-                                nullptr);
+-                filled.emplace_back(i, (int32_t) s);
+-                ++pi;
++                const cudaError_t status = cudaMemcpyAsync(xcache.device_slot(s), b, (size_t) lay.blob_bytes(l),
++                                                           cudaMemcpyHostToDevice, nullptr);
++                if (status != cudaSuccess) {
++                    (void) cudaDeviceSynchronize();
++                    std::fprintf(stderr, "strata: refilling the expert cache failed: %s\n", cudaGetErrorString(status));
++                    return false;
++                }
++                queued[i] = 1;
++                filled.emplace_back(i, s);
+                 break;
+             }
+         }
+-        if (cudaDeviceSynchronize() != cudaSuccess) {
+-            std::fprintf(stderr, "strata: refilling the expert cache failed: %s\n", cudaGetErrorString(cudaGetLastError()));
++        if (const cudaError_t status = cudaDeviceSynchronize(); status != cudaSuccess) {
++            std::fprintf(stderr, "strata: refilling the expert cache failed: %s\n", cudaGetErrorString(status));
+             return false;
+         }
+         for (const auto& [i, s] : filled) host_res[i] = s;
+@@ -11866,8 +11994,11 @@
+         for (const strata::core::VmmChunk h : kvg.spare) strata::core::vmm_chunk_free(h);   // new ones, if any
+         kvg.spare.clear();
          ++kvg.trims;
-         std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
-                              "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
+-        std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
+-                             "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
++        std::fprintf(stderr, "strata: K/V trimmed to %lld cells; %lld slots back to the expert cache "
++                             "(%lld moves undone, %lld experts refilled from the profile)\n",
++                     (long long) kvg.cells, (long long) (kvg.lo - lo0), (long long) moved_back,
++                     (long long) filled.size());
 +        kvg_info();
          return true;
      };
      // ---- the resident RAM mode (--resident-experts / --resident-cpu-experts): the experts the GPU cache does not
-@@ -14913,12 +14986,13 @@
+@@ -14913,12 +15044,13 @@
              for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
              // E-9: batched through the prompt path when it can (a layer split: only with STRATA_SPLIT_MTP_BATCH=1)
              bool batched = false;
@@ -432,7 +545,7 @@ index cb4752323..a2f51b78b 100644
                  if (multi_gpu) {   // once per process: what this env did
                      static bool said = false;
                      if (!said && (batched || (e.empty() && why != nullptr))) {
-@@ -14932,7 +15006,8 @@
+@@ -14932,7 +15064,8 @@
                      }
                  }
              }
@@ -442,7 +555,22 @@ index cb4752323..a2f51b78b 100644
  #if defined(STRATA_HAVE_DFLASH2)
              if (use_df2) {
                  std::vector<int32_t> tk((size_t) T);
-@@ -16362,6 +16437,12 @@
+@@ -16165,6 +16298,14 @@
+                 if (!l.empty() && l.back() == '\r') l.pop_back();
+                 if (l == "STOP") { st->stop_req.store(true); g_prompt_stop_req.store(true); continue; }
+                 std::lock_guard<std::mutex> lk(st->mu);
++                // a STOP read before this request's line is stale; one read after it is for it.  Cleared here, in
++                // order: the main loop cleared it only after popping the line (and a profile save, a VRAM query), so
++                // a STOP the server sent in between was lost and the request ran to max_new.  A BGEN is not cleared
++                // here: in --batch it can be queued while another slot's admission is being stopped
++                if (l.rfind("GEN ", 0) == 0 || l.rfind("GENI ", 0) == 0) {
++                    st->stop_req.store(false);
++                    g_prompt_stop_req.store(false);
++                }
+                 st->lines.push_back(std::move(l));
+                 st->cv.notify_one();
+             }
+@@ -16362,6 +16503,12 @@
                                         " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
                                         " batch_groups=" + std::to_string(o.batch_groups) +
                                         " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
@@ -455,7 +583,7 @@ index cb4752323..a2f51b78b 100644
              if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
                  auto& M = strata::core::manifest::instance();
                  M.engine("version", STRATA_VERSION);
-@@ -17168,7 +17249,7 @@
+@@ -17168,7 +17315,7 @@
                      !strata::core::conversation_kv_restore(image, mtp.kv_state(), draft_geometry, upto, false, e) ||
                      cudaDeviceSynchronize() != cudaSuccess)
                      return false;
@@ -464,7 +592,30 @@ index cb4752323..a2f51b78b 100644
              }
              return true;
          };
-@@ -20299,7 +20380,7 @@
+@@ -18699,8 +18846,20 @@
+                     }
+                 }
+             }
+-            stop_req.store(false);   // a STOP that arrived between requests is stale
+-            g_prompt_stop_req.store(false);   // the prompt read's cancel flag resets with it (#962/#3675)
++            // a STOP that arrived between requests is stale.  A GEN / GENI line had it cleared as it was queued (one
++            // sent after it is for it); a BGEN (admit_slot set) and every other line are cleared here as before, unless
++            // a GEN / GENI already waits behind this line (SAVE, GEN, STOP all read before SAVE is handled): its STOP is
++            // then in the flags.  Checked and cleared under the reader's lock, so a GEN it queues now is seen or comes after
++            {
++                std::lock_guard<std::mutex> lk(in_mu);
++                bool gen_waits = false;
++                for (const std::string& q : in_lines)
++                    if (q.rfind("GEN ", 0) == 0 || q.rfind("GENI ", 0) == 0) { gen_waits = true; break; }
++                if (!gen_waits && (admit_slot >= 0 || (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0))) {
++                    stop_req.store(false);
++                    g_prompt_stop_req.store(false);   // the prompt read's cancel flag resets with it (#962/#3675)
++                }
++            }
+             err.clear();
+             // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
+             // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
+@@ -20299,7 +20458,7 @@
              if (use_mtp && resume > 0 && reread_to <= 0) mtp.kv_restore(resume);
              tr("request", n, geni ? 1 : 0);
              req_times = ReqTimes{};
@@ -473,7 +624,7 @@ index cb4752323..a2f51b78b 100644
              // KVA: the draft layer's first real cell for the state this request continues from (0 for a cold read - the
              // first segment raises it if KVA approximates it - and for any state no KVA read produced)
              if (use_mtp && mtp.cell_floor_enabled())
-@@ -20601,7 +20682,9 @@
+@@ -20601,7 +20760,9 @@
                      }();
                      if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
                          return false;
@@ -484,7 +635,7 @@ index cb4752323..a2f51b78b 100644
  #if defined(STRATA_HAVE_DFLASH2)
                      if (use_df2) {
                          const float* tp = df2_win_taps((int) T, e);
-@@ -21560,8 +21643,17 @@
+@@ -21560,8 +21721,17 @@
              }
              ver.set_sampling(req_sp);
              if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
@@ -504,7 +655,7 @@ index cb4752323..a2f51b78b 100644
                  gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && n_stages == 1 && !multi_gpu && drive.d.remote_count == 0,
                                        o.lookup_chain, o.adapt_swaps, req_pcie_frac != 0.0 || o.pcie_frac_auto, spec_cost || req_df2, S,
                                        req_spec_min_p);
-@@ -22836,11 +22928,13 @@
+@@ -22836,11 +23006,13 @@
                      T = proposal.T; from_sfx = proposal.from_sfx;
                      if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
                  } else {
@@ -520,7 +671,7 @@ index cb4752323..a2f51b78b 100644
                          wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                          wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                          T = strata::spec::choose_window(wr);
-@@ -23216,7 +23310,8 @@
+@@ -23216,7 +23388,8 @@
                      break;
                  }
                  // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
@@ -530,7 +681,7 @@ index cb4752323..a2f51b78b 100644
                      if (adapt_thr.joinable()) adapt_thr.join();
                      std::printf("ERR %s\n", err.c_str());
                      return 1;
-@@ -23276,9 +23371,16 @@
+@@ -23276,9 +23449,16 @@
                  }
  #endif
                  const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -550,7 +701,7 @@ index cb4752323..a2f51b78b 100644
                  {
                      const Clock::time_point tw3 = Clock::now();
                      auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };
-@@ -23710,6 +23812,8 @@
+@@ -23710,6 +23890,8 @@
                  std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
                               (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -559,7 +710,7 @@ index cb4752323..a2f51b78b 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                          "experts_streamed=%lld\n",
                          (long long) produced_n,
-@@ -24281,8 +24385,9 @@
+@@ -24281,8 +24463,9 @@
                  // cell i pairs R_i with the token at i + 1 (every such token is in the prompt)
                  std::vector<int32_t> nxt((size_t) T);
                  for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) o.tokens[(size_t) (p0 + t + 1)];
@@ -571,7 +722,7 @@ index cb4752323..a2f51b78b 100644
              };
          }
  #if defined(STRATA_HAVE_DFLASH2)
-@@ -24681,7 +24786,7 @@
+@@ -24681,7 +24864,7 @@
          const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
          mem_mark("the verifier and the drafter's binding");
          ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
@@ -580,7 +731,7 @@ index cb4752323..a2f51b78b 100644
          ver.set_split(o.spec_split);
          // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
          // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
-@@ -24977,12 +25082,15 @@
+@@ -24977,12 +25160,15 @@
          // generated token and the MTP's first cell); otherwise the token loop already did that.
          bool first_window = native_pack;
          const int S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
@@ -597,7 +748,7 @@ index cb4752323..a2f51b78b 100644
              gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && !multi_gpu && drive.d.remote_count == 0,
                                    o.lookup_chain, o.adapt_swaps, o.pcie_frac != 0.0 || o.pcie_frac_auto,
                                    spec_cost || spec_uses_df2 || !t_cycle.empty() || o.spec_corrupt > 0, o.spec, o.spec_min_p);
-@@ -24992,7 +25100,7 @@
+@@ -24992,7 +25178,7 @@
          strata::core::gated::Packet proposal;
          {   // Non-native prefill already emitted x; draft_first(cell=p-1) samples at p.
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p, o.max_context);
@@ -606,7 +757,7 @@ index cb4752323..a2f51b78b 100644
                  !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), (float) o.spec_min_p,
                                   nullptr, gated_proposal ? &generation : nullptr)) {
                  std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-@@ -25157,7 +25265,8 @@
+@@ -25157,7 +25343,8 @@
  #endif
          retry_round:
              strata::core::progress_at("spec loop: choosing the window", (int64_t) produced.size());
@@ -616,7 +767,7 @@ index cb4752323..a2f51b78b 100644
              policy.set_context(p);
              bool from_sfx = false;
              int sfx_match = 0;
-@@ -25175,14 +25284,16 @@
+@@ -25175,14 +25362,16 @@
              {   // the window rule of the round's ACTIVE source (spec/window_rule.hpp): the MTP chain's cost rule and probabilities do not
                  // govern DFlash2's candidates, though the MTP may stay loaded beside it as the fallback (use_mtp)
                  strata::spec::WindowRuleIn wr;
@@ -635,7 +786,7 @@ index cb4752323..a2f51b78b 100644
              if (o.suffix_draft > 0 && !first_window) {
                  const int k = sfx.propose(o.spec - 1, sbuf.data());
                  sfx_match = sfx.last_match();
-@@ -25360,7 +25471,7 @@
+@@ -25360,7 +25549,7 @@
              }
              generation = {};
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -1738,3 +1889,30 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                      }
                      pt.mark(kPfCombine, cs);
                      if (cpu_fut.valid()) {   // set_cpu_pool: the CPU's rows into Dm's tail, row_sd 1 (s_down is in them)
+diff --git a/engine/include/strata/core/kv_grow_rules.hpp b/engine/include/strata/core/kv_grow_rules.hpp
+index 8fd3ada..22bd96f 100644
+--- a/engine/include/strata/core/kv_grow_rules.hpp
++++ b/engine/include/strata/core/kv_grow_rules.hpp
+@@ -39,1 +39,6 @@
++// Returning an Expert from a wider slot frees that slot for a larger Expert.
++inline bool kv_trim_should_undo_move(uint64_t front_room, uint64_t tail_room, uint64_t expert_bytes) {
++    return tail_room > front_room && expert_bytes > 0 && expert_bytes <= front_room;
++}
++
+ }  // namespace strata::core
+diff --git a/engine/tests/core/kv_grow_rules_test.cpp b/engine/tests/core/kv_grow_rules_test.cpp
+index 727a209..bca1488 100644
+--- a/engine/tests/core/kv_grow_rules_test.cpp
++++ b/engine/tests/core/kv_grow_rules_test.cpp
+@@ -42,6 +42,11 @@
+         CHECK(t >= c && t <= 131072 && t % 8192 == 0);
+     }
+     for (int64_t c = 1; c <= 100000; c += 991) CHECK(kv_grow_target(c, 8192, 100000) >= c);
++    // Reclaim the larger slot without moving uniform, oversized, or empty weights.
++    CHECK(kv_trim_should_undo_move(1024, 1280, 1024));
++    CHECK(!kv_trim_should_undo_move(1024, 1024, 1024));
++    CHECK(!kv_trim_should_undo_move(1024, 1280, 1025));
++    CHECK(!kv_trim_should_undo_move(1024, 1280, 0));
+     if (failed) {
+         std::fprintf(stderr, "kv_grow_rules_test: %d failed\n", failed);
+         return 1;

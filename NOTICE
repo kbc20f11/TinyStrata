@@ -422,3 +422,15 @@ paired Q/K register loads from Niko1221/Strata commit
 4de1074d80516e92e4a540a962f0caff6d3239dc (MIT; Copyright (c) 2026 Niko1221
 and the Strata contributors). TinyStrata uses its 16-key, 32-value-head
 geometry and retains its original FP32 recurrence and reduction order.
+
+The Qwen4 command reader preserves cancellation sent after a queued text
+or image request, adapting Niko1221/Strata commits
+382b1aa238e09df2d7a7a81bdd82e11bc1b64f12 and
+eefe0a547492e028f68b904b775e684df04fc308 (MIT; Copyright (c) 2026
+Niko1221 and the Strata contributors).
+
+The Qwen4 elastic KV cache restores Expert placement across mixed
+quantizations, adapting Niko1221/Strata commits
+5ab8fdbbb7a26513ad1e30f11dc1e61da875dac0 and
+5ebb3a83884af1c4cf037b7d25a19475c4f42ca6 (MIT; Copyright (c) 2026
+Niko1221 and the Strata contributors).
