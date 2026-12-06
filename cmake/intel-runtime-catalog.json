@@ -53,6 +53,16 @@
       "architecture": "panther_lake_xe3",
       "profile": "b390-clover",
       "aot_target": "intel_gpu_ptl_h"
+    },
+    {
+      "vendor_id": 32902,
+      "device_ids": [
+        45186
+      ],
+      "integrated": true,
+      "architecture": "panther_lake_xe3",
+      "profile": "b390-qwen4",
+      "aot_target": "intel_gpu_ptl_h"
     }
   ],
   "bundle": {
