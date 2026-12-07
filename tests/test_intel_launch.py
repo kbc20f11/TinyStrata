@@ -76,6 +76,25 @@ class IntelLaunch(unittest.TestCase):
         self.assertEqual(native[native.index("--short-read") + 1], "32")
         self.assertEqual(self.primary.read_bytes(), self.original_bytes)
 
+    def test_qwen4_mtp_position_override_preserves_legacy_argv(self):
+        with patch("serve.qwen4_runtime.runtime_available", return_value=True):
+            cfg, _ = self.prepare(model_family="qwen4", intel_profile=None)
+        with patch("serve.qwen4_runtime.mtp_pack", return_value=self.root / "mtp"):
+            default = intel_backend.engine_args(cfg, allow_uninstalled=True)
+            self.assertNotIn("--qwen4-mtp-max-position", default)
+            self.assertEqual(default[default.index("--mtp-window") + 1], "2048")
+            for limit in ("2048", "4096", "8192", "16384", "32768"):
+                with self.subTest(limit=limit):
+                    cfg["env"] = {"TINYSTRATA_QWEN4_MTP_MAX_POSITION": limit}
+                    command = intel_backend.engine_args(cfg, allow_uninstalled=True)
+                    self.assertEqual(command, default)
+                    env = intel_backend.runtime_environment(cfg, inherited={})
+                    self.assertEqual(env["TINYSTRATA_QWEN4_MTP_MAX_POSITION"], limit)
+            for invalid in ("8000", "0", "65536", "8192.0"):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "position limit"):
+                    cfg["env"] = {"TINYSTRATA_QWEN4_MTP_MAX_POSITION": invalid}
+                    intel_backend.engine_args(cfg, allow_uninstalled=True)
+
     def test_explicit_other_config_cannot_overwrite_cuda_or_keys(self):
         with self.assertRaisesRegex(ValueError, "separate Intel"):
             self.prepare(config=self.primary)

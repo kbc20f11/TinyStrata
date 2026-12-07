@@ -82,7 +82,7 @@ ENGINE_KEYS += ('backend', 'experimental', 'intel_profile', 'memory_model', 'sin
                 'adapter_luid', 'adapter_node_mask')
 ENGINE_KEYS += ('arch', 'layers', 'visits', 'drafting', 'drafter', 'vision_backend')
 ENGINE_KEYS += ('requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')
-ENGINE_KEYS += ('spec', 'mtp_max', 'kv_resident', 'prefill_cap', 'vram_free_mib')
+ENGINE_KEYS += ('spec', 'mtp_max', 'mtp_position_limit', 'kv_resident', 'prefill_cap', 'vram_free_mib')
 ENGINE_KEYS += ('os_headroom_bytes',)
 INTEL_ENGINE_KEYS = ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
                      'context_bytes', 'allocation_host_available_bytes', 'allocation_gpu_limit_bytes',
@@ -935,7 +935,26 @@ def validate_qwen4_engine(info, health, cfg):
     capacity = info.get('max_context')
     if type(capacity) is not int or not 0 < capacity <= qwen4_runtime.CONTEXT_LIMIT or health.get('max_context') != capacity:
         raise ValueError(f'Unexpected Qwen4 READY context: {capacity!r}')
+    if cfg.get('backend') == 'sycl':
+        qwen4_intel_mtp_position_limit(info)
     return capacity
+
+
+def qwen4_intel_mtp_position_limit(info):
+    limits = qwen4_runtime.INTEL_MTP_POSITION_LIMITS if info['mtp'] else (0,)
+    # The original B390 engine verified text only within a 2,048-position limit.
+    limit = info.get('mtp_position_limit', limits[0])
+    if type(limit) is not int or limit not in limits:
+        raise ValueError(f'Unexpected native Intel Qwen4 MTP position limit: {limit!r}')
+    return limit
+
+
+def qwen4_case_allows_drafts(info, category, prompt_tokens):
+    if not info['mtp'] or category == 'image':
+        return False
+    if info.get('backend') != 'sycl':
+        return category == 'generation'
+    return prompt_tokens + info['mtp_max'] <= qwen4_intel_mtp_position_limit(info)
 
 
 def validate_qwen4_drafts(native, *, allow_drafts):
@@ -1265,6 +1284,8 @@ def render_report(report):
                 .get(mode, ''))
         depth = qwen4_profile.get('resolved_mtp')
         draft = f' Short generation uses MTP{depth}.' if depth else ' Drafting is off.'
+        if depth and (limit := qwen4_profile.get('mtp_position_limit', 0)) > 2048:
+            draft = f' Text generation uses MTP{depth} within the {limit:,}-position limit. Images use causal generation.'
         lines[4:4] = [('Qwen4 uses the managed GPU profile and canonical v3 workloads.' + draft + ' ' + path).rstrip(), '']
     if profile:
         details = (f'Clover profile: {profile["mode"]}, KV {profile["kv"]}, '
@@ -1682,6 +1703,10 @@ def main():
                     elif model == 'qwen4':
                         run['api_identity'] = service.json('/health')
                         context_capacity = validate_qwen4_engine(info, run['api_identity'], cfg)
+                        if options.intel:
+                            position_limit = qwen4_intel_mtp_position_limit(info)
+                            if data.setdefault('mtp_position_limit', position_limit) != position_limit:
+                                raise ValueError('Native Intel Qwen4 MTP position limit changed between runs')
                     elif not options.saved_profile and not intel_route:
                         validate_controlled_engine(info, cfg, application_defaults=application_defaults)
                     observed_kv = info.get('kv')
@@ -1737,8 +1762,12 @@ def main():
                             return
                         validate_native(record['native'], target)
                         if model == 'qwen4':
-                            validate_qwen4_drafts(record['native'], allow_drafts=bool(
-                                qwen4_runtime.mtp_depth(cfg) and category == 'generation'))
+                            native = record['native']
+                            if options.intel and any(qwen4_intel_mtp_position_limit(record[key]) != position_limit
+                                                     for key in ('engine_before', 'engine_after')):
+                                raise ValueError('Native Intel Qwen4 MTP position limit changed during a request')
+                            validate_qwen4_drafts(native, allow_drafts=qwen4_case_allows_drafts(
+                                info, category, native['prompt_total']))
                         if model == 'clover' and self_spec_variant:
                             validate_clover_self_spec(record['engine_after'], clover_profile, after_request=True)
                             native = record['native']
