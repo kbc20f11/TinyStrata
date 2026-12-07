@@ -615,7 +615,7 @@
   "resources.vramMinFree": "空きは最小 {size}",
   "resources.placementReset": "既定に戻す",
   "resources.allocationTitle": "TinyStrataに割り当てるメモリ",
-  "resources.intelMemoryDescription": "増やすと長い会話を扱いやすくなり、ほかのアプリに残るメモリが減ります。",
+  "resources.intelMemoryDescription": "増やすと長い会話を扱いやすくなりますが、ほかのアプリに残るメモリが減ります。",
   "resources.intelMemoryValue": "{n} GB",
   "resources.intelMemoryTotal": "/ 全体 {n} GB",
   "resources.allocationFixed": "固定 {n} GB",
