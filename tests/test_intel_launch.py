@@ -73,8 +73,13 @@ class IntelLaunch(unittest.TestCase):
         self.assertTrue(cfg["model_bootstrap"])
         self.assertEqual(config.value_of(cfg, "mtp"), 1)
         native = intel_backend.engine_args(cfg, allow_uninstalled=True)
+        self.assertEqual(native[native.index("--prefill") + 1], "1024")
         self.assertEqual(native[native.index("--short-read") + 1], "32")
         self.assertEqual(self.primary.read_bytes(), self.original_bytes)
+
+        explicit, _ = config.apply(cfg, {"chunk": 512})
+        native = intel_backend.engine_args(explicit, allow_uninstalled=True)
+        self.assertEqual(native[native.index("--prefill") + 1], "512")
 
     def test_qwen4_mtp_position_override_preserves_legacy_argv(self):
         with patch("serve.qwen4_runtime.runtime_available", return_value=True):
