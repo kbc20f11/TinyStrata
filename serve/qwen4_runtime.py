@@ -254,9 +254,11 @@ def intel_engine_args(cfg: dict, values: dict, context: int | None, chunk: int, 
     from serve.model_setup import QWEN4_EXPERT_PROFILE, QWEN4_SYCL_TRUNK
 
     depth = mtp_depth(cfg)
+    # B390 keeps all Experts resident. Batch ordinary short inputs, and use
+    # the verifier windows for the small tails of resumed conversations.
     command = ["--device", str(values.get("--device", cfg.get("gpu") or 0)),
                "--max-context", "auto" if context is None else str(context),
-               "--prefill", str(chunk), "--kv", "int8", "--ple-io", "direct",
+               "--prefill", str(chunk), "--short-read", "32", "--kv", "int8", "--ple-io", "direct",
                "--spec", str(depth + 1 if depth else 2), "--suffix-draft", "0", "--eos-ids", "248044,248046"]
     pack = cfg.get("qwen4_pack")
     for option, path in (("--native", Path(pack) / QWEN4_SYCL_TRUNK if pack else None), ("--pack", pack),

@@ -72,6 +72,8 @@ class IntelLaunch(unittest.TestCase):
         self.assertEqual(cfg["reasoning_effort"], "high")
         self.assertTrue(cfg["model_bootstrap"])
         self.assertEqual(config.value_of(cfg, "mtp"), 1)
+        native = intel_backend.engine_args(cfg, allow_uninstalled=True)
+        self.assertEqual(native[native.index("--short-read") + 1], "32")
         self.assertEqual(self.primary.read_bytes(), self.original_bytes)
 
     def test_explicit_other_config_cannot_overwrite_cuda_or_keys(self):
