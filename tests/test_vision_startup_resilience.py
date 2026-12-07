@@ -109,6 +109,53 @@ class ReadyProtocol(unittest.TestCase):
                 self.assertIsNone(worker.proc)
                 self.assertTrue(worker.stopped)
 
+    def test_close_reports_a_live_process_and_retains_it_for_retry(self):
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired("vision encoder", 10)
+        worker = self.worker(proc)
+        worker.lock = api.threading.Lock()
+        worker.stopped = False
+        worker._count_pending = None
+
+        with self.assertRaises(api.EngineStuck):
+            worker.close()
+        self.assertIs(worker.proc, proc)
+        proc.kill.assert_called()
+        with mock.patch.object(worker, "_start") as start, self.assertRaises(api.EngineStuck):
+            worker.restart()
+        start.assert_not_called()
+        self.assertIs(worker.proc, proc)
+
+        def exit_process(*, timeout):
+            proc.poll.return_value = 0
+            return 0
+
+        proc.wait.side_effect = exit_process
+        worker.unload()
+        self.assertIsNone(worker.proc)
+        self.assertTrue(worker.stopped)
+        self.assertFalse(worker.alive())
+
+    def test_engine_termination_failures_do_not_mark_it_unloaded(self):
+        engine = object.__new__(api.StrataEngine)
+        proc = engine.proc = mock.Mock()
+        engine.info, engine.pump, engine.log, engine.unloaded = {}, None, None, False
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired("engine", 20)
+        proc.terminate.side_effect = PermissionError("terminate failed")
+        proc.kill.side_effect = PermissionError("kill failed")
+
+        with self.assertRaises(api.EngineStuck):
+            engine.unload()
+        self.assertFalse(engine.unloaded)
+        self.assertIs(engine.proc, proc)
+        proc.kill.assert_called_once()
+        proc.poll.return_value = 0
+        engine.unload()
+        self.assertTrue(engine.unloaded)
+        self.assertIsNone(engine.proc)
+
 
 class FakeVision:
     def __init__(self, events, fail=True, gpu=True):
@@ -156,6 +203,114 @@ def service(vision=None, *, loaded=False, events=None, generation_defaults=None)
 
 
 class ServiceResilience(unittest.TestCase):
+    def test_unload_releases_live_vision_after_the_engine_has_exited(self):
+        events = []
+        vision = FakeVision(events, fail=False)
+        vision.running, vision.elastic = True, True
+        svc = service(vision, events=events)
+        svc.vision_held = True
+
+        self.assertFalse(svc.loaded())
+        with redirect_stdout(StringIO()):
+            self.assertEqual(svc.unload(), "unloaded")
+        self.assertFalse(vision.alive())
+        self.assertFalse(svc.vision_held)
+        self.assertEqual(svc.unload(), "not loaded")
+        self.assertEqual(events, ["vision.unload"])
+
+    def test_waiting_unload_leaves_vision_available_to_queued_work(self):
+        vision = FakeVision([], fail=False)
+        vision.running = True
+        svc = service(vision)
+        svc.status["queued"] = 1
+        self.assertEqual(svc.unload(), "busy")
+        self.assertTrue(vision.alive())
+
+        def release_queue(_seconds):
+            self.assertTrue(vision.alive())
+            svc.status["queued"] = 0
+
+        with mock.patch.object(api.time, "sleep", side_effect=release_queue), redirect_stdout(StringIO()):
+            self.assertEqual(svc.unload_waiting(1), "unloaded")
+        self.assertFalse(vision.alive())
+
+    def test_unload_attempts_vision_cleanup_even_if_the_engine_is_stuck(self):
+        vision = FakeVision([], fail=False)
+        vision.running = True
+        svc = service(vision)
+        svc.vision_held = True
+        # Readiness can already be false while the native process is still alive.
+        svc.engine.proc = SimpleNamespace(poll=lambda: None)
+        with mock.patch.object(svc.engine, "unload", side_effect=api.EngineStuck("engine is still running")) as stop:
+            with self.assertRaisesRegex(api.EngineStuck, "engine is still running"):
+                svc.unload()
+        stop.assert_called_once()
+        self.assertFalse(vision.alive())
+        self.assertFalse(svc.vision_held)
+
+    def test_unload_retries_stopping_vision_even_after_it_reports_unavailable(self):
+        vision = object.__new__(api.Vision)
+        proc = vision.proc = mock.Mock()
+        vision.stopped, vision.elastic = True, False
+        proc.poll.return_value = None
+        svc = service(vision)
+        self.assertFalse(vision.alive())
+        self.assertFalse(svc.vision_held)
+
+        def exit_process(*, timeout):
+            proc.poll.return_value = 0
+            return 0
+
+        proc.wait.side_effect = exit_process
+        with redirect_stdout(StringIO()):
+            self.assertEqual(svc.unload(), "unloaded")
+        self.assertIsNone(vision.proc)
+
+    def test_unload_can_reload_the_engine_and_image_worker(self):
+        events = []
+        vision = FakeVision(events, fail=False)
+        vision.running = True
+        svc = service(vision, loaded=True, events=events)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(svc.unload(), "unloaded")
+            self.assertFalse(svc.loaded())
+            self.assertFalse(vision.alive())
+            self.assertCountEqual(events, ["engine.unload", "vision.unload"])
+            svc.load()
+        self.assertTrue(svc.loaded())
+        self.assertTrue(vision.alive())
+
+    def test_unload_endpoints_return_failure_until_vision_has_stopped(self):
+        for path in ("/unload", "/v1/unload"):
+            with self.subTest(path=path):
+                vision = FakeVision([], fail=False)
+                vision.running = True
+                svc = service(vision, loaded=True)
+                svc.vision_held = True
+                handler = object.__new__(api.make_handler(svc))
+                handler.path = path
+                handler.headers = {"Content-Type": "application/json"}
+                handler.watch_done = None
+                handler._control_body = lambda: True
+                handler._body = lambda: b"{}"
+                handler._json = mock.Mock()
+
+                with mock.patch.object(vision, "unload", side_effect=api.EngineStuck("encoder is still running")):
+                    handler.do_POST()
+                status, response = handler._json.call_args.args
+                self.assertEqual(status, 503)
+                self.assertIn("encoder is still running", response["error"]["message"])
+                self.assertTrue(vision.alive())
+                self.assertTrue(svc.vision_held)
+
+                with redirect_stdout(StringIO()):
+                    handler.do_POST()
+                status, response = handler._json.call_args.args
+                self.assertEqual(status, 200)
+                self.assertEqual(response["status"], "unloaded")
+                self.assertFalse(vision.alive())
+                self.assertFalse(svc.vision_held)
+
     def test_native_inkling_vision_status_follows_loaded_capability(self):
         with tempfile.TemporaryDirectory() as directory:
             projector = Path(directory) / "Inkling-2-Mini-Vision.strata"

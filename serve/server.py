@@ -460,8 +460,34 @@ class SessionRefused(ValueError):
 
 
 class EngineStuck(RuntimeError):
-    """The engine process did not end after QUIT, terminate and kill: the server keeps it (and says so) rather than
-    reporting its GPU and RAM as given back."""
+    """A native model or image process still owns resources after shutdown was attempted."""
+
+
+def owns_live_process(worker) -> bool:
+    proc = getattr(worker, "proc", None)
+    return proc is not None and proc.poll() is None
+
+
+def stop_native_process(proc, name: str, quit_wait: float, kill_wait: float, *, terminate_wait: float = 0):
+    def quit():
+        proc.stdin.write("QUIT\n")
+        proc.stdin.flush()
+        proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown.
+
+    attempts = [(quit, quit_wait)]
+    if terminate_wait:
+        attempts.append((proc.terminate, terminate_wait))
+    attempts.append((proc.kill, kill_wait))
+    for action, timeout in attempts:
+        if proc.poll() is not None:
+            return
+        try:
+            action()
+            proc.wait(timeout=timeout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    if proc.poll() is None:
+        raise EngineStuck(f"{name} is still releasing GPU/RAM; retry unloading after it exits")
 
 
 class GpuBusy(RuntimeError):
@@ -1262,11 +1288,15 @@ class StrataEngine:
                 try:
                     self.__init__(*self.spawn)
                     break
+                except EngineStuck:
+                    raise  # Keep the still-running child's handle and do not start a second engine.
                 except RuntimeError:
-                    try:
-                        self.proc.wait(timeout=60)
-                    except (subprocess.TimeoutExpired, OSError):
-                        pass
+                    if self.proc is not None:
+                        try:
+                            self.proc.wait(timeout=60)
+                        except (subprocess.TimeoutExpired, OSError):
+                            if owns_live_process(self):
+                                raise EngineStuck("Strata is still releasing GPU/RAM; startup cannot be retried yet")
                     if i == tries - 1:
                         raise
                     print(f"[strata] the engine did not start (try {i + 1} of {tries}); again in "
@@ -2359,41 +2389,24 @@ class StrataEngine:
         """End the engine process: QUIT first (the engine frees its memory itself - unpinning tens of GB can take
         a while). Verified sub-4-MiB HIP gets 60 s for QUIT; other paths get 20 s.
         Terminate and kill each retain 20 s. Raises EngineStuck if all three fail."""
-        if self.proc is None:
+        proc = self.proc
+        if proc is None:
             return
+        self.ended = True
+        stop_native_process(proc, "Strata", engine_quit_wait(getattr(self, "info", None)), 20, terminate_wait=20)
+        if self.pump is not None and self.pump.ident is not None:   # a restart can stop before starting it
+            self.pump.join(timeout=2)
         try:
-            if self.proc.poll() is None:
-                try:
-                    self.proc.stdin.write("QUIT\n")
-                    self.proc.stdin.flush()
-                    self.proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown
-                    self.proc.wait(timeout=engine_quit_wait(getattr(self, "info", None)))
-                except (OSError, ValueError, subprocess.TimeoutExpired):
-                    self.proc.terminate()
-                    self.proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            try:
-                self.proc.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                raise EngineStuck("Strata is still releasing GPU/RAM; retry unloading after it exits") from None
+            proc.stdin.close()  # buffered data may flush again after the engine has exited
         except OSError:
             pass
-        finally:
-            if self.proc.poll() is not None:
-                if self.pump is not None and self.pump.ident is not None:   # a restart can stop before starting it
-                    self.pump.join(timeout=2)
-                try:
-                    self.proc.stdin.close()             # buffered data may flush again after the engine has exited
-                except OSError:
-                    pass
-                self.proc.stdout.close()
-                if self.log not in (None, subprocess.DEVNULL):
-                    self.log.close()
-                self.proc = None
-                self.ended = True
-                self.progress, self.last = None, {}
-                self.progress_ms, self.reused = 0, 0
+        if self.pump is None or not self.pump.is_alive():  # An inherited stdout handle can keep its reader blocked.
+            proc.stdout.close()
+        if self.log not in (None, subprocess.DEVNULL):
+            self.log.close()
+        self.proc = None
+        self.progress, self.last = None, {}
+        self.progress_ms, self.reused = 0, 0
 
 
 IMAGE_URL_MAX = 32 << 20        # Maximum image URL response body read into memory.
@@ -2543,12 +2556,14 @@ class Vision:
                 proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-            self.proc, self.stopped = None, True
+            self.stopped = True
+            if proc.poll() is not None:
+                self.proc = None
             # _await_ready killed the timed-out process; that cleanup status is
             # not an encoder failure code. Keep the timeout and its log tail.
             raise RuntimeError(vision_start_error("", log, log_start=log_start, reason=str(e), strays=strays)) from None
         if self._startup_kind(line) != "READY":
-            proc, self.proc = self.proc, None
+            proc = self.proc
             self.stopped = True
             # EOF may reach the reader just before Windows publishes the exit
             # status. Capture the encoder's status before cleanup can replace it
@@ -2565,6 +2580,8 @@ class Vision:
                     proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+            if proc.poll() is not None:
+                self.proc = None
             raise RuntimeError(vision_start_error(line, log, exit_code=code, log_start=log_start, strays=strays))
         self.stopped = False
         self._count_pending = None
@@ -2787,18 +2804,11 @@ class Vision:
     def unload(self):
         """Stop the encoder process (its VRAM or RAM goes back); the encoded images stay cached on disk."""
         self.close()
-        self.stopped = True
 
     def restart(self):
         """Start the encoder again after an unload (or if it died); the cache of encoded images is kept."""
-        if self.proc is not None:
-            try:
-                self.proc.kill()
-            except OSError:
-                pass
-        self.proc = None
-        self.stopped = True
         try:
+            self.close()
             self._start()
         except (RuntimeError, OSError) as error:
             self.startup_error = str(error)
@@ -2982,24 +2992,11 @@ class Vision:
             pass
 
     def close(self):
-        proc, self.proc = self.proc, None
-        if proc is None:
-            self.stopped = True
-            return
-        try:
-            proc.stdin.write("QUIT\n")
-            proc.stdin.flush()
-            proc.wait(timeout=10)
-        except Exception:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=10)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
         self.stopped = True
+        if self.proc is not None:
+            stop_native_process(self.proc, "The image encoder", 10, 10)
+            self.proc = None
+            self._count_pending = None
 
     def shutdown(self):
         """#914: close() for good: the server ends, so the encoder's directory (one ~10 MB .sve per image, on a tmpfs
@@ -4021,6 +4018,8 @@ class Service:
         free0, t0 = self.free_vram_mib(), time.time()
         try:
             v.restart()
+        except EngineStuck:
+            raise
         except (RuntimeError, OSError) as error:
             v.startup_error = str(error)
             if self.vision_held:
@@ -4178,6 +4177,8 @@ class Service:
             print("[strata] starting the vision encoder ...", flush=True)   # the engine sizes its cache
             try:
                 self.vision.restart()
+            except EngineStuck:
+                raise
             except (RuntimeError, OSError) as e:
                 self.vision.startup_error = str(e)
                 print(f"[tinystrata] {self.vision_off_reason()}; continuing with text only", flush=True)
@@ -4285,24 +4286,41 @@ class Service:
             time.sleep(0.25)
 
     def unload(self, idle_for: float | None = None) -> str:
-        """Stop the engine between requests: "unloaded", "not loaded", "busy" (a request is running or waiting, or
+        """Stop the engine and image encoder between requests: "unloaded", "not loaded", "busy" (a request is running or waiting, or
         with idle_for: one ran more recently than that) or "unsupported"."""
         if not hasattr(self.engine, "unload"):
             return "unsupported"
         if not self.fifo.acquire(blocking=False):
             return "busy"
         try:
-            if not self.engine.alive():
-                return "not loaded"
             with self.status_lock:
                 if self.status.get("busy") or self.status.get("queued"):
                     return "busy"
             if idle_for is not None and time.time() - (self.last_request_at or self.started_at) < idle_for:
                 return "busy"
-            self.engine.unload()
-            if self.vision is not None and hasattr(self.vision, "unload"):
-                self.vision.unload()
+            engine, vision = self.engine, self.vision
+            workers = getattr(engine, "engines", (engine,))
+            engine_running = engine.alive() or any(owns_live_process(worker) for worker in workers)
+            vision_running = (self.vision_held or owns_live_process(vision) or
+                              (hasattr(vision, "alive") and vision.alive()))
+            if not engine_running and not vision_running:
+                return "not loaded"
+            engine_error = None
+            try:
+                if engine_running or any(getattr(worker, "proc", None) is not None for worker in workers):
+                    engine.unload()
+            except EngineStuck as error:
+                engine_error = error
+            try:
+                if vision is not None and hasattr(vision, "unload"):
+                    vision.unload()
+            except EngineStuck as error:
+                if engine_error is not None:
+                    raise EngineStuck(f"{engine_error}; {error}") from error
+                raise
             self.vision_held = False
+            if engine_error is not None:
+                raise engine_error
             print(f"[strata] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''}; "
                   "the next request loads it again", flush=True)
             return "unloaded"
@@ -8686,6 +8704,8 @@ def main() -> int:
         for close in filter(None, closers):
             try:
                 close()
+            except EngineStuck as e:
+                print(f"[strata] shutdown: {e}", flush=True)
             except KeyboardInterrupt:                   # a second Ctrl+C: don't wait for the engine to free its memory
                 if getattr(svc.engine, "proc", None):
                     svc.engine.proc.kill()
