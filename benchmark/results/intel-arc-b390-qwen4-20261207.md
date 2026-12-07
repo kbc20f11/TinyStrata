@@ -31,6 +31,6 @@ The measured source is `ab49eab454b8f1049b7389e959c32357957b6a3b`. The earlier b
 | Artifact | SHA-256 |
 |---|---|
 | Intel language executable | `f17f729205a9ca1c4cd38657dc690c4f8659ad65c2d319993d8bb824c47db3fe` |
-| GPU Vision executable | `038f9315ed93ef03ae8ef757efeb10964ed3ae3e05b82c3b9cb11d2bb7f5d890` |
+| GPU Vision executable | `038f9315ed93ef03ae8ef757efeb10964ed3ae3e05b82c3b9cb11d2bb7d5f890` |
 | Stage manifest | `ffc3768597ccf3be839b17d085b5a9374095079805370f955f921e5cff26e26b` |
 | Native v3 result JSON | `854b288d451e878f428770c82de8f26515e66303e8f196d3d5ca3e59241e0db4` |

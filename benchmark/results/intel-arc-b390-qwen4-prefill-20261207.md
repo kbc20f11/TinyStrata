@@ -43,5 +43,5 @@ On AC, median sampled GPU frequency was 2,200 MHz in each timed category. Level 
 | Artifact | SHA-256 |
 |---|---|
 | Intel language executable | `f17f729205a9ca1c4cd38657dc690c4f8659ad65c2d319993d8bb824c47db3fe` |
-| GPU Vision executable | `038f9315ed93ef03ae8ef757efeb10964ed3ae3e05b82c3b9cb11d2bb7f5d890` |
+| GPU Vision executable | `038f9315ed93ef03ae8ef757efeb10964ed3ae3e05b82c3b9cb11d2bb7d5f890` |
 | Native v3 result JSON | `17e2e8ced8b5d0cb7f03ee7e0c2f3a191a85dd59251c05deec7c52f34bb29738` |

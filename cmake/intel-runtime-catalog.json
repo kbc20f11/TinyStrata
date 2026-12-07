@@ -66,10 +66,10 @@
     }
   ],
   "bundle": {
-    "url": "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrata-api-windows-x64-sycl-178da2e5a2a7.zip",
-    "bytes": 907232059,
-    "unpacked_bytes": 2643264528,
-    "sha256": "a9c2faa5323a027e0a1b90b4781b55b409dc8dd15ff858c40c5b745e0268fe15"
+    "url": "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrata-api-windows-x64-sycl-c06c0e5f68bd.zip",
+    "bytes": 1247003472,
+    "unpacked_bytes": 3659400138,
+    "sha256": "54deffb81dea64b6c07b83d6f6315dd54b02b2ed8b1de27d2435572094e93164"
   },
   "artifacts": [
     {
@@ -147,6 +147,22 @@
       "manifest_sha256": "598bc8ec58650edc758eae48ad014291f780f3a7746f5866bfdc184998f521a7",
       "executable_sha256": "b05491d8af2e4c948d881123a7683f36bac5ae29472a2f316340cd21b6bbea59",
       "bundle_stage": "TinyStrata-work/intel-stages/b390-qwen36"
+    },
+    {
+      "id": "b390-qwen4-qwen4-35b-a3b-ab49eab454b8",
+      "profile": "b390-qwen4",
+      "model": "qwen4-35b-a3b",
+      "aot_target": "intel_gpu_ptl_h",
+      "experimental": true,
+      "source_commit": "ab49eab454b8f1049b7389e959c32357957b6a3b",
+      "native_compile_commit": "ab49eab454b8f1049b7389e959c32357957b6a3b",
+      "encoder_source_commit": "7b446f984c9273c076fed9b17edc5aa453f2b72c",
+      "encoder_compile_commit": "7b446f984c9273c076fed9b17edc5aa453f2b72c",
+      "encoder_executable_sha256": "038f9315ed93ef03ae8ef757efeb10964ed3ae3e05b82c3b9cb11d2bb7d5f890",
+      "vision": true,
+      "manifest_sha256": "ffc3768597ccf3be839b17d085b5a9374095079805370f955f921e5cff26e26b",
+      "executable_sha256": "f17f729205a9ca1c4cd38657dc690c4f8659ad65c2d319993d8bb824c47db3fe",
+      "bundle_stage": "TinyStrata-work/intel-stages/b390-qwen4"
     },
     {
       "id": "generic-gemma-4-26b-a4b-it-vision-20261116",
