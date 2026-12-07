@@ -2535,8 +2535,13 @@ def stop(source,work):
             if observed!=m:
                 if kernel.WaitForSingleObject(handle,0)==0:continue
                 raise RuntimeError('Server identity changed before stopping')
-            if not kernel.TerminateProcess(handle,0) or kernel.WaitForSingleObject(handle,5000)!=0:
-                raise RuntimeError('A verified server did not stop')
+            # The verified redirector can exit after the identity check but before
+            # TerminateProcess. Only the original held handle confirms its exit.
+            terminated=kernel.TerminateProcess(handle,0)
+            error=ctypes.get_last_error() if not terminated else 0
+            wait=kernel.WaitForSingleObject(handle,5000)
+            if wait!=0:
+                raise RuntimeError(f"A verified server did not stop ({item['Kind']} port {item['Port']}, PID {m['pid']}, termination error {error}, wait result {wait})")
         snapshot['Stopped']=True
         return snapshot
     except BaseException as error:

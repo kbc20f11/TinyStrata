@@ -111,6 +111,16 @@ class Contracts(unittest.TestCase):
   k=Kernel();m={'pid':42};item={'Kind':'ui','Port':19191,'Processes':[m]}
   with mock.patch.dict(n,collect=lambda s,w:[item],idle=lambda i:None,hold=lambda m:(k,123),process=lambda pid:object(),meta=lambda p:m,active_children=lambda p,known:[]),self.assertRaisesRegex(RuntimeError,'did not stop') as raised:n['stop'](Path.cwd(),Path.cwd().parent/'work-fixture')
   self.assertEqual(raised.exception.snapshot['Uis'],[item]);self.assertEqual(k.closed,[123])
+ def test_verified_server_can_exit_during_terminate(self):
+  m={'pid':42};item={'Kind':'ui','Port':19191,'Processes':[m]}
+  kernel=mock.Mock()
+  kernel.WaitForSingleObject.side_effect=[258,0]
+  kernel.TerminateProcess.return_value=0
+  with mock.patch.dict(n,collect=lambda s,w:[item],idle=lambda i:None,hold=lambda m:(kernel,123),
+       process=lambda pid:object(),meta=lambda p:m,active_children=lambda p,known:[]):
+   self.assertTrue(n['stop'](Path.cwd(),Path.cwd().parent/'work-fixture')['Stopped'])
+  kernel.TerminateProcess.assert_called_once_with(123,0)
+  kernel.CloseHandle.assert_called_once_with(123)
  def stop_api_fixture(self,*,loaded=False,resident=False,unload_status='unloaded',remove_children=True,late_child=False,busy=False):
   events=[];state={'stopped':False,'resident':resident,'reads':0}
   child=mock.Mock(pid=99);child.name.return_value='tinystrata-vision.exe'
