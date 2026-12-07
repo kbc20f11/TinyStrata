@@ -17,6 +17,7 @@
 #pragma once
 
 #include "cpu_experts.hpp"
+#include "strata/common/prefill_host_buffer.hpp"
 
 #include <condition_variable>
 #include <cstddef>
@@ -543,8 +544,7 @@ protected:
     int64_t read_draft_calls_ = 0;               ///< read_draft_calls_for_test()
     const float* pass_ = nullptr;
     int64_t pass_at_ = 0;
-    float* h_pass_ = nullptr;             ///< pinned; h_pass_rows_ tokens' rows
-    int h_pass_rows_ = 0;
+    common::PrefillHostBuffer h_pass_;   ///< pinned residual rows for the next card
     mutable Stats all_stats_;             ///< stats() of every card's engine together
     double node_share_ = 0;
     std::thread mapper_;                  ///< reads the experts' pages once after load, so they are mapped
@@ -581,8 +581,7 @@ protected:
         int at, m, mark;      ///< its first token, how many, and the mark it ends at or -1
     };
     std::vector<Call> calls_;
-    float* h_res_ = nullptr;  ///< h_res_rows_ tokens' rows, pinned: as many as the longest read so far that needed it
-    int h_res_rows_ = 0;
+    common::PrefillHostBuffer h_res_{common::PrefillHostBuffer::Policy::PageableFallback};
     void* rs_ = nullptr;      ///< the stream of those copies
     void* ev_in_[2] = {};     ///< marks a call's rows in each half of r_
     void* ev_out_[2] = {};    ///< marks the card done with a call in each half

@@ -218,6 +218,46 @@ def focused_recovery_prompt(tok, ids, generated):
     return None
 
 
+TOOL_TAIL_RETRY_NOTE = (
+    "\nA tool call at the end of the answer could not be read and was not run. "
+    "Continue from the text already written, without repeating it. "
+    "If a tool is needed, write a complete call to one of the offered tools. "
+    "Otherwise continue in plain text."
+)
+
+
+def tool_tail_recovery_prompt(tok, prompt, generated, tail):
+    """Keep the generated prefix intact and add the retry note only to the first ChatML system message."""
+    end = tok.encode(IM_END, parse_special=True)
+    if len(end) != 1 or end[0] not in prompt:
+        return None
+    i = prompt.index(end[0])
+    if not tok.decode(prompt[:i]).startswith("<|im_start|>system\n"):
+        return None
+    if hasattr(tok, "token_bytes"):
+        raw_tail = tail.encode("utf-8")
+        end_at = len(raw_tail)
+        cut = len(generated)
+        while end_at and cut:
+            cut -= 1
+            piece = tok.token_bytes(generated[cut])
+            if not raw_tail.endswith(piece, 0, end_at):
+                return None
+            end_at -= len(piece)
+        if end_at:
+            return None
+        kept = generated[:cut]
+    else:
+        text = tok.decode(generated)
+        if not text.endswith(tail):
+            return None
+        kept = tok.encode(text[:-len(tail)], parse_special=True)
+        if generated[:len(kept)] != kept:
+            return None
+    note = tok.encode(TOOL_TAIL_RETRY_NOTE, parse_special=False)
+    return prompt[:i] + note + prompt[i:] + kept
+
+
 LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
 QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep-alive this often (#1619)
 KEEPALIVE_S = 10.0          # a held-back tool argument leaves the stream quiet: ping at least this often
@@ -5316,8 +5356,10 @@ class Service:
         # when the last generated character was a quote or a backtick.
         budget_close = "\n" + reasoning_close if reasoning_close == THINK_END else reasoning_close
         budget_wrap, answer_reserve = reasoning_wrap, 0
+        repair_tool_tail = (self.call_format == "function" and bool(tools) and not force
+                            and not getattr(self.embeddings, "path", None))
         parser = InklingOutputParser(tools) if self.call_format == "inkling2" else OutputParser(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
-                              call_format=self.call_format,
+                              call_format=self.call_format, repair_tail=repair_tool_tail,
                               opened=(self.call_format == "gemma" and
                                       self.tok.decode(ids[-32:]).endswith("<|channel>thought\n")) or
                                      (self.call_format == "harmony" and
@@ -5334,25 +5376,32 @@ class Service:
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
+        tool_sent, tool_tail_retried, retried_output = False, False, False
+        abandoned_tail = ""
 
         def cut(evs):
             """The events with the answer's text cut at a stop string (OpenAI stop, Anthropic stop_sequences)."""
-            if stops is None:
-                return evs
-            out = []
-            for ev in evs:
-                if stops.hit is not None:
-                    break                               # nothing after the stop string is sent
-                if ev.kind == "content":
-                    text = stops.push(ev.text or "")
-                    if text:
-                        out.append(Event("content", text))
-                    continue
-                held = stops.flush()                    # a stop string does not run across a tool call or thinking
-                if held:
-                    out.append(Event("content", held))
-                out.append(ev)
-            return out
+            nonlocal tool_sent, retried_output
+            if stops is not None:
+                out = []
+                for ev in evs:
+                    if stops.hit is not None:
+                        break                               # nothing after the stop string is sent
+                    if ev.kind == "content":
+                        text = stops.push(ev.text or "")
+                        if text:
+                            out.append(Event("content", text))
+                        continue
+                    held = stops.flush()                    # a stop string does not run across a tool call or thinking
+                    if held:
+                        out.append(Event("content", held))
+                    out.append(ev)
+                evs = out
+            if repair_tool_tail:
+                tool_sent |= any(ev.kind in ("tool_start", "tool_call") for ev in evs)
+                if tool_tail_retried:
+                    retried_output |= tool_sent or any(ev.kind == "content" and ev.text for ev in evs)
+            return evs
         opening = []                                    # without thinking the prompt ends with the forced opening:
         if force and not thinking:                      # the parser reads it as if the model had written it
             opening, force = parser.feed(force), None
@@ -5664,6 +5713,24 @@ class Service:
                                 prompt = prompt + seg + extra
                                 finish = "length"
                                 continue
+                        if (repair_tool_tail and not tool_tail_retried and not tool_sent and finish == "stop"
+                                and not (wrap or opens or nonfinite or cancel.is_set() or detok.pending())
+                                and (stops is None or stops.hit is None)):
+                            dead = parser.unread_tool_tail()
+                            if stops is not None and any(s in stops.held + dead for s in stop_list):
+                                dead = ""    # the original tail includes the client's explicit stop
+                            retry = tool_tail_recovery_prompt(self.tok, prompt, seg, dead) if dead else None
+                            if retry is not None:
+                                remaining = min(max_new - n, self.engine.max_context - CTX_SLACK - len(retry))
+                                if remaining >= 16:
+                                    tool_tail_retried, abandoned_tail = True, dead
+                                    parser = OutputParser(thinking=False, tools=tools, stream_tools=True,
+                                                          recover=self.tool_call_recovery, repair_tail=True)
+                                    prompt, finish, tail = retry, "length", ""
+                                    max_new = n + remaining
+                                    print("[strata] unreadable terminal tool markup: continuing the answer once",
+                                          flush=True)
+                                    continue
                         if not (wrap or opens) or cancel.is_set():
                             break
                         # #123: the thinking reached reasoning_budget_tokens.  Close it the way the model would (a
@@ -5800,6 +5867,8 @@ class Service:
                 inkling_files.cleanup()
         for ev in cut(parser.finish(finish)):
             yield "event", ev
+        if abandoned_tail and not retried_output and finish == "stop" and not (stops and stops.hit is not None):
+            yield from (("event", ev) for ev in cut([Event("content", abandoned_tail)]))
         if parser.rescued or parser.refused:
             self.totals["tool_calls_from_reasoning"] = self.totals.get("tool_calls_from_reasoning", 0) + parser.rescued
             print(f"[strata] tool calls inside the thinking: {parser.rescued} read as calls, {parser.refused} kept as "

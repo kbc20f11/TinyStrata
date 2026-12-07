@@ -1098,7 +1098,8 @@ def forced_call(tool_choice, tools: list[dict] | None, call_format: str = "funct
         if call_format == "inkling2":
             from serve.inkling_dialect import MSG_MODEL
             return MSG_MODEL
-        return CALL_START + "\n<function="
+        # Basalt c771f334 (MIT, see NOTICE): let Qwen write the complete function tag when it chooses the name.
+        return CALL_START + "\n"
     if kind == "named" and name in names:
         if call_format == "lfm2":
             return LFM2_CALL + f"[{name}("
@@ -1324,7 +1325,8 @@ class OutputParser:
     until it is complete, so clients never see `<tool_` or `</thi`."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
-                 recover: bool = False, call_format: str = "function", opened: bool = False):
+                 recover: bool = False, call_format: str = "function", opened: bool = False,
+                 repair_tail: bool = False):
         self.call_format = call_format
         self.lfm_opening = call_format == "lfm2"
         self.gemma_opening = call_format == "gemma" and not opened
@@ -1335,6 +1337,8 @@ class OutputParser:
             self.hm_name = ""
         self.lead = call_format == "lfm2" and not thinking
         self.schemas = {t.get("name"): t for t in tools or []}
+        self.repair_tail = repair_tail and bool(self.schemas) and call_format == "function"
+        self._tail_start = False
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
         # soon as the name is known, then "tool_args" pieces of its JSON arguments (string parameters character by
         # character; other types whole, once complete) - before the final "tool_call".  Without it, a client sees
@@ -1494,6 +1498,45 @@ class OutputParser:
     def _in_code(self) -> bool:
         """The next character is inside a code fence, inline code or an indented code block."""
         return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
+
+    def _in_quoted_text(self) -> bool:
+        line = self.line
+        if line.lstrip().startswith(">"):
+            return True
+        quotes = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』", "«": "»"}
+        closing, escaped = "", False
+        for index, char in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if char == "\\":
+                escaped = True
+                continue
+            if char == "'" and index and index + 1 < len(line) and line[index - 1].isalnum() and line[index + 1].isalnum():
+                continue
+            if closing:
+                if char == closing:
+                    closing = ""
+            elif char in quotes:
+                closing = quotes[char]
+        return bool(closing)
+
+    def unread_tool_tail(self) -> str:
+        """Unannounced, malformed terminal Qwen markup held back from the answer."""
+        if not self.repair_tail:
+            return ""
+        if self.state == "broken_call":
+            return self.buf
+        if self.state == "json":
+            return CALL_START + self.buf
+        if self.state == "call" and self.scall is None and not self.bare:
+            self._restore_scan_body()
+            return CALL_START + self.buf
+        if self.state == "content" and self._tail_start:
+            tail = self.buf.strip()
+            if tail.startswith(CALL_START) and FUNC_START.startswith(tail[len(CALL_START):].lstrip()):
+                return self.buf
+        return ""
 
     def _quoted_think_end(self, i: int) -> bool | None:
         """Tell a quoted tag from a real `</think>` even when Qwen writes an answer on the same line."""
@@ -2157,9 +2200,11 @@ class OutputParser:
                 # text before it decides, so streamed and whole outputs agree.  Mid-sentence openers still count.
                 snap = self._snap()
                 self._track(self.buf[:i])
-                in_code = self._in_code()
+                protected = self._in_code() or (self.repair_tail and self._in_quoted_text())
+                leading = self.line.rstrip()
+                self._tail_start = self.repair_tail and (not leading or leading.endswith(("。", "！", "？", ".", "!", "?")))
                 self._restore(snap)
-                if in_code:
+                if protected:
                     out.append(Event("content", self._track(self.buf[:i + len(CALL_START)])))
                     self.buf = self.buf[i + len(CALL_START):]
                     continue
@@ -2181,6 +2226,11 @@ class OutputParser:
                 if kind == "wait":
                     after = ""
                 if after and not after.startswith(FUNC_START) and not FUNC_START.startswith(after):
+                    if self._tail_start and after.startswith("<"):
+                        if i:
+                            out.append(Event("content", self._track(self.buf[:i])))
+                        self.buf, self.state = self.buf[i:], "broken_call"
+                        continue
                     out.append(Event("content", self._track(self.buf[:i + len(CALL_START)])))
                     self.buf = self.buf[i + len(CALL_START):]
                     continue
@@ -2196,6 +2246,18 @@ class OutputParser:
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n"))))
                 self.buf = self.buf[i + len(CALL_START):]
                 self.state = "call"
+            elif self.state == "broken_call":
+                # PolyStrata b0dfd379 / 461eeedf (MIT, see NOTICE): withhold only a terminal, unreadable attempt.
+                # If the model carries on with prose, the markup remains part of that answer.
+                close = self.buf.find(CALL_END, len(CALL_START))
+                if close >= 0 and self.buf[close + len(CALL_END):].strip():
+                    end = close + len(CALL_END)
+                elif len(self.buf) > RCALL_MAX:
+                    end = len(self.buf)
+                else:
+                    return out
+                out.append(Event("content", self._track(self.buf[:end])))
+                self.buf, self.state = self.buf[end:], "content"
             elif self.state == "json":
                 # recover: `{"name": ..., "arguments": {...}}` inside the wrapper is the call once its </tool_call> has
                 # arrived and it names a declared tool; anything else is the text it is
@@ -2204,6 +2266,9 @@ class OutputParser:
                     return out
                 call = json_tool_call(self.buf[:i].strip(), self.schemas)
                 if call is None:
+                    if self.repair_tail:
+                        self.buf, self.state = CALL_START + self.buf, "broken_call"
+                        continue
                     out.append(Event("content", self._track(CALL_START + self.buf[:i + len(CALL_END)])))
                 else:
                     out.append(Event("tool_call", call=call))

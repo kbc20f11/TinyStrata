@@ -132,6 +132,7 @@
 !/tests/clover-vision.py
 !/tests/benchmark-64k.py
 !/tests/test_tool_parser_markdown.py
+!/tests/test_qwen_tool_tail_recovery.py
 !/tests/test_tool_parser_values.py
 !/tests/test_tool_boolean_args.py
 !/tests/test_tool_result_order.py

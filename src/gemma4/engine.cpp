@@ -409,6 +409,8 @@ Engine::~Engine() {
     if (st_) cudaStreamSynchronize(cs(st_));
     workers_.reset();
     mmq_.reset();
+    h_pass_.reset();
+    h_res_.reset();
     for (void* p : dev_allocs_) cudaFree(p);
     for (Kv& k : kv_) vmm_free(k);
     for (Seq& q : seqs_)
@@ -3179,16 +3181,8 @@ void Engine::shift_rows(ptrdiff_t by) {
 
 // Pinned memory for n rows of the residual on their way to the next card.
 float* Engine::pass_rows(int n) {
-    if (h_pass_rows_ < n) {
-        if (h_pass_) {
-            host_allocs_.erase(std::find(host_allocs_.begin(), host_allocs_.end(), (void*) h_pass_));
-            ck(cudaFreeHost(h_pass_), "freeing pinned memory");
-            h_pass_ = nullptr;
-        }
-        h_pass_rows_ = std::max(n, rows_);
-        h_pass_ = (float*) hmalloc((size_t) h_pass_rows_ * streams() * n_embd_ * sizeof(float), "pinned memory");
-    }
-    return h_pass_;
+    h_pass_.ensure(n, std::max(n, rows_), size_t(streams()) * n_embd_ * sizeof(float));
+    return h_pass_.data();
 }
 
 // The n rows of the residual a call from `pos` leaves in r_, to the next card, which reads them for its layers.
@@ -3336,23 +3330,15 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
         throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
 
     ck(cudaStreamSynchronize(cs(st_)), "read");
-    if (n_swap_ > 0) follow(0);
     const size_t e_row = (size_t) n_embd_, r_row = (size_t) streams() * e_row, r_bytes = r_row * sizeof(float);
     const size_t part = (size_t) std::max(streams(), draft_ ? 3 : 1) * rows_ * e_row;   // a call's rows of r_
     const float scale = embed_scale();
     float* const r0 = r_;
     const int64_t pos0 = pos_;
     const bool host = n_calls > 2;
-    if (host && h_res_rows_ < n) {   // for this read's tokens and some more, so that a longer one seldom asks again
-        if (h_res_) {
-            host_allocs_.erase(std::find(host_allocs_.begin(), host_allocs_.end(), (void*) h_res_));
-            ck(cudaFreeHost(h_res_), "freeing pinned memory");
-            h_res_ = nullptr;
-        }
-        h_res_rows_ = std::min(read_rows_, (n + 4095) / 4096 * 4096);
-        h_res_ = (float*) hmalloc((size_t) h_res_rows_ * r_bytes, "pinned memory");
-    }
-    const auto home = [&](int c) { return h_res_ + (size_t) calls_[(size_t) c].at * r_row; };
+    if (host) h_res_.ensure(n, std::min(read_rows_, (n + 4095) / 4096 * 4096), r_bytes);
+    if (n_swap_ > 0) follow(0);
+    const auto home = [&](int c) { return h_res_.data() + (size_t) calls_[(size_t) c].at * r_row; };
     const auto half = [&](int c) { return r0 + (size_t) (host ? c % 2 : c) * part; };
     // call c's rows back into its half of r_, behind whatever the stream has there of the half's last call
     const auto fetch = [&](int c) {
@@ -3376,14 +3362,14 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
         ck(cudaMemcpyAsync(half(c), h_r_, (size_t) call.m * r_bytes, cudaMemcpyHostToDevice, cs(st_)), "embed");
         ck(cudaStreamSynchronize(cs(st_)), "embed");   // h_r_ is filled again
     }
-    if (host) {
-        fetch(0);
-        fetch(1);
-    }
     // a turn for each layer, and one for the model's output, which the draft block keeps a row of
     const int turns = hi_ - lo_ + (draft_ ? 1 : 0);
     shared_ahead_ = true;
     try {
+        if (host) {
+            fetch(0);
+            fetch(1);
+        }
         for (int k = 0; k < turns; ++k) {
             const int il = lo_ + k;
             // Between two turns the caller may give the read up.  The layers so far have the read's tokens in
@@ -3452,7 +3438,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
     r_ = r0;
     pos_ = pos0;
     if (next_) {
-        next_->pass_ = host ? h_res_ : h_pass_;
+        next_->pass_ = host ? h_res_.data() : h_pass_.data();
         next_->pass_at_ = pos0;
         std::vector<Mark> on(marks, marks + n_marks);   // the next card's part of each state is after this one's
         for (Mark& m : on)
