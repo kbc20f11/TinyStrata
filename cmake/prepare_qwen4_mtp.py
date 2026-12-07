@@ -1,7 +1,8 @@
-"""Extract the embedded MTP layer from the managed Qwen4 IQ3 GGUF.
+"""Prepare the MTP layer from the managed Qwen4 IQ3 GGUF.
 
 Writes the Strata MtpDrafter runtime files. The routed expert blocks keep
 their original Q4_K bytes. Only the drafter's dense projections are recoded.
+With a verified overlay, the unchanged shard supplies only GGUF metadata.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ import numpy as np
 
 from _paths import gguf_lib
 from gguf_reader import BLOCK_GEOMETRY, GGUFFile
-from iq_pack import tensor_bytes
 
 
 WIDTH = 2048
@@ -33,10 +33,12 @@ KV_HEADS = 2
 HEAD_WIDTH = 256
 HC_WIDTH = WIDTH * HC_COUNT
 PREFIX = "blk.40."
+IQ3_MTP_RANGE = (16_024_929_376, 16_511_721_568)
+IQ3_MTP_TENSOR_COUNT = 30
 
 
 class EmbeddedDraft:
-    def __init__(self, source: Path):
+    def __init__(self, source: Path, mtp_overlay: Path | None = None):
         self.gguf = GGUFFile(source)
         expected_meta = {
             "general.architecture": "qwen4exp",
@@ -65,8 +67,34 @@ class EmbeddedDraft:
             if name in self.tensors:
                 raise ValueError(f"duplicate drafter tensor {tensor.name}")
             self.tensors[name] = tensor
-        self.mapped = np.memmap(source, dtype=np.uint8, mode="r")
+        self.data_start = self.gguf.data_start
+        if mtp_overlay is None:
+            self.mapped = np.memmap(source, dtype=np.uint8, mode="r")
+        else:
+            start, end = self._overlay_range()
+            self.mapped = np.memmap(mtp_overlay, dtype=np.uint8, mode="r")
+            if self.mapped.size != end - start:
+                raise ValueError("Qwen4 MTP overlay size does not match its GGUF range")
+            self.data_start -= start
         self.quants = gguf_lib().quants
+
+    def _overlay_range(self) -> tuple[int, int]:
+        ordered = sorted(self.gguf.tensors, key=lambda tensor: tensor.offset)
+        indices = [i for i, tensor in enumerate(ordered) if tensor.name.startswith(PREFIX)]
+        if (len(indices) != IQ3_MTP_TENSOR_COUNT
+                or indices != list(range(indices[0], indices[-1] + 1))
+                or indices[-1] + 1 == len(ordered)):
+            raise ValueError("Qwen4 MTP overlay requires the contiguous IQ3 drafter layout")
+        start = self.gguf.data_start + ordered[indices[0]].offset
+        end = self.gguf.data_start + ordered[indices[-1] + 1].offset
+        if (start, end) != IQ3_MTP_RANGE:
+            raise ValueError("Qwen4 MTP overlay range does not match the IQ3 shard")
+        for index in indices:
+            tensor = ordered[index]
+            size = tensor.expected_bytes()
+            if not size or tensor.offset + size > ordered[index + 1].offset:
+                raise ValueError(f"{tensor.name}: invalid position in the Qwen4 MTP overlay")
+        return start, end
 
     def raw(self, name: str, shape: tuple[int, ...], kind: str) -> np.ndarray:
         tensor = self.tensors.get(name)
@@ -76,10 +104,11 @@ class EmbeddedDraft:
             raise ValueError(
                 f"{tensor.name}: expected {kind} {shape}, got {tensor.type_name} {tuple(tensor.shape)}"
             )
-        raw = tensor_bytes(self.mapped, self.gguf, tensor)
-        if raw.size != tensor.expected_bytes():
+        start = self.data_start + tensor.offset
+        size = tensor.expected_bytes()
+        if size is None or start < 0 or start + size > self.mapped.size:
             raise ValueError(f"{tensor.name}: GGUF tensor data is truncated")
-        return raw
+        return self.mapped[start:start + size]
 
     def floats(self, name: str, rows: int, cols: int) -> np.ndarray:
         raw = self.raw(name, (cols, rows), "Q4_K")
@@ -161,10 +190,10 @@ class EmbeddedDraft:
         (output / "dense.txt").write_text("".join(index), encoding="utf-8", newline="\n")
 
 
-def prepare(source: Path, output: Path) -> None:
+def prepare(source: Path, output: Path, mtp_overlay: Path | None = None) -> None:
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
-    draft = EmbeddedDraft(source)
+    draft = EmbeddedDraft(source, mtp_overlay)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".qwen4-mtp-", dir=output.parent) as scratch:
         staged = Path(scratch) / "pack"
@@ -177,13 +206,15 @@ def prepare(source: Path, output: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gguf", type=Path, required=True, help="first model shard with the embedded MTP layer")
+    parser.add_argument("--mtp-overlay", type=Path, help="verified IQ3 drafter byte range")
     parser.add_argument("--out", type=Path, required=True, help="new drafter pack directory")
     args = parser.parse_args()
     try:
-        prepare(args.gguf, args.out)
+        prepare(args.gguf, args.out, args.mtp_overlay)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    print(f"Prepared embedded Qwen4 MTP weights: {args.out}")
+    layer = "updated" if args.mtp_overlay is not None else "embedded"
+    print(f"Prepared {layer} Qwen4 MTP weights: {args.out}")
 
 
 if __name__ == "__main__":

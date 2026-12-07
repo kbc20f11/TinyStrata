@@ -52,6 +52,8 @@ Run Qwen4 35B-A3B on a supported CUDA GPU or a Windows HIP RDNA 4 GPU (`gfx1200`
 
 [RTX PRO 4000 Blackwell SFF: all seven models at the application defaults, v3](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
 
+[Qwen4 official MTP update on RTX PRO 4000 Blackwell SFF, v3](results/qwen4-mtp-dec08-blackwell-v3.md)
+
 [RTX PRO 4000 Blackwell SFF Qwen4 measurements](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
 [RTX 3060 12 GB Qwen4 and Qwen3.6 measurements](results/qwen4-rtx3060-12gb-20261204.md)
@@ -313,6 +315,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 [RTX PRO 4000 Blackwell SFFでのGemma KVとInklingの容量別比較](results/rtx-pro-4000-blackwell-sff-20261128.md)
 
 [RTX PRO 4000 Blackwell SFFでの全7モデルの既定設定によるv3測定](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
+
+[RTX PRO 4000 Blackwell SFFでのQwen4公式MTP更新のv3比較](results/qwen4-mtp-dec08-blackwell-v3.md)
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 

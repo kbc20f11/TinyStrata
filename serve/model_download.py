@@ -58,11 +58,50 @@ QWEN4_UPSTREAM_STEM = "Qwen4-35B-A3B-UD-IQ3_XXS"
 QWEN4_PACK_RESERVE_BYTES = 1536 * 1024**2
 
 
+# Dec 7 official draft update. The main shard's target tensors, Engram and
+# projector are identical; keep the managed base filenames and receipts.
+QWEN4_BASE_DOWNLOAD_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
+QWEN4_MTP_REVISION = "9bf175881f7277a5721b020e78d42b0983b07cb1"
+QWEN4_MTP_OVERLAY_SHA256 = "05cb20f2a2d2b78535ddf8fdd2a3463feb179c9904f117d1584dd90516bfad7f"
+_QWEN4_MTP_START = 16_024_929_376
+_QWEN4_MTP_END = 16_511_721_568
+QWEN4_MTP_OVERLAY_SIZE = _QWEN4_MTP_END - _QWEN4_MTP_START
+
+
+def download_qwen4_mtp_overlay(path: Path) -> None:
+    """Fetch only the pinned MTP tensor range into the caller's staging directory."""
+    stem = QWEN4_UPSTREAM_STEM
+    filename = f"UD-IQ3_XXS/{stem}-00001-of-00002.gguf"
+    byte_range = f"{_QWEN4_MTP_START}-{_QWEN4_MTP_END - 1}"
+    url = f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_MTP_REVISION}/{filename}?download=true"
+    request = urllib.request.Request(url, headers={
+        "Range": f"bytes={byte_range}", "Accept-Encoding": "identity",
+    })
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(request, timeout=8) as response:
+        expected_range = f"bytes {byte_range}/{FIXED_QWEN4_MODEL.size}"
+        if response.status != 206 or response.headers.get("Content-Range") != expected_range:
+            raise ValueError("The Qwen4 MTP server returned an unexpected byte range")
+        with path.open("xb") as output:
+            remaining = QWEN4_MTP_OVERLAY_SIZE
+            while remaining:
+                chunk = response.read(min(remaining, 8 * 1024**2))
+                if not chunk:
+                    raise ValueError("The Qwen4 MTP update is incomplete")
+                digest.update(chunk)
+                output.write(chunk)
+                remaining -= len(chunk)
+            if response.read(1):
+                raise ValueError("The Qwen4 MTP update exceeded its expected size")
+    if digest.hexdigest() != QWEN4_MTP_OVERLAY_SHA256:
+        raise ValueError("The Qwen4 MTP update failed SHA-256 verification")
+
+
 def _qwen4_shard(index: int, size: int, sha256: str) -> _Manifest:
     suffix = f"-{index:05d}-of-00002.gguf"
     return _Manifest(
         QWEN4_REPO, QWEN4_REVISION, f"{QWEN4_UPSTREAM_STEM}-{QWEN4_REVISION[:7]}{suffix}", size, sha256,
-        f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_REVISION}/UD-IQ3_XXS/{QWEN4_UPSTREAM_STEM}{suffix}?download=true",
+        f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_BASE_DOWNLOAD_REVISION}/UD-IQ3_XXS/{QWEN4_UPSTREAM_STEM}{suffix}?download=true",
     )
 
 
@@ -73,7 +112,7 @@ FIXED_QWEN4_ENGRAM = _qwen4_shard(2, 11_520_258_240,
 FIXED_QWEN4_PROJECTOR = _Manifest(
     QWEN4_REPO, QWEN4_REVISION, f"Qwen4-35B-A3B-mmproj-F16-{QWEN4_REVISION[:7]}.gguf", 899_283_200,
     "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
-    f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_REVISION}/mmproj-F16.gguf?download=true",
+    f"https://huggingface.co/{QWEN4_REPO}/resolve/{QWEN4_BASE_DOWNLOAD_REVISION}/mmproj-F16.gguf?download=true",
 )
 
 # Tiel uses the qwen35moe engine, but its own trained Ornith MTP head,

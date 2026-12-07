@@ -328,8 +328,10 @@ def qwen4_pack_path(config_path: str | Path, *, sycl=False) -> Path:
     return Path(config_path).expanduser().resolve().parent / "models" / f"{prefix}-{FIXED_QWEN4_MODEL.revision[:7]}"
 
 
-def qwen4_mtp_pack_path(config_path: str | Path, *, sycl=False) -> Path:
-    return qwen4_pack_path(config_path, sycl=sycl) / "mtp"
+def qwen4_mtp_pack_path(config_path: str | Path, *, sycl=False, updated=False) -> Path:
+    from serve.model_download import QWEN4_MTP_REVISION
+    name = f"mtp-{QWEN4_MTP_REVISION[:7]}" if updated else "mtp"
+    return qwen4_pack_path(config_path, sycl=sycl) / name
 
 
 def qwen4_pack_files(*, sycl=False):
@@ -397,9 +399,13 @@ def qwen4_trunk_ready(cfg: dict, config_path: str | Path | None) -> bool:
         return False
 
 
-def _qwen4_mtp_sources(shards):
+def _qwen4_mtp_sources(shards, *, updated=False):
+    from serve.model_download import QWEN4_MTP_OVERLAY_SHA256
     first = _qwen4_source_stamps(shards)[shards[0][0].name]
-    return {"model": first, "shortlist_sha256": _QWEN4_MTP_SHORTLIST_SHA256}
+    sources = {"model": first, "shortlist_sha256": _QWEN4_MTP_SHORTLIST_SHA256}
+    if updated:
+        sources["draft_sha256"] = QWEN4_MTP_OVERLAY_SHA256
+    return sources
 
 
 def _qwen4_mtp_ready(pack, sources):
@@ -414,9 +420,12 @@ def qwen4_artifacts_ready(cfg: dict, config_path: str | Path | None) -> bool:
         if not qwen4.managed_mtp(cfg):
             qwen4.mtp_pack(cfg)
             return True
-        pack = qwen4_mtp_pack_path(config_path, sycl=cfg.get("backend") == "sycl")
-        return cfg.get("qwen4_mtp_pack") == str(pack) and _qwen4_mtp_ready(
-            pack, _qwen4_mtp_sources(_qwen4_shards(config_path)))
+        sycl = cfg.get("backend") == "sycl"
+        for updated in (True, False):
+            pack = qwen4_mtp_pack_path(config_path, sycl=sycl, updated=updated)
+            if cfg.get("qwen4_mtp_pack") == str(pack):
+                return _qwen4_mtp_ready(pack, _qwen4_mtp_sources(_qwen4_shards(config_path), updated=updated))
+        return False
     except (OSError, ValueError):
         return False
 
@@ -572,16 +581,36 @@ def prepare_qwen4_pack(cfg: dict, config_path: str | Path, model: Path, engram: 
 
 
 def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, engram: Path | None = None,
-                            *, verified: bool = False, tool_dir: Path | None = None) -> tuple[Path, Path | None]:
+                            *, verified: bool = False, tool_dir: Path | None = None,
+                            refresh_mtp: bool = False) -> tuple[Path, Path | None]:
     """Prepare trunk and managed drafter, preserving user-provided draft packs."""
     trunk = prepare_qwen4_pack(cfg, config_path, model, engram, verified=verified, tool_dir=tool_dir)
     if not qwen4.managed_mtp(cfg):
         return trunk, None
-    pack = qwen4_mtp_pack_path(config_path, sycl=cfg.get("backend") == "sycl")
+    sycl = cfg.get("backend") == "sycl"
     shards = _qwen4_shards(config_path)
-    sources = _qwen4_mtp_sources(shards)
-    if _qwen4_mtp_ready(pack, sources):
-        return trunk, pack
+    updated_pack = qwen4_mtp_pack_path(config_path, sycl=sycl, updated=True)
+    updated_sources = _qwen4_mtp_sources(shards, updated=True)
+    if _qwen4_mtp_ready(updated_pack, updated_sources):
+        return trunk, updated_pack
+    if refresh_mtp:
+        from serve.model_download import download_qwen4_mtp_overlay
+        try:
+            with tempfile.TemporaryDirectory(prefix="qwen4-mtp-update-", dir=trunk) as temporary:
+                overlay = Path(temporary) / "draft.bin"
+                download_qwen4_mtp_overlay(overlay)
+                _prepare_qwen4_mtp_pack(cfg, trunk, model, shards, updated_pack, tool_dir, overlay)
+            return trunk, updated_pack
+        except (OSError, ValueError) as error:
+            print(f"[tinystrata] Qwen4 MTP update deferred: {error}", flush=True)
+    pack = qwen4_mtp_pack_path(config_path, sycl=sycl)
+    if not _qwen4_mtp_ready(pack, _qwen4_mtp_sources(shards)):
+        _prepare_qwen4_mtp_pack(cfg, trunk, model, shards, pack, tool_dir)
+    return trunk, pack
+
+
+def _prepare_qwen4_mtp_pack(cfg, trunk, model, shards, pack, tool_dir, overlay=None):
+    sources = _qwen4_mtp_sources(shards, updated=overlay is not None)
     tools = _qwen4_tools(cfg, tool_dir)
     if tools is None or not all((tools / name).is_file() for name in qwen4.MTP_TOOLS):
         raise ValueError("The installed runtime lacks the Qwen4 MTP preparation files")
@@ -590,7 +619,10 @@ def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, eng
         raise ValueError("The packaged Qwen4 MTP shortlist failed verification; reinstall TinyStrata")
     with tempfile.TemporaryDirectory(prefix="qwen4-mtp-", dir=trunk) as temporary:
         staging = Path(temporary) / "pack"
-        result = subprocess.run([sys.executable, str(helper), "--gguf", str(model), "--out", str(staging)],
+        command = [sys.executable, str(helper), "--gguf", str(model), "--out", str(staging)]
+        if overlay is not None:
+            command += ["--mtp-overlay", str(overlay)]
+        result = subprocess.run(command,
                                 cwd=tools, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -601,7 +633,7 @@ def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, eng
         if not _matches_identity(staging / qwen4.MTP_SHORTLIST, _QWEN4_MTP_SHORTLIST_SIZE, _QWEN4_MTP_SHORTLIST_SHA256):
             raise ValueError("The packaged Qwen4 MTP shortlist changed during preparation")
         _qwen4_pack_stamps(staging, QWEN4_MTP_FILES)
-        if _qwen4_mtp_sources(shards) != sources:
+        if _qwen4_mtp_sources(shards, updated=overlay is not None) != sources:
             raise ValueError("The Qwen4 model changed during MTP preparation; retry the download")
         for name in (*QWEN4_MTP_FILES, QWEN4_MTP_MANIFEST):
             _qwen4_file_stamp(pack / name, trunk)
@@ -612,7 +644,6 @@ def prepare_qwen4_artifacts(cfg: dict, config_path: str | Path, model: Path, eng
         marker = staging / QWEN4_MTP_MANIFEST
         marker.write_text(json.dumps(record), encoding="utf-8")
         os.replace(marker, pack / QWEN4_MTP_MANIFEST)
-    return trunk, pack
 
 
 def _migrate_managed_artifact(cfg: dict, config_path: str | Path, legacy: tuple[str, int, str], filename: str) -> dict:
@@ -923,7 +954,8 @@ def configure_assistant(cfg: dict, *, assistant: Path | None = None, verified: b
 def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str | Path, *,
                             projector: Path | None = None, projector_verified: bool = False,
                             assistant: Path | None = None, assistant_verified: bool = False,
-                            engram: Path | None = None, engram_verified: bool = False) -> dict:
+                            engram: Path | None = None, engram_verified: bool = False,
+                            refresh_qwen4_mtp: bool = False) -> dict:
     """Extract a verified/downloaded or local GGUF tokenizer, then save settings.
 
     A missing executable does not prevent downloading or preparing the model.
@@ -943,7 +975,8 @@ def prepare_installed_model(cfg: dict, config_path: str | Path, model_path: str 
         raise ValueError("The GGUF architecture differs from this configuration; use --model-family with a separate config")
     if actual_arch == "qwen4exp":
         new = shared_library_dirs(configure_download(cfg, path))
-        pack, draft = prepare_qwen4_artifacts(new, path, model, engram, verified=engram_verified)
+        pack, draft = prepare_qwen4_artifacts(new, path, model, engram, verified=engram_verified,
+                                             refresh_mtp=refresh_qwen4_mtp)
         new["args"][new["args"].index("--model") + 1] = str(model)
         log = "engine-intel-qwen4.log" if cfg.get("backend") == "sycl" else "engine-qwen4.log"
         new.update(qwen4_pack=str(pack), qwen4_engram=str(_qwen4_shards(path)[1][0]),

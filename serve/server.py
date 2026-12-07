@@ -8161,7 +8161,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         if assistant is not None:
             extra.update(assistant=assistant, assistant_verified=True)
         if engram is not None:
-            extra.update(engram=engram, engram_verified=True)
+            extra.update(engram=engram, engram_verified=True, refresh_qwen4_mtp=True)
         updated = prepare_installed_model(latest, config_path, path, projector=projector, projector_verified=True, **extra)
         if updated.get("arch") == qwen4.ARCH:
             from serve.model_setup import installed_model_path
@@ -8416,22 +8416,24 @@ def main() -> int:
             cfg = migrated_runtime
             runtime_config_changed = True
 
-    if (a.engine == "strata" and a.config and cfg.get("arch") == qwen4.ARCH and
-            qwen4.managed_mtp(cfg) and
-            qwen4.mtp_pack(cfg, allow_uninstalled=True) is None):
+    if (a.engine == "strata" and a.config and cfg.get("arch") == qwen4.ARCH and qwen4.managed_mtp(cfg)):
         from serve.model_setup import (installed_model_path, model_path, prepare_installed_model,
-                                       qwen4_can_prepare_from_disk)
-        if qwen4_can_prepare_from_disk(cfg, a.config):
-            try:
-                candidate = {**cfg}
-                candidate.pop("model_bootstrap", None)
-                cfg = prepare_installed_model(candidate, a.config, model_path(cfg))
-            except (OSError, ValueError) as error:
-                print(f"[strata] Qwen4 preparation can be retried from Model Management: {error}", flush=True)
-        if installed_model_path(cfg, a.config) is None:
-            cfg = {**cfg, "model_bootstrap": True}
-            cfg.pop("tokenizer", None)
-        runtime_config_changed = True
+                                       qwen4_can_prepare_from_disk, qwen4_mtp_pack_path)
+        current_draft = qwen4.mtp_pack(cfg, allow_uninstalled=True)
+        updated_draft = qwen4_mtp_pack_path(a.config, sycl=cfg.get("backend") == "sycl", updated=True)
+        if current_draft != updated_draft:
+            original = cfg
+            if qwen4_can_prepare_from_disk(cfg, a.config):
+                try:
+                    candidate = {**cfg}
+                    candidate.pop("model_bootstrap", None)
+                    cfg = prepare_installed_model(candidate, a.config, model_path(cfg), refresh_qwen4_mtp=True)
+                except (OSError, ValueError) as error:
+                    print(f"[strata] Qwen4 preparation can be retried from Model Management: {error}", flush=True)
+            if installed_model_path(cfg, a.config) is None:
+                cfg = {**cfg, "model_bootstrap": True}
+                cfg.pop("tokenizer", None)
+            runtime_config_changed = runtime_config_changed or cfg != original
 
     if a.engine == "strata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
