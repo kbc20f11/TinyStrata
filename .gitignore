@@ -42,6 +42,7 @@
 !/installer/
 /installer/**
 !/installer/TinyStrataSetup.iss
+!/installer/installed-runtime.iss
 !/installer/install-runtime.ps1
 !/installer/resolve-intel-runtime.ps1
 !/installer/launch-ui.ps1
@@ -111,6 +112,7 @@
 !/tests/installer-entrypoints.ps1
 !/tests/installer-hip-runtime.ps1
 !/tests/installer-update-transaction.ps1
+!/tests/installer-windows-upgrade.ps1
 !/tests/test_hip_runtime.py
 !/tests/test_hip_runtime_integration.py
 !/tests/test_install_guard.py

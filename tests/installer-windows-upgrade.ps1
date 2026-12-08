@@ -1,0 +1,125 @@
+﻿#Requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Compiler)
+
+$ErrorActionPreference = 'Stop'
+$compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
+$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'installer\installed-runtime.iss'
+$parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
+$scratch = Join-Path $parent ('tinystrata-setup-upgrade-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($scratch)
+
+function New-FixtureFile([string]$Path) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+    [IO.File]::WriteAllText($Path, '')
+}
+
+function New-FixtureRuntime([string]$Name, [string]$Backend, [bool]$Desktop = $false) {
+    $root = Join-Path $scratch $Name
+    New-FixtureFile (Join-Path $root 'python\python.exe')
+    New-FixtureFile (Join-Path $root 'TinyStrata\run.py')
+    if ($Desktop) {
+        New-FixtureFile (Join-Path $root 'launch-ui.ps1')
+        New-FixtureFile (Join-Path $root 'TinyStrata\portable_ui.py')
+    } else {
+        New-FixtureFile (Join-Path $root 'start-api.cmd')
+    }
+    if ($Backend -eq 'cuda') {
+        New-FixtureFile (Join-Path $root 'TinyStrata-work\build\tinystrata-gemma4.exe')
+    } else {
+        New-FixtureFile (Join-Path $root 'TinyStrata\package-runtime.json')
+        $backendDir = @{ hip = 'build-hip'; sycl = 'intel-stages' }[$Backend]
+        [void][IO.Directory]::CreateDirectory((Join-Path $root "TinyStrata-work\$backendDir"))
+    }
+    return $root
+}
+
+try {
+    $desktop = Join-Path $scratch 'desktop'
+    $programs = Join-Path $scratch 'programs'
+    $fresh = Join-Path $scratch 'fresh'
+    $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $ui = New-FixtureRuntime '利用者の選択\TinyStrata' cuda $true
+    $cuda = New-FixtureRuntime 'previous CUDA folder' cuda
+    $unrelated = New-FixtureRuntime 'another CUDA folder' cuda
+    $hip = New-FixtureRuntime 'local\TinyStrata Radeon API Beta' hip
+    $bundled = New-FixtureRuntime 'AVITO\runtime\bundled\tinystrata' cuda
+
+    $shell = New-Object -ComObject WScript.Shell
+    function New-FixtureLink([string]$Path, [string]$Target, [string]$Root, [string]$Arguments = '') {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+        $link = $shell.CreateShortcut($Path)
+        $link.TargetPath = $Target
+        $link.WorkingDirectory = $Root
+        $link.Arguments = $Arguments
+        $link.Save()
+    }
+
+    $uiArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $ui 'launch-ui.ps1') + '"'
+    New-FixtureLink (Join-Path $desktop 'TinyStrata.lnk') $powershell $ui $uiArgs
+    $legacyGroup = Join-Path $programs 'TinyStrata CUDA API (Beta)'
+    $obsolete = Join-Path $legacyGroup 'TinyStrata API（ベータ）を起動.lnk'
+    $distinct = Join-Path $legacyGroup 'TinyStrata other (Beta).lnk'
+    New-FixtureLink $obsolete (Join-Path $cuda 'start-api.cmd') $cuda
+    New-FixtureLink $distinct (Join-Path $unrelated 'start-api.cmd') $unrelated
+    New-FixtureLink (Join-Path $desktop 'TinyStrata API.lnk') (Join-Path $bundled 'start-api.cmd') $bundled
+
+    $fixture = @'
+[Setup]
+AppName=TinyStrata installer path test
+AppVersion=1
+Uninstallable=no
+PrivilegesRequired=lowest
+DefaultDirName={tmp}
+OutputBaseFilename=installed-runtime-test
+
+[Code]
+#include "__SOURCE__"
+
+function InitializeSetup: Boolean;
+var
+  Root, Local, Desktop, Programs, Shell, Previous: String;
+  Lines: TArrayOfString;
+begin
+  Root := AddBackslash(ExpandConstant('{param:FIXTURE|}'));
+  Local := Root + 'local';
+  Desktop := Root + 'desktop';
+  Programs := Root + 'programs';
+  Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Previous := Root + 'previous CUDA folder';
+  SetArrayLength(Lines, 8);
+  Lines[0] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', True);
+  Lines[1] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', False);
+  Lines[2] := LocateRuntime(Local, Desktop, Programs, Shell, 'cuda', True);
+  Lines[3] := LocateRuntime(Local, Desktop, Programs, Shell, 'cuda', False);
+  Lines[4] := LocateRuntime(Local, Desktop, Programs, Shell, 'hip', False);
+  Lines[5] := LocateRuntime(Local, Desktop, Programs, Shell, 'sycl', False);
+  Lines[6] := ShortcutInstallRoot(Desktop + '\TinyStrata API.lnk', Shell, 'cuda', False);
+  if LegacyApiLinks(Programs + '\TinyStrata CUDA API (Beta)', Previous, 'cuda', True) then
+    Lines[7] := 'removed';
+  SaveStringsToUTF8File(Root + 'result.txt', Lines, False);
+  Result := False;
+end;
+'@
+    $iss = Join-Path $scratch 'fixture.iss'
+    [IO.File]::WriteAllText($iss, $fixture.Replace('__SOURCE__', $source), [Text.UTF8Encoding]::new($true))
+    & $compilerPath /Qp "/O$scratch" $iss
+    if ($LASTEXITCODE -ne 0) { throw 'Could not compile the installer path test.' }
+    Start-Process -FilePath (Join-Path $scratch 'installed-runtime-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/FIXTURE=`"$scratch`"") -WindowStyle Hidden -Wait
+    $actual = [IO.File]::ReadAllLines((Join-Path $scratch 'result.txt'))
+    $expected = @((Join-Path $fresh 'TinyStrata Desktop'), (Join-Path $fresh 'TinyStrata CUDA API'),
+                  $ui, $cuda, $hip, (Join-Path $scratch 'local\TinyStrata Intel API'), '', 'removed')
+    if (($actual -join "`n") -cne ($expected -join "`n")) {
+        throw "Installer location results differ. Expected [$($expected -join '; ')], got [$($actual -join '; ')]."
+    }
+    if ((Test-Path -LiteralPath $obsolete) -or -not (Test-Path -LiteralPath $distinct)) {
+        throw 'Legacy shortcut migration did not preserve the unrelated link.'
+    }
+    Write-Output 'Installer upgrade location and shortcut checks passed.'
+} finally {
+    $resolved = (Resolve-Path -LiteralPath $scratch).Path
+    if (($resolved -eq $scratch) -and ([IO.Path]::GetDirectoryName($resolved) -eq $parent) -and
+        ([IO.Path]::GetFileName($resolved) -match '^tinystrata-setup-upgrade-[a-f0-9]{32}$')) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

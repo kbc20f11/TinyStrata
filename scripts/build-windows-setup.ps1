@@ -12,7 +12,7 @@ param(
     [string]$UiPackage,
     [string]$UiUrl,
     [ValidatePattern('^[a-f0-9]{7,40}$')][string]$RequiredEngineCommit,
-    [ValidatePattern('^\d+\.\d+\.\d+-beta\.\d+$')][string]$SetupVersion
+    [ValidatePattern('^\d+\.\d+\.\d+(?:(?:-beta)?\.\d+)?$')][string]$SetupVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -126,8 +126,10 @@ $defines = @(Get-PackageDefines '' $CudaPackage $CudaUrl 'cuda') +
            @(Get-UiPackageDefines)
 if ($IntelUrl) { $defines += '/DIntelOnlineCatalog=1' }
 if ($SetupVersion) {
-    $defines += "/DSetupVersion=$SetupVersion"
-    $defines += "/DSetupFileVersion=$($SetupVersion.Replace('-beta.', '.'))"
+    $version = $SetupVersion.Replace('-beta.', '.')
+    $fileVersion = if (($version -split '\.').Count -eq 3) { "$version.0" } else { $version }
+    $defines += "/DSetupVersion=$version"
+    $defines += "/DSetupFileVersion=$fileVersion"
 }
 $source = Join-Path $repository 'installer\TinyStrataSetup.iss'
 & $compilerPath "/O$output" @defines $source

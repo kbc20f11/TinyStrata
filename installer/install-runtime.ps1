@@ -58,7 +58,7 @@ function Expand-VerifiedArchive {
     try {
         $actualHash = Get-StreamSha256 $stream
         if ($actualHash -ne $Sha256) {
-            throw 'This ZIP does not match the published TinyStrata Beta SHA-256. Select or download the release ZIP again.'
+            throw 'This ZIP does not match the published TinyStrata SHA-256. Select or download the release ZIP again.'
         }
         $stream.Position = 0
         $archiveFile = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
@@ -522,7 +522,7 @@ try {
         }
         Confirm-ModelFreeStartup $incoming $scratch
         Install-VerifiedPayload $root $incoming $scratch
-        Write-Output 'TinyStrata Beta installed.'
+        Write-Output 'TinyStrata installed.'
     }
 } catch {
     $exitCode = 1

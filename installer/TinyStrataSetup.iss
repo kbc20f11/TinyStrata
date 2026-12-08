@@ -4,7 +4,7 @@
 #define KitName "TinyStrata API"
 #endif
 #ifndef SetupVersion
-#define SetupVersion "2026.12.3-beta.6"
+#define SetupVersion "2026.12.3.6"
 #endif
 #ifndef SetupFileVersion
 #define SetupFileVersion "2026.12.3.6"
@@ -82,11 +82,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 Uninstallable=no
 UsePreviousGroup=no
-#ifdef DesktopUi
-UsePreviousAppDir=yes
-#else
 UsePreviousAppDir=no
-#endif
 CloseApplications=no
 RestartApplications=no
 OutputDir=output
@@ -233,7 +229,7 @@ Name: "{userdesktop}\{code:GetUiDesktopName}"; Filename: "{sys}\WindowsPowerShel
 Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs|stop}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStopLink
 #else
 Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: IsStandaloneInstall
-Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Tasks: desktopicon; Check: IsStandaloneInstall
+Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiDesktopLink
 #endif
 
 [Code]
@@ -246,6 +242,8 @@ var
   PackageBytes, PackageUnpackedBytes: Int64;
   BackendConfigured: Boolean;
   ReadyDir, ReadyTasks, ReadySpace, ReadyNewLine: String;
+
+#include "installed-runtime.iss"
 
 function AdapterPriority(const PciId: String): Integer;
 begin
@@ -338,18 +336,14 @@ end;
 
 function GetDefaultRuntimeFolder(Param: String): String;
 begin
-#ifdef DesktopUi
-  Result := ExpandConstant('{localappdata}\TinyStrata UI Beta');
-#else
   ConfigureBackend;
-  if Backend = 'hip' then
-    Result := ExpandConstant('{localappdata}\TinyStrata Radeon API Beta')
-  else if Backend = 'sycl' then
-    Result := ExpandConstant('{localappdata}\TinyStrata Intel API Beta')
-  else if Backend = 'cuda' then
-    Result := ExpandConstant('{localappdata}\TinyStrata CUDA API Beta')
-  else
-    Result := ExpandConstant('{localappdata}\TinyStrata API Beta');
+  { Uninstallable=no leaves no Inno installation directory in the registry. }
+  Result := LocateRuntime(ExpandConstant('{localappdata}'), ExpandConstant('{userdesktop}'),
+    ExpandConstant('{userprograms}'), ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Backend,
+#ifdef DesktopUi
+    True);
+#else
+    False);
 #endif
 end;
 
@@ -359,24 +353,14 @@ begin
   Result := 'TinyStrata';
 #else
   ConfigureBackend;
-  if Backend = 'hip' then
-    Result := 'TinyStrata Radeon API'
-  else if Backend = 'sycl' then
-    Result := 'TinyStrata Intel API'
-  else if Backend = 'cuda' then
-    Result := 'TinyStrata CUDA API'
-  else
-    Result := '{#KitName}';
+  Result := ApiGroupName(Backend);
 #endif
 end;
 
 #ifdef DesktopUi
 function UiShortcutArgs(Mode: String): String;
 begin
-  Result := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
-    ExpandConstant('{app}\launch-ui.ps1') + '"';
-  if Mode = 'stop' then
-    Result := Result + ' -Stop';
+  Result := UiLauncherArgs(ExpandConstant('{app}'), Mode);
 end;
 
 function IsOwnedUiShortcut(const Path, Mode: String): Boolean;
@@ -480,21 +464,45 @@ begin
 end;
 #endif
 
-function EndsWithPath(const Path, Suffix: String): Boolean;
-begin
-  Result := (Length(Path) >= Length(Suffix)) and
-    (CompareText(Copy(Path, Length(Path) - Length(Suffix) + 1, Length(Suffix)), Suffix) = 0);
-end;
-
 function IsStandaloneInstall: Boolean;
 var
   Target: String;
 begin
   Target := RemoveBackslashUnlessRoot(WizardDirValue);
-  Result := (ExpandConstant('{param:AVITO|0}') <> '1') and
-    not EndsWithPath(Target, '\runtime\tinystrata') and
-    not EndsWithPath(Target, '\runtime\bundled\tinystrata');
+  Result := (ExpandConstant('{param:AVITO|0}') <> '1') and not IsBundledRuntimePath(Target);
 end;
+
+#ifndef DesktopUi
+function CanWriteApiDesktopLink: Boolean;
+begin
+  Result := IsStandaloneInstall and (WizardIsTaskSelected('desktopicon') or
+    LegacyApiLinks(ExpandConstant('{userdesktop}'), RemoveBackslashUnlessRoot(WizardDirValue), Backend, False));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Root, Group, Desktop, LegacyGroup: String;
+begin
+  if (CurStep <> ssPostInstall) or not IsStandaloneInstall then
+    Exit;
+  Root := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Group := ExpandConstant('{group}');
+  Desktop := ExpandConstant('{userdesktop}');
+  if CompareText(ShortcutInstallRoot(AddBackslash(Group) + GetStartName('') + '.lnk', '', Backend, False), Root) = 0 then begin
+    LegacyGroup := ExpandConstant('{userprograms}\') + ApiGroupName(Backend) + ' (Beta)';
+    LegacyApiLinks(Group, Root, Backend, True);
+    LegacyApiLinks(LegacyGroup, Root, Backend, True);
+    RemoveDir(LegacyGroup);
+    if ApiGroupName(Backend) <> 'TinyStrata API' then begin
+      LegacyGroup := ExpandConstant('{userprograms}\TinyStrata API (Beta)');
+      LegacyApiLinks(LegacyGroup, Root, Backend, True);
+      RemoveDir(LegacyGroup);
+    end;
+  end;
+  if CompareText(ShortcutInstallRoot(AddBackslash(Desktop) + GetStartName('') + '.lnk', '', Backend, False), Root) = 0 then
+    LegacyApiLinks(Desktop, Root, Backend, True);
+end;
+#endif
 
 function ReadySummary: String;
 var
