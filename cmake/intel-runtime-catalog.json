@@ -66,10 +66,10 @@
     }
   ],
   "bundle": {
-    "url": "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrata-api-windows-x64-sycl-1dbc89932379.zip",
-    "bytes": 1247003281,
-    "unpacked_bytes": 3659400535,
-    "sha256": "546d648df9dd178cfc21042e00175d7d1df0ebf7af449466e11ce8f68a8531a9"
+    "url": "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrata-api-windows-x64-sycl-c492311d73fe.zip",
+    "bytes": 1247003608,
+    "unpacked_bytes": 3659404783,
+    "sha256": "aea61edb04b5dc41d44ac1bc2eb8295b772a2da814da81d121d496d7ad4090c1"
   },
   "artifacts": [
     {
