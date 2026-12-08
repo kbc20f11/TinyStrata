@@ -15,6 +15,8 @@ The candidate uses the official [Qwen draft update](https://huggingface.co/Qwen/
 
 The four paired generation rates in run order were 136.02 → 138.01, 134.37 → 136.81, 133.83 → 135.87 and 133.13 → 134.20 tok/s. The 4K, 16K and image cases offered zero draft tokens. Their timings include ordinary run variation. The managed MTP depth remains 1. [Unsloth's published gains](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/MTP/README.md) use at least two draft tokens, with different hardware and quantization.
 
+The final installed bundle at `06cc4c9` also completed four fresh v3 starts. It measured 134.33 tok/s generation, 3,126.12 tok/s for 4K, 3,135.63 tok/s for 16K, and 0.78 / 2.61 s for the image. Its responses and 1,272 / 1,776 draft counts matched the first updated run. Generation matched the previous bundle on this replay, so the +1.40% timing difference did not reproduce.
+
 All 36 paired v3 cases matched in visible text, reasoning text, stop reason and token counts. The standard text caps stopped in reasoning. Separate functional checks verified completed short, 4K and 16K document answers, image extraction, invalid-image retry, conversation reuse, and tool calls. These tests used the same native build and public fixture structure. Ampere, Ada, RDNA 4, Intel and MTP2+ inference were not measured for this update.
 
 Benchmark source `c06c0e5f68bdff25b8d100b529bd5f782e41a1e9`; workload manifest SHA-256 `aa49a07349a72542a089222c755d4aa8203ab44b35e22fb3166838ef086eabde`; image SHA-256 `b6983fe5adacff8a4fc2f8b7b0cd3b235d8961550e9f9bca7a669396b3d33138`.
