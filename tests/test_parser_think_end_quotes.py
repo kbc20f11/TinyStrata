@@ -1,4 +1,4 @@
-# Adapted from Strata dd22221e6 (MIT; see NOTICE).
+# Adapted from Strata dd22221e6 and a16119dac5 (MIT; see NOTICE).
 """#5605 / #6218: whether a `</think>` right after a quote ends the thinking or is the model quoting its own tag.
 - #5605: a quote that CLOSES a sentence (`said "Reply with the number only."</think>2`) does not open a quotation the tag is in: the thinking ends there
   (the answer was kept as reasoning, so it came back empty).
@@ -28,6 +28,16 @@ class ThinkEndQuotes(unittest.TestCase):
         for step in (1, 2, 7, 100000):
             self.assertEqual(split(text, step), {"reasoning": reasoning, "content": content}, (text, step))
 
+    def check_all_splits(self, text, reasoning, content):
+        self.check(text, reasoning, content)
+        wanted = {"reasoning": reasoning, "content": content}
+        for cut in range(len(text) + 1):
+            with self.subTest(text=text, cut=cut):
+                parser = OutputParser(thinking=True)
+                events = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.finish()
+                got = {kind: "".join(e.text for e in events if e.kind == kind) for kind in wanted}
+                self.assertEqual(got, wanted)
+
     def test_a_closing_quote_before_the_end_5605(self):
         self.check('The user said "Reply with the number only."' + END + "2", 'The user said "Reply with the number only."', "2")
         self.check("It is `x`" + END + "answer", "It is `x`", "answer")
@@ -47,6 +57,19 @@ class ThinkEndQuotes(unittest.TestCase):
     def test_a_backtick_answer_after_a_real_end_is_not_taken_for_a_quote(self):
         self.check("used `x`\n" + END + "\n\n`code` block", "used `x`\n", "`code` block")
         self.check("plan\n" + END + "\n\n`code` block", "plan\n", "`code` block")
+
+    def test_fenced_draft_and_answer_at_every_chunk_boundary(self):
+        for fence in ("```", "````"):
+            draft = fence + "python\ndef f(n):\n    return n > 1\n" + fence
+            answer = fence + "python\nprint(f(2))\n" + fence
+            for before, after, body in (("", "", answer), ("", "\n\n", answer),
+                                         ("\n", "\n\n", answer), ("", "", "")):
+                text = draft + before + END + after + body
+                self.check_all_splits(text, draft + before, body)
+
+    def test_an_inline_triple_backtick_span_can_still_quote_the_tag(self):
+        reasoning = "the marker ```" + END + "``` is literal\n"
+        self.check_all_splits(reasoning + END + "\n\nanswer", reasoning, "answer")
 
     def test_no_quote_at_all(self):
         self.check("plan" + END + "answer", "plan", "answer")

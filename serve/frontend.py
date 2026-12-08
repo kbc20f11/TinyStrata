@@ -1540,13 +1540,24 @@ class OutputParser:
 
     def _quoted_think_end(self, i: int) -> bool | None:
         """Tell a quoted tag from a real `</think>` even when Qwen writes an answer on the same line."""
-        # Adapted from Strata dd22221e6 and a2497178b (MIT, see NOTICE).
+        # Adapted from Strata dd22221e6, a2497178b and a16119dac5 (MIT, see NOTICE).
         head = self.line + self.buf[:i]
         before = head[-1:]
         after = self.buf[i + len(THINK_END):]
-        if before not in ('"', "'", "`"):
+        unquoted_prefix = before not in ('"', "'", "`")
+        if unquoted_prefix or head.endswith("```"):
+            # Include fences in this chunk as well as those already emitted.
+            snap = self._snap()
+            self._track(self.buf[:i])
+            fence, line, ticks = self.fence, self.line, self.ticks
+            self._restore(snap)
+            closing = line.strip()
+            if fence.startswith("`") and closing.startswith(fence) and not closing.rstrip("`"):
+                # A closing fence can directly precede the tag and the answer's opening fence.
+                return False
+        if unquoted_prefix:
             # A tag on its own line can be enclosed by a backtick span across lines.
-            if (head.rstrip().endswith("`") or not head.strip()) and (self.ticks + head.count("`")) % 2 == 1:
+            if (line.rstrip().endswith("`") or not line.strip()) and (ticks + line.count("`")) % 2 == 1:
                 if not after.strip():
                     return None
                 return after.lstrip().startswith("`")
