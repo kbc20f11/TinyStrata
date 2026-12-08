@@ -106,25 +106,24 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(rows[INKLING]['management']['download_bytes'], D.FIXED_INKLING_MODEL.size + D.FIXED_INKLING_VISION.size)
         self.assertEqual(rows[INKLING]['thinking']['default'], 'medium')
 
-    def test_legacy_inkling_is_unavailable_and_offers_an_ordinary_download(self):
-        pinned = D.LEGACY_INKLING_MODELS[1]
-        state = self.file(pinned, b'legacy Inkling fixture')
+    def test_retired_inkling_iq4_is_unavailable_and_offers_an_iq3_download(self):
+        state = self.f.models / 'Inkling-2-Mini-UD-IQ4_XS.gguf'
+        state.write_bytes(b'legacy Inkling fixture')
         self.file(D.FIXED_INKLING_VISION, b'vision')
         profile = self.f.profiles.get(INKLING)
         saved = {**profile.config, 'model_source': 'managed', 'args': ['--model', str(state)]}
-        with patch.object(D, 'LEGACY_INKLING_MODELS', (replace(pinned, size=state.stat().st_size),)):
-            self.f.profiles.update(INKLING, model_setup.configure_download(saved, profile.path))
-            row = next(row for row in self.f.control.catalog() if row['id'] == INKLING)
-            self.assertFalse(row['installed'])
-            self.assertFalse(row['management']['complete'])
-            self.assertNotIn('update_available', row['management'])
-            self.assertTrue(row['management']['can_download'])
-            self.assertTrue(row['management']['can_delete'])
-            self.assertEqual(row['management']['download_bytes'],
-                             D.FIXED_INKLING_MODEL.size + D.FIXED_INKLING_VISION.size)
-            self.assertEqual(row['management']['disk_bytes'], len(b'vision'))
-            self.assertEqual(row['management']['deletable_bytes'], len(b'legacy Inkling fixturevision'))
-            self.assertEqual(state.read_bytes(), b'legacy Inkling fixture')
+        self.f.profiles.update(INKLING, model_setup.configure_download(saved, profile.path))
+        row = next(row for row in self.f.control.catalog() if row['id'] == INKLING)
+        self.assertFalse(row['installed'])
+        self.assertFalse(row['management']['complete'])
+        self.assertNotIn('update_available', row['management'])
+        self.assertTrue(row['management']['can_download'])
+        self.assertTrue(row['management']['can_delete'])
+        self.assertEqual(row['management']['download_bytes'],
+                         D.FIXED_INKLING_MODEL.size + D.FIXED_INKLING_VISION.size)
+        self.assertEqual(row['management']['disk_bytes'], len(b'vision'))
+        self.assertEqual(row['management']['deletable_bytes'], len(b'vision'))
+        self.assertEqual(state.read_bytes(), b'legacy Inkling fixture')
 
     def test_renamed_inkling_weight_from_a_different_revision_is_incomplete(self):
         self.file(D.FIXED_INKLING_MODEL, b'truncated or renamed weights')
@@ -133,20 +132,19 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(row['management']['complete'])
         self.assertTrue(row['management']['can_download'])
 
-    def test_normal_inkling_download_installs_only_current_weights_and_retains_old_for_explicit_deletion(self):
-        old = D.LEGACY_INKLING_MODELS[1]
+    def test_normal_inkling_download_and_removal_leave_retired_iq4_unowned(self):
         new = D.FIXED_INKLING_MODEL
-        previous = self.file(old, b'legacy weights')
+        previous = self.f.models / 'Inkling-2-Mini-UD-IQ4_XS.gguf'
+        previous.write_bytes(b'legacy weights')
         current = self.f.models / new.filename
         contents = b'new pinned weights'
         unrelated = self.file(D.LEGACY_INKLING_MODELS[0], b'unowned IQ3 experiment')
-        self.enterContext(patch.object(D, 'LEGACY_INKLING_MODELS', (D.LEGACY_INKLING_MODELS[0],
-                            replace(old, size=previous.stat().st_size))))
         self.enterContext(patch.object(D, 'FIXED_INKLING_MODEL', replace(new, size=len(contents),
                             sha256=hashlib.sha256(contents).hexdigest())))
         profile = self.f.profiles.get(INKLING)
         controller = self.f.control
         config = {**profile.config, 'model_source': 'managed', 'vision_mode': 'no',
+                  'inkling_previous_model': previous.name,
                   'args': ['--model', str(previous)]}
         self.f.profiles.update(INKLING, model_setup.configure_download(config, profile.path), save=True)
         active_engine = self.f.svc.engine
@@ -170,18 +168,17 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(previous.is_file())
         prepared = self.f.profiles.get(INKLING).config
         self.assertEqual(model_setup.model_path(prepared), current)
-        self.assertEqual(prepared['inkling_previous_model'], old.filename)
+        self.assertNotIn('inkling_previous_model', prepared)
         row = next(row for row in controller.catalog() if row['id'] == INKLING)
         self.assertTrue(row['installed'])
         self.assertTrue(row['management']['complete'])
         self.assertNotIn('update_ready', row['management'])
         self.assertFalse(row['management']['can_download'])
         self.assertTrue(row['management']['can_delete'])
-        self.assertEqual(row['management']['deletable_bytes'] - row['management']['disk_bytes'],
-                         len(b'legacy weights'))
+        self.assertEqual(row['management']['deletable_bytes'], row['management']['disk_bytes'])
         removed = controller.delete(INKLING)
-        self.assertGreaterEqual(removed['deleted_bytes'], len(b'legacy weightsnew pinned weights'))
-        self.assertFalse(previous.exists())
+        self.assertGreaterEqual(removed['deleted_bytes'], len(b'new pinned weights'))
+        self.assertEqual(previous.read_bytes(), b'legacy weights')
         self.assertFalse(current.exists())
         self.assertEqual(unrelated.read_bytes(), b'unowned IQ3 experiment')
 

@@ -297,6 +297,8 @@ def migrate_managed_model(cfg: dict, config_path: str | Path) -> dict:
     new["args"][new["args"].index("--model") + 1] = str(directory / FIXED_INKLING_MODEL.filename)
     if retained:
         new["inkling_previous_model"] = old.filename
+    else:
+        new.pop("inkling_previous_model", None)
     new.pop("tokenizer", None)
     if installed_model_path(new) is None:
         new["model_bootstrap"] = True

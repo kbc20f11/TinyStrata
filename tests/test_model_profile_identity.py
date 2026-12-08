@@ -167,11 +167,11 @@ class SameArchitectureProfiles(unittest.TestCase):
             self.assertEqual(bundle.call_args.kwargs["_manifests"],
                              (model_download.FIXED_INKLING_MODEL, model_download.FIXED_INKLING_VISION))
 
-    def test_managed_inkling_migrates_iq4_to_the_pinned_iq3_path(self):
+    def test_managed_inkling_migrates_the_previous_iq3_to_the_pinned_path(self):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        legacy = model_download.LEGACY_INKLING_MODELS[1]
+        legacy = model_download.LEGACY_INKLING_MODELS[0]
         old = directory / legacy.filename
         new = directory / model_download.FIXED_INKLING_MODEL.filename
         data = b"old pinned Inkling fixture"
@@ -229,21 +229,23 @@ class SameArchitectureProfiles(unittest.TestCase):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        old = directory / model_download.LEGACY_INKLING_MODELS[0].filename
-        old.write_bytes(b"explicit Inkling model")
-        args = SimpleNamespace(model=old, model_family="inkling2", config=path, backend="cuda",
-                               exe=None, kv_type=None, lib_dir=None, port=None, host=None, api_key=None, gpu=None)
-        with patch.object(model_setup, "model_architecture", return_value="inkling2_loop"), \
-             patch.object(model_setup, "prepare_installed_model", side_effect=lambda cfg, *a, **kw: cfg):
-            cfg, _ = launcher.prepare(args)
-        self.assertEqual(model_setup.model_path(cfg), old)
-        self.assertEqual(cfg["model_source"], "local")
+        for filename in (model_download.LEGACY_INKLING_MODELS[0].filename, "Inkling-2-Mini-UD-IQ4_XS.gguf"):
+            with self.subTest(filename=filename):
+                old = directory / filename
+                old.write_bytes(b"explicit Inkling model")
+                args = SimpleNamespace(model=old, model_family="inkling2", config=path, backend="cuda",
+                                       exe=None, kv_type=None, lib_dir=None, port=None, host=None, api_key=None, gpu=None)
+                with patch.object(model_setup, "model_architecture", return_value="inkling2_loop"), \
+                     patch.object(model_setup, "prepare_installed_model", side_effect=lambda cfg, *a, **kw: cfg):
+                    cfg, _ = launcher.prepare(args)
+                self.assertEqual(model_setup.model_path(cfg), old)
+                self.assertEqual(cfg["model_source"], "local")
 
     def test_standalone_inkling_launcher_bootstraps_only_the_pinned_revision(self):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        old = directory / model_download.LEGACY_INKLING_MODELS[1].filename
+        old = directory / "Inkling-2-Mini-UD-IQ4_XS.gguf"
         previous = b"old managed checkpoint"
         old.write_bytes(previous)
         new = directory / model_download.FIXED_INKLING_MODEL.filename
@@ -252,15 +254,13 @@ class SameArchitectureProfiles(unittest.TestCase):
                "tokenizer": "legacy-tokenizer", "cwd": str(self.root), "private_setting": "retained"}
         args = SimpleNamespace(model=None, model_family="inkling2", config=path, backend="cuda",
                                exe=None, kv_type=None, lib_dir=None, port=None, host=None, api_key=None, gpu=None)
-        legacy = replace(model_download.LEGACY_INKLING_MODELS[1], size=len(previous))
         pinned = replace(model_download.FIXED_INKLING_MODEL, size=12)
-        with patch.object(model_download, "LEGACY_INKLING_MODELS", (legacy,)), \
-             patch.object(model_download, "FIXED_INKLING_MODEL", pinned), \
+        with patch.object(model_download, "FIXED_INKLING_MODEL", pinned), \
              patch.object(model_setup, "prepare_installed_model", side_effect=lambda cfg, *a, **kw: cfg) as prepare:
             path.write_text(json.dumps(cfg), encoding="utf-8")
             pending, _ = launcher.prepare(args)
             self.assertEqual(model_setup.model_path(pending), new)
-            self.assertEqual(pending["inkling_previous_model"], old.name)
+            self.assertNotIn("inkling_previous_model", pending)
             self.assertEqual(pending["private_setting"], "retained")
             self.assertTrue(pending["model_bootstrap"])
             self.assertNotIn("tokenizer", pending)
@@ -277,15 +277,14 @@ class SameArchitectureProfiles(unittest.TestCase):
             prepare.assert_called_once_with(ready, path, new)
             self.assertEqual(old.read_bytes(), previous)
 
-    def test_direct_api_migrates_managed_inkling_before_starting_inference(self):
+    def test_direct_api_does_not_infer_with_the_retired_inkling_iq4(self):
         path = self.root / "config-inkling2.json"
         directory = self.root / "model-files"
         directory.mkdir()
-        legacy = model_download.LEGACY_INKLING_MODELS[1]
-        old = directory / legacy.filename
+        old = directory / "Inkling-2-Mini-UD-IQ4_XS.gguf"
         old.write_bytes(b"managed IQ4")
         path.write_text(json.dumps({"arch": "inkling2_loop", "model_name": INKLING, "backend": "cuda",
-                                    "model_source": "managed", "vision_mode": "no",
+                                    "model_source": "managed", "vision_mode": "no", "inkling_previous_model": old.name,
                                     "args": ["--model", str(old)], "cwd": str(self.root),
                                     "tokenizer": "legacy-tokenizer"}), encoding="utf-8")
         args = ["server", "--engine", "strata", "--config", str(path), "--port", "0",
@@ -295,7 +294,6 @@ class SameArchitectureProfiles(unittest.TestCase):
             pass
 
         with patch.object(sys, "argv", args), \
-             patch.object(model_download, "LEGACY_INKLING_MODELS", (replace(legacy, size=old.stat().st_size),)), \
              patch.object(server, "StrataEngine", side_effect=AssertionError("no native engine may start")), \
              patch.object(server, "serve", side_effect=ReachedHTTPServer) as http:
             with self.assertRaises(ReachedHTTPServer):
@@ -312,6 +310,7 @@ class SameArchitectureProfiles(unittest.TestCase):
         saved = config.load(path)
         self.assertEqual(model_setup.model_path(saved), directory / model_download.FIXED_INKLING_MODEL.filename)
         self.assertNotIn("tokenizer", saved)
+        self.assertNotIn("inkling_previous_model", saved)
 
     def test_same_architecture_request_still_requires_explicit_switch(self):
         switcher = ModelSwitcher.__new__(ModelSwitcher)

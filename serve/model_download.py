@@ -117,13 +117,11 @@ FIXED_INKLING_MODEL = _Manifest(
     "fd9ccedae17c1bb89744612fbb46730b5275f2a342133d0419776bd1ae311657",
     f"https://huggingface.co/{INKLING_MODEL_REPO}/resolve/{INKLING_MODEL_REVISION}/{INKLING_MODEL_UPSTREAM_FILENAME}?download=true",
 )
+# Migration identity for the earlier IQ3 revision.
 LEGACY_INKLING_MODELS = (
     _Manifest(INKLING_MODEL_REPO, "800c946d7b9c830c86290df49afbbe91db8455f5",
               INKLING_MODEL_UPSTREAM_FILENAME, 11_663_309_504,
               "bd7ef0865adf119b5183e45e741c629bafa649769b33b5ebf689bb4bcc4690d6", ""),
-    _Manifest(INKLING_MODEL_REPO, "800c946d7b9c830c86290df49afbbe91db8455f5",
-              "Inkling-2-Mini-UD-IQ4_XS.gguf", 15_733_755_232,
-              "a861d21e7c6d7bc69d8cdcdfb9eb195fd37ef1cd2ab31499db61cd7d30d9b3a1", ""),
 )
 INKLING_VISION_REPO = "strata-engine/Inkling-2-Mini-Strata"
 INKLING_VISION_REVISION = "04996a1e2c45009b6a04f2af126cb6bdb2ba3587"
