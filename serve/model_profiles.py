@@ -502,8 +502,7 @@ class ModelProfiles:
         extra = {"assistant": Path(assistant) if assistant is not None else None,
                  "assistant_verified": assistant_verified} if profile.arch == "gemma4" else {}
         if profile.arch == qwen4.ARCH:
-            extra.update(engram=Path(engram) if engram is not None else None, engram_verified=engram_verified,
-                         refresh_qwen4_mtp=True)
+            extra.update(engram=Path(engram) if engram is not None else None, engram_verified=engram_verified)
         prepared = model_setup.prepare_installed_model(cfg, profile.path, model,
                     projector=Path(projector) if projector is not None else None,
                     projector_verified=projector_verified, **extra)

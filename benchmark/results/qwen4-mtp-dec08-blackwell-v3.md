@@ -2,7 +2,7 @@
 
 Measured on 2026-12-08 on the physical 24,467 MiB card with driver 597.30. Each arm ran four fresh starts using the [v3 charter](../README.md#benchmark-charter) and the managed UD-IQ3_XXS profile. Both used INT8 KV, 256K context, auto chunk (4,096), MTP1 with the Q4 draft head, automatic Expert placement (10,240 resident) and GPU Vision. The same CUDA executable was used in both arms (SHA-256 `e999be4da908f82d8629986a3d70d02702ff629fa8bebf07daf0fbaf69c0ecae`).
 
-The candidate uses the official [Qwen draft update](https://huggingface.co/Qwen/Qwen4-35B-A3B/commit/e45bb9529f2e6c3f4c2c91984926a3e1619f296d) as quantized in [Unsloth revision 9bf17588](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/9bf175881f7277a5721b020e78d42b0983b07cb1). Replacing only the 486,792,192-byte draft region produced the exact published first-shard SHA-256. The Engram shard and vision projector were reused. Applying the range directly to the existing packer produced the same draft artifacts byte for byte as the candidate used in v3.
+The candidate uses the official [Qwen draft update](https://huggingface.co/Qwen/Qwen4-35B-A3B/commit/e45bb9529f2e6c3f4c2c91984926a3e1619f296d) as quantized in [Unsloth revision 9bf17588](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/9bf175881f7277a5721b020e78d42b0983b07cb1). Replacing only the 486,792,192-byte draft region produced the exact published first-shard SHA-256. The Engram shard and vision projector were reused on the test PC. Managed installations use the updated pinned GGUF bundle and prepare its embedded drafter.
 
 | Metric | Previous MTP | Updated MTP | Change |
 | --- | ---: | ---: | ---: |
