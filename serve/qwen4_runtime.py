@@ -21,7 +21,7 @@ EXPERTS_PER_LAYER = 256
 EXPERT_TOTAL = EXPERT_LAYERS * EXPERTS_PER_LAYER
 MTP_MAX_DEPTH = 3
 INTEL_MTP_POSITION_ENV = "TINYSTRATA_QWEN4_MTP_MAX_POSITION"
-INTEL_MTP_POSITION_LIMITS = (2048, 4096, 8192, 16384, 32768)
+MTP_POSITION_LIMITS = (2048, 4096, 8192, 16384, 32768)
 MTP_PACK_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 MTP_SHORTLIST = "draft_vocab.bin"
 MTP_TOOLS = ("prepare_qwen4_mtp.py", MTP_SHORTLIST)
@@ -276,7 +276,7 @@ def intel_engine_args(cfg: dict, values: dict, context: int | None, chunk: int, 
         # The selected native owns the default. Older stages ignore this
         # environment option and continue to start with their original limit.
         limit = (cfg.get("env") or {}).get(INTEL_MTP_POSITION_ENV)
-        if limit is not None and limit not in map(str, INTEL_MTP_POSITION_LIMITS):
+        if limit is not None and limit not in map(str, MTP_POSITION_LIMITS):
             raise ValueError("Intel Qwen4 MTP position limit must be 2048, 4096, 8192, 16384 or 32768")
     if cfg.get("vision") and cfg.get("vision_mode") == "gpu":
         command.append("--vision")

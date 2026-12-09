@@ -3431,6 +3431,8 @@ def child_env(cfg: dict) -> dict:
             env.setdefault("TINYSTRATA_QWEN4_MTP_SAMPLE", "1")
             env.setdefault("STRATA_SPEC_COUPLED", "1")
             env.setdefault("STRATA_SPEC_PROB", "0")
+            if cfg.get("backend") == "hip":
+                env.setdefault("TINYSTRATA_QWEN4_LONG_MTP", "1")
         if cfg.get("backend", "cuda") == "cuda" and depth == 1:
             # Qwen4 depth one verifies two rows. Use the exact CUDA router
             # and group the routing work across those rows.

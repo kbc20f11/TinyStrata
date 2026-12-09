@@ -182,25 +182,27 @@ class BenchmarkProfileMigration(unittest.TestCase):
         report['models']['qwen4']['mtp_position_limit'] = 32768
         self.assertIn('within the 32,768-position limit. Images use causal generation.', bench.render_report(report))
 
-    def test_qwen4_v3_allows_intel_text_drafts_only_within_reported_limit(self):
+    def test_qwen4_v3_allows_text_drafts_only_within_reported_limit(self):
         original = dict(backend='sycl', mtp=1, mtp_max=2)
         extended = bench.engine_snapshot({**original, 'mtp_position_limit': 32768})
-        self.assertEqual(bench.qwen4_intel_mtp_position_limit(original), 2048)
-        self.assertEqual(bench.qwen4_intel_mtp_position_limit(extended), 32768)
+        self.assertEqual(bench.qwen4_mtp_position_limit(original), 2048)
+        self.assertEqual(bench.qwen4_mtp_position_limit(extended), 32768)
         for info, category, prompt_tokens, expected in (
                 (original, 'generation', 512, True), (original, 'input_4k', 4096, False),
                 (extended, 'input_4k', 4096, True), (extended, 'input_16k', 16384, True),
                 (extended, 'generation', 32766, True), (extended, 'generation', 32767, False),
                 (extended, 'image', 1024, False), ({**extended, 'mtp': 0}, 'generation', 1024, False),
-                ({**extended, 'backend': 'cuda'}, 'input_4k', 4096, False),
-                ({**extended, 'backend': 'hip'}, 'generation', 512, True)):
+                ({**original, 'backend': 'hip'}, 'input_4k', 4096, False),
+                ({**extended, 'backend': 'cuda'}, 'input_4k', 4096, True),
+                ({**extended, 'backend': 'hip'}, 'input_16k', 16384, True),
+                ({**extended, 'backend': 'hip'}, 'image', 1024, False)):
             with self.subTest(info=info, category=category, prompt_tokens=prompt_tokens):
                 self.assertEqual(bench.qwen4_case_allows_drafts(info, category, prompt_tokens), expected)
         for limit in (0, True, '32768', 8000, 65536):
             with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'MTP position limit'):
-                bench.qwen4_intel_mtp_position_limit({**original, 'mtp_position_limit': limit})
+                bench.qwen4_mtp_position_limit({**original, 'mtp_position_limit': limit})
         with self.assertRaisesRegex(ValueError, 'MTP position limit'):
-            bench.qwen4_intel_mtp_position_limit({**extended, 'mtp': 0})
+            bench.qwen4_mtp_position_limit({**extended, 'mtp': 0})
 
     def test_qwen4_v3_keeps_the_installed_vision_mode_and_image_defaults(self):
         for mode in ('gpu', 'cpu'):
