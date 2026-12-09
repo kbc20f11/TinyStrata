@@ -1655,10 +1655,81 @@ diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_
 +
 +}  // namespace strata::kernels
 +#endif
+diff --git a/engine/src/prefill/moe_fused_iq.cu b/engine/src/prefill/moe_fused_iq.cu
+index cec462e..c42cb94 100644
+--- a/engine/src/prefill/moe_fused_iq.cu
++++ b/engine/src/prefill/moe_fused_iq.cu
+@@ -32,6 +32,7 @@
+ #include "strata/core/gfx12_platform_defaults.hpp"
+
+ #if defined(__HIPCC__)
++#include "strata/core/geometry.hpp"
+ #include "moe_f16_common.cuh"
+ #include "moe_f16_kq.hpp"
+ #include "moe_p1a.hpp"
+@@ -1912,8 +1913,9 @@ native_w11_kernel(const Batch b, const NativeGeom geo, const Tables tb, const ui
+         // (K-quant DOWN, gfx12 Qwen3.6 copy: n_ff 512 = two whole 256-value super-blocks a row, UD-Q4_K_XL's Q5_K / Q6_K downs) the same walk for a down row: a Q4_K / Q5_K / Q6_K down with K a multiple
+         // of 256, as the CUDA kernel's GU256 (D_ROWS_K % 256 == 0).  False for every other instance: GU instances keep their value, and the downs that exist (Q2_0, Q5_0, Q5_1, Q8_0, IQ4_NL,
+         // the trellis types) are no K-quants.
+-        constexpr bool KQD256 = !GU && (WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K) && D_ROWS_K % 256 == 0;
+-        constexpr bool GU256 = (GU && WT != T_Q2_0 && WT != T_Q8_0) || KQD256;
++        constexpr bool down256 = !GU && D_ROWS_K % 256 == 0 &&
++            (WT == T_Q4_K || WT == T_Q5_K || WT == T_Q6_K || WT == T_IQ3_S || WT == T_IQ4_XS);
++        constexpr bool GU256 = (GU && WT != T_Q2_0 && WT != T_Q8_0) || down256;
+         auto unit = [&](int s) -> const uint8_t* {
+             if constexpr (B128) return wrow + (s >> 1) * BS;
+             if (GU256) return wrow + (s >> 2) * BS;   // (Q2_0 gate/up: 64-value blocks, one a stage, like its down)
+@@ -3177,6 +3179,14 @@ bool q8d_hip_requested() {
+     static const bool on = [] { const char* v = std::getenv("STRATA_PF_FUSED_Q8D"); return v != nullptr && v[0] == '1'; }();
+     return on;
+ }
++bool qwen4_iqd_supported(int type, const DevInfo& d) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("STRATA_PF_FUSED_IQD");
++        return value && std::strcmp(value, "1") == 0 && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0;
++    }();
++    return enabled && d.w12 && D_ROWS_K % 256 == 0 &&
++        (type == T_IQ3_S || type == T_IQ4_XS || type == T_Q4_K);
++}
+ // STRATA_PF_FUSED_TQ on HIP (phase 4, opt-in, gfx12 only): "1" lets Gyro-S's TQK6 / TQK7 and Gyro-M's TQ2_T / TQ2_T layers take native_w11_kernel's
+ // trellis instances instead of MMQ (the decode is CUDA's: 15-bit states, MMQ's int8 codebook tq_lut_i8, one scale a 128-value block; Hadamard-folded
+ // downs through the FP32-H epilogue and rot_quant_h_kernel, as on CUDA).  The same switch as CUDA's.  gfx1151: STRATA_PF_TQ_G1151 (below); other gfx11: keeps its path.
+@@ -3235,6 +3245,7 @@ bool q6k_hip_requested() {
+ #endif
+ bool d_covered_on(int t, const DevInfo& d) {
+ #if defined(__HIPCC__)
++    if (qwen4_iqd_supported(t, d)) return true;
+     if (t == T_Q5_0) return d.w12 ? q50_on(d) : q50_on(d) && f16::requested();   // gfx1151 has no int8 kernel for Q5_0 down (the F16 prompt set must be on); gfx12 has only the int8 one
+     if (t == T_Q8_0 && !d.w12 && (f16::requested() || q8d_f16_default(d))) return true;
+     if (t == T_Q8_0 && d.w12 && (q8d_hip_requested() || q8gu_hip_requested() || q6k_hip_requested())) return true;   // (behind an i-quant gate/up with Q8D, a Q8_0 one with Q8GU, a Q6_K one with Q6K: native_supported)
+@@ -3797,7 +3808,8 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
+         const bool occ_gu = g.gu_type == T_IQ2_XXS || g.gu_type == T_IQ2_XS || g.gu_type == T_IQ2_S ||
+                             g.gu_type == T_IQ3_XXS || g.gu_type == T_IQ3_S || g.gu_type == T_IQ4_XS || g.gu_type == T_Q2_0 ||
+                             (kq_occ && (g.gu_type == T_Q4_K || g.gu_type == T_Q5_K));
+-        const bool occ_d = g.d_type == T_Q2_0 || g.d_type == T_Q8_0 || g.d_type == T_IQ4_NL || (kq_occ && g.d_type == T_Q5_1);
++        const bool occ_d = g.d_type == T_Q2_0 || g.d_type == T_Q8_0 || g.d_type == T_IQ4_NL ||
++            (kq_occ && g.d_type == T_Q5_1) || g.d_type == T_IQ3_S || g.d_type == T_IQ4_XS;
+ #endif
+         if (d.w12 && (reinterpret_cast<uintptr_t>(dm) & 15) != 0) {   // gfx12's down store: two float4 per lane
+             std::fprintf(stderr, "prefill fused experts (native): the down rows (%p) must be 16-byte aligned\n", (void*) dm);
+@@ -3878,6 +3890,12 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
+         else if (g.d_type == T_Q5_0) STRATA_NW_D(T_Q5_0);
+         else if (g.d_type == T_Q5_1) STRATA_NW_D(T_Q5_1);
+         else if (g.d_type == T_Q8_0) STRATA_NW_D(T_Q8_0);
++        else if constexpr (D_ROWS_K % 256 == 0) {
++            if (g.d_type == T_IQ3_S) STRATA_NW_D(T_IQ3_S);
++            else if (g.d_type == T_IQ4_XS) STRATA_NW_D(T_IQ4_XS);
++            else if (g.d_type == T_Q4_K) native_w11_kernel<T_Q4_K, false><<<g_d, NW_THREADS, 0, s>>>(b, g, tb, ha8, src, nullptr, dm);
++            else STRATA_NW_D(T_IQ4_NL);
++        }
+         else STRATA_NW_D(T_IQ4_NL);
+ #undef STRATA_NW_D
+ #undef STRATA_F16_LAUNCH
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+index 728ba22..0fcf69e 100644
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
-@@ -302,6 +302,15 @@
+@@ -302,6 +302,15 @@ bool ple_copy_stream_on() {
      return on;
  }
  }  // namespace
@@ -1674,7 +1745,66 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
  namespace strata::prefill {
  namespace {
 
-@@ -1657,6 +1666,13 @@
+@@ -445,6 +454,40 @@ inline bool staged_fo_on() {
+     cached.store(v ? 1 : 0, std::memory_order_release);
+     return v;
+ }
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++constexpr int64_t kQwen4ShortExpertTokens = 1024;
++
++inline bool qwen4_iqd_requested() {
++    static const bool requested = [] {
++        const char* value = std::getenv("STRATA_PF_FUSED_IQD");
++        return value && std::strcmp(value, "1") == 0 && std::strcmp(strata::core::kGeometryName, "q4_lite") == 0;
++    }();
++    return requested;
++}
++
++// Keep the existing staged prefill for short chunks using the three new down formats.
++inline bool keep_qwen4_short_expert_path(int64_t tokens, int down_type) {
++    using strata::quant::Type;
++    const auto type = static_cast<Type>(down_type);
++    return tokens <= kQwen4ShortExpertTokens && qwen4_iqd_requested() &&
++           (type == Type::IQ3_S || type == Type::IQ4_XS || type == Type::Q4_K);
++}
++
++inline int64_t qwen4_iqd_stream_floor(int64_t floor) {
++    if (floor > kQwen4ShortExpertTokens || !qwen4_iqd_requested()) return floor;
++    static const bool rdna4 = [] {
++        int device = 0;
++        cudaDeviceProp properties;
++        if (cudaGetDevice(&device) != cudaSuccess || cudaGetDeviceProperties(&properties, device) != cudaSuccess) {
++            (void) cudaGetLastError();
++            return false;
++        }
++        return strata::kernels::gfx_arch_is_gfx12_wmma(properties.gcnArchName);
++    }();
++    // Use the same floor for the buffer layout and the streamed dispatch, even without CPU sharing.
++    return rdna4 ? kQwen4ShortExpertTokens + 1 : floor;
++}
++#endif
+ // A layer on which the CPU share took experts (rows_cpu > 0) in a build without MMQ keeps the staged fused entry and the int8 kernels for the GPU's own experts: their rows, bounds and scratch come
+ // from `order` / `off`, the CPU's rows are the last block of Dm and the GPU never writes them (share_own_rule.hpp).  A build with MMQ keeps the old rule (MMQ's groups take the layer).
+ // STRATA_PF_SHARE_OWN=0 is the old rule everywhere, =1 the new one in a build with MMQ too (research).
+@@ -651,10 +694,14 @@ inline int64_t stream_all_min() {
+ #if defined(STRATA_PF_OWN_ONLY)
+     const bool discrete = plain_discrete_floor_now();
+     // (default_stream_floor() prints its line once and caches: only asked when its answer can be the result, as before)
+-    return strata::prefill::floor_with_share(discrete, g_stream_min_share, discrete || g_stream_min_share <= 0 ? default_stream_floor() : 0);
++    const int64_t floor = strata::prefill::floor_with_share(discrete, g_stream_min_share, discrete || g_stream_min_share <= 0 ? default_stream_floor() : 0);
+ #else
+-    // a build with MMQ keeps the old text of this function (its compiled code stays the same)
+-    return g_stream_min_share > 0 ? g_stream_min_share : default_stream_floor();
++    const int64_t floor = g_stream_min_share > 0 ? g_stream_min_share : default_stream_floor();
++#endif
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++    return qwen4_iqd_stream_floor(floor);
++#else
++    return floor;
+ #endif
+ }
+ #if defined(STRATA_PF_OWN_ONLY)
+@@ -1657,6 +1704,13 @@ struct Prefill::Impl {
      // kernels' activations); fr_rec: one plan record per expert position of the layer; fr_scr: the grouped kernels' scratch.
      void* fr_xq = nullptr;
      uint8_t* fr_rec = nullptr;
@@ -1688,7 +1818,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      void* fr_scr = nullptr;
      int64_t fr_xq_rows = 0;
      // OWN-I8 (STRATA_EXPERT_I8=1, native_expert_i8): kI8RecBytes of device memory - the group tables of one launch (blob pointers, row bounds, the
-@@ -1853,6 +1869,10 @@
+@@ -1853,6 +1907,10 @@ void Prefill::release() {
      if (impl_->copy) cudaStreamDestroy(impl_->copy);
      if (impl_->fr_xq) cudaFree(impl_->fr_xq);
      if (impl_->fr_rec) cudaFree(impl_->fr_rec);
@@ -1699,7 +1829,20 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
      if (impl_->fr_scr) cudaFree(impl_->fr_scr);
      if (impl_->i8_rec) cudaFree(impl_->i8_rec);
      if (impl_->kv_copy) cudaStreamDestroy(impl_->kv_copy);
-@@ -7479,6 +7499,123 @@
+@@ -6340,7 +6398,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                         // src_dev, the groups' relative bounds MMQ's own, H into H, the down rows into Dm at the group's rows (the combine is MMQ's).
+                         // The staging is the resident groups' (STAGE_GRP slots held until the group's launch).  Not (in a build with MMQ) with a layer the CPU share took experts of (share_own_rule.hpp), nor with a peer,
+                         // STRATA_MMQ_DIRECT / _WS, the WMMA tiles, STRATA_PF_GROUP_SCRATCH, NVFP4 tails, Hadamard-folded or nibble layers.
+-                        const bool fz_staged = !stream_all && strata::prefill::staged_entry_layer(use_mmq, fused_only, staged_fo_on()) && lay.native && !fused_l && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) &&
++                        const bool fz_staged = !stream_all &&
++#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
++                                               !keep_qwen4_short_expert_path(T, mmq_dt) &&
++#endif
++                                               strata::prefill::staged_entry_layer(use_mmq, fused_only, staged_fo_on()) && lay.native && !fused_l && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) &&
+                                                on_peer.empty() && !m.pp && m.group_cap == 0 && (!lay.fmt[(size_t) l].tail_off || fused::native_supported(mmq_gt, mmq_dt)) && ws::mode() == 0 &&   // (an NVFP4 tail: only where the fused kernels take the pair - they apply s_gate / s_up / s_down inside, so the entry needs no row_sd)
+                                                !(m.cache && mmq_plan().direct[(size_t) l]) && staged_group_gather() && staged_group_entry_on() &&
+                                                MMQ_GROUP <= mmq::kGatherGroupMax && MMQ_GROUP <= fused::kMaxBatch &&
+@@ -7479,6 +7541,123 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                              m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
                              return true;
                          };
@@ -1823,7 +1966,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                          if (ws_layer) {
                              // STRATA_MMQ_WS: the layer's gate/up in one launch, H of all its rows in one pass, its down
                              // in one launch (no expert of the layer is staged or streamed: nothing to wait for or give
-@@ -7496,6 +7633,10 @@
+@@ -7496,6 +7675,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                          } else if (!stream_all) {
                              size_t staged = 0;
                              size_t pending = 0;
@@ -1834,7 +1977,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                              // P4-SMALL: the layer's tables from the routed experts' row bounds (absolute, uploaded above), once; every
                              // batch of experts below reads its own experts' tiles out of them (the streamed path's fused::group, from bounds)
                              if (fz_staged && !order.empty()) fused::group_bounds(m.bounds_dev, (int) order.size(), m.GU, m.cs);
-@@ -7520,6 +7661,22 @@
+@@ -7520,6 +7703,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                  const int32_t e = order[j];
                                  if (stage_of[j] < 0) {
                                      ++stats_.experts_resident;
@@ -1857,7 +2000,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                                      if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
                                                   m.host_res[(size_t) l * m.g->n_expert + e])) return false;
                                  } else {
-@@ -7558,6 +7715,9 @@
+@@ -7558,6 +7757,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      if (!defer) give_back(consumed);
                                  }
                              };
@@ -1867,7 +2010,7 @@ diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
                              for (size_t j = 0; j < order.size(); ++j) {
                                  const int32_t e = order[j];
                                  release_to(e);
-@@ -7578,12 +7738,42 @@
+@@ -7578,12 +7780,42 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                             : (m.pp && m.pp->peer ? m.pp->peer->slot_ptr(l, e) : nullptr);   // over the cap: P2P
                                      if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
                                      ++stats_.experts_resident;

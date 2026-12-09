@@ -248,10 +248,18 @@ class Qwen4RuntimeTest(unittest.TestCase):
         self.assertTrue(qwen4_runtime.mtp_q4_head(cfg))
         with patch.dict(os.environ, {}, clear=True):
             flag = "TINYSTRATA_QWEN4_LONG_MTP"
-            self.assertNotIn(flag, child_env({**cfg, "backend": "cuda"}))
+            fused_down = "STRATA_PF_FUSED_IQD"
+            cuda_env = child_env({**cfg, "backend": "cuda"})
+            self.assertNotIn(flag, cuda_env)
+            self.assertNotIn(fused_down, cuda_env)
             hip = {**cfg, "backend": "hip"}
-            self.assertEqual(child_env(hip)[flag], "1")
-            self.assertEqual(child_env({**hip, "env": {flag: "0"}})[flag], "0")
+            hip_env = child_env(hip)
+            self.assertEqual(hip_env[flag], "1")
+            self.assertEqual(hip_env[fused_down], "1")
+            overrides = child_env({**hip, "env": {flag: "0", fused_down: "0"}})
+            self.assertEqual(overrides[flag], "0")
+            self.assertEqual(overrides[fused_down], "0")
+            self.assertNotIn(fused_down, child_env({**hip, "model_source": "local"}))
         validate(cfg, allow_uninstalled=True)
         with self.assertRaisesRegex(ValueError, "managed Qwen4 MTP pack is missing"):
             qwen4_runtime.mtp_pack(cfg)

@@ -3426,6 +3426,8 @@ def child_env(cfg: dict) -> dict:
     if cfg.get("arch") == qwen4.ARCH:
         env["STRATA_KV_GROW"] = "0" if {"--kv-whole", "--no-kv-grow"}.intersection(cfg["args"]) else "1"
         env["TINYSTRATA_Q4_KV_FREE_FIRST"] = "1"
+        if cfg.get("backend") == "hip" and cfg.get("model_source") == "managed":
+            env.setdefault("STRATA_PF_FUSED_IQD", "1")
         depth = qwen4.mtp_depth(cfg)
         if qwen4.managed_mtp(cfg):
             env.setdefault("TINYSTRATA_QWEN4_MTP_SAMPLE", "1")
