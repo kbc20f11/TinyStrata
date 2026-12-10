@@ -142,7 +142,13 @@ function Confirm-Payload {
                 throw 'The CUDA release contains an invalid Qwen4 packer receipt.'
             }
             $path = Join-Path $Root "TinyStrata-work\build\qwen4-tools\$($tool.Name)"
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $tool.Value) {
+            if (-not [IO.File]::Exists($path)) {
+                throw "The extracted Qwen4 packer failed verification: $($tool.Name)"
+            }
+            $stream = [IO.File]::OpenRead($path)
+            try { $actualHash = Get-StreamSha256 $stream }
+            finally { $stream.Dispose() }
+            if ($actualHash -ne $tool.Value) {
                 throw "The extracted Qwen4 packer failed verification: $($tool.Name)"
             }
         }
