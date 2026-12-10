@@ -1,12 +1,21 @@
 # The Qwen4 engine compiles a different geometry and keeps its own native symbols.
 if(STRATA_ENABLE_CUDA AND CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 12.8)
-  message(FATAL_ERROR "TINYSTRATA_QWEN4 requires Windows CUDA 12.8 or newer")
+  message(FATAL_ERROR "TINYSTRATA_QWEN4 requires CUDA 12.8 or newer")
 endif()
 
 include(ExternalProject)
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 get_filename_component(_qwen4_make_directory "${CMAKE_MAKE_PROGRAM}" DIRECTORY)
-find_program(_qwen4_ninja NAMES ninja REQUIRED HINTS "${_qwen4_make_directory}")
+find_program(_qwen4_ninja NAMES ninja HINTS "${_qwen4_make_directory}")
+if(_qwen4_ninja)
+  set(_qwen4_generator Ninja)
+  set(_qwen4_make_program "${_qwen4_ninja}")
+elseif(WIN32)
+  message(FATAL_ERROR "TINYSTRATA_QWEN4 requires ninja on Windows")
+else()
+  set(_qwen4_generator "${CMAKE_GENERATOR}")
+  set(_qwen4_make_program "${CMAKE_MAKE_PROGRAM}")
+endif()
 set(_qwen4_revision 781d7d55abe30e99eb9394a8601f68536cf99f6c)
 set(_qwen4_sha256 0b1536cdb25c24d644c0f92cbcd9d0e7383a2bb0b7d464a92a0ac94b02e84f86)
 set(TINYSTRATA_QWEN4_ARCHIVE "" CACHE FILEPATH "Local copy of the pinned Qwen4 engine source archive")
@@ -79,14 +88,21 @@ if(STRATA_ENABLE_HIP)
     "-DCMAKE_PREFIX_PATH:STRING=${_qwen4_prefix_path}"
     "-DCMAKE_HIP_ARCHITECTURES:STRING=${_qwen4_arch_argument}")
 else()
+  set(_qwen4_cuda_root "${CUDAToolkit_LIBRARY_ROOT}")
+  if(NOT _qwen4_cuda_root AND CUDAToolkit_BIN_DIR)
+    get_filename_component(_qwen4_cuda_root "${CUDAToolkit_BIN_DIR}" DIRECTORY)
+  endif()
   set(_qwen4_backend_args
     "-DSTRATA_ENABLE_CUDA:BOOL=ON"
     "-DCMAKE_CUDA_COMPILER:FILEPATH=${CMAKE_CUDA_COMPILER}"
-    "-DCUDAToolkit_ROOT:PATH=${CUDAToolkit_LIBRARY_ROOT}"
-    "-DCMAKE_C_FLAGS:STRING=/utf-8"
-    "-DCMAKE_CXX_FLAGS:STRING=/utf-8"
-    "-DCMAKE_CUDA_FLAGS:STRING=-Xcompiler=/utf-8"
+    "-DCUDAToolkit_ROOT:PATH=${_qwen4_cuda_root}"
     "-DCMAKE_CUDA_ARCHITECTURES:STRING=${_qwen4_arch_argument}")
+  if(MSVC)
+    list(APPEND _qwen4_backend_args
+      "-DCMAKE_C_FLAGS:STRING=/utf-8"
+      "-DCMAKE_CXX_FLAGS:STRING=/utf-8"
+      "-DCMAKE_CUDA_FLAGS:STRING=-Xcompiler=/utf-8")
+  endif()
   if(CMAKE_CUDA_HOST_COMPILER)
     list(APPEND _qwen4_backend_args "-DCMAKE_CUDA_HOST_COMPILER:FILEPATH=${CMAKE_CUDA_HOST_COMPILER}")
   endif()
@@ -103,11 +119,11 @@ ExternalProject_Add(tinystrata-qwen4-native
   DOWNLOAD_EXTRACT_TIMESTAMP FALSE
   SOURCE_SUBDIR engine
   PATCH_COMMAND "${Python3_EXECUTABLE}" -I -B "${_qwen4_apply}" <SOURCE_DIR> "${_qwen4_patch}"
-  CMAKE_GENERATOR Ninja
+  CMAKE_GENERATOR "${_qwen4_generator}"
   LIST_SEPARATOR |
   CMAKE_ARGS
     "-DCMAKE_BUILD_TYPE:STRING=Release"
-    "-DCMAKE_MAKE_PROGRAM:FILEPATH=${_qwen4_ninja}"
+    "-DCMAKE_MAKE_PROGRAM:FILEPATH=${_qwen4_make_program}"
     "-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}"
     "-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
     ${_qwen4_backend_args}
@@ -137,17 +153,30 @@ foreach(_qwen4_tool RANGE ${_qwen4_last_tool})
   endif()
   list(APPEND _qwen4_tool_outputs "${CMAKE_CURRENT_BINARY_DIR}/qwen4-tools/${_qwen4_name}")
 endforeach()
+set(_qwen4_manifest_cmd)
+set(_qwen4_manifest_dep)
+if(WIN32)
+  # Merge the process-level UTF-8 code page into the executable's linker manifest.
+  set(_qwen4_manifest_cmd
+    COMMAND "${CMAKE_MT}" -nologo "-inputresource:${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX};#1"
+      -manifest "${_qwen4_manifest}" "-outputresource:${_qwen4_exe};#1")
+  set(_qwen4_manifest_dep "${_qwen4_manifest}")
+endif()
 add_custom_command(OUTPUT "${_qwen4_exe}" ${_qwen4_tool_outputs}
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX}" "${_qwen4_exe}"
-  # Merge the process-level UTF-8 code page into the executable's linker manifest.
-  COMMAND "${CMAKE_MT}" -nologo "-inputresource:${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX};#1"
-    -manifest "${_qwen4_manifest}" "-outputresource:${_qwen4_exe};#1"
+  ${_qwen4_manifest_cmd}
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/qwen4-tools"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_qwen4_tool_sources} "${CMAKE_CURRENT_BINARY_DIR}/qwen4-tools"
   DEPENDS tinystrata-qwen4-native "${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX}"
-    "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4.py" "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4_mtp.py" "${_qwen4_manifest}"
+    "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4.py" "${CMAKE_CURRENT_LIST_DIR}/prepare_qwen4_mtp.py" ${_qwen4_manifest_dep}
   VERBATIM)
-add_custom_target(tinystrata-qwen4 ALL DEPENDS "${_qwen4_exe}" ${_qwen4_tool_outputs})
+# On Linux CMAKE_EXECUTABLE_SUFFIX is empty, so a custom target named "tinystrata-qwen4"
+# collides with the output file of the same name under Unix Makefiles.
+set(_qwen4_target tinystrata-qwen4)
+if(NOT CMAKE_EXECUTABLE_SUFFIX)
+  set(_qwen4_target tinystrata-qwen4-stage)
+endif()
+add_custom_target(${_qwen4_target} ALL DEPENDS "${_qwen4_exe}" ${_qwen4_tool_outputs})
 
 install(PROGRAMS "${_qwen4_exe}" DESTINATION bin COMPONENT Qwen4)
 install(FILES ${_qwen4_tool_outputs} DESTINATION bin/qwen4-tools COMPONENT Qwen4)
