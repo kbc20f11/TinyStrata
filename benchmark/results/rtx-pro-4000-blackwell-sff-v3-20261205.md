@@ -18,6 +18,8 @@ The workload manifest SHA-256 is `aa49a07349a72542a089222c755d4aa8203ab44b35e22f
 | Inkling 2 Mini | 4/4 | fp8 | 262144 | 1024 | off | 41.26 | 1,653.40 | 1,451.53 | 0.723 / 9.783 |
 | Qwen4 35B-A3B | 4/4 | int8 | 262144 | 8192 | 1 | 131.98 | 3,070.75 | 3,103.87 | 0.792 / 2.622 |
 
+See the [December 10 Qwen4 v3 rerun](qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp) for the current 32K MTP results.
+
 ## Observed settings and artifact identity
 
 | Model | Experts startup → after 16K / total | KV rows startup → after 16K | Vision | Image output tokens | Thinking default | Drafts accepted / proposed | Engine SHA-256 |

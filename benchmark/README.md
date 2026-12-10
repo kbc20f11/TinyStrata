@@ -44,7 +44,7 @@ Use `--protocol v2` to reproduce historical fixed-INT8 v2 and its Clover setting
 
 Run Inkling 2 Mini on its own with `--model inkling` and an installed `config-inkling2.json`. The **`tinystrata-bench-v3-inkling`** extension uses the same workloads and timing rules, including four fresh starts, two passes over the three generation texts, the exact 4K/16K inputs, and the canonical image. Inkling currently defaults to drafting off, automatic KV selection and an in-process Vision encoder that can use the CPU. Results use `standard: false` and `kv_policy: application-default`. The historical `--protocol v2 --model inkling` uses `tinystrata-bench-v2-inkling` and `kv_policy: engine-auto`. Use `--prepare-only` to inspect the plan or `--saved-profile --model inkling` to measure saved settings.
 
-Run Qwen4 35B-A3B on a supported CUDA GPU or a Windows HIP RDNA 4 GPU (`gfx1200` or `gfx1201`) with `--model qwen4` and an installed `config-qwen4.json`. Both downloaded GGUF shards and their verified prepared packs must be available. **`tinystrata-bench-v3-qwen4`** uses the managed settings, four fresh API starts, two passes over the three text generation prompts, and exact 4K/16K inputs. It checks effective INT8 KV, the resolved MTP depth, and native proposal and acceptance counts. Fresh installations use MTP1 with GPU Vision. The image encoder remains resident through the standard image and text cases. The long-input and image requests use causal generation. Use `--prepare-only` to inspect the plan or `--config-dir` to choose a different managed installation.
+Run Qwen4 35B-A3B on a supported CUDA GPU or a Windows HIP RDNA 4 GPU (`gfx1200` or `gfx1201`) with `--model qwen4` and an installed `config-qwen4.json`. Both downloaded GGUF shards and their verified prepared packs must be available. **`tinystrata-bench-v3-qwen4`** uses the managed settings, four fresh API starts, two passes over the three text generation prompts, and exact 4K/16K inputs. It checks effective INT8 KV, the resolved MTP depth, and native proposal and acceptance counts. Fresh installations use MTP1 with GPU Vision. The image encoder remains resident through the standard image and text cases. Text requests use the engine's configured MTP position limit. Image requests use causal generation. Use `--prepare-only` to inspect the plan or `--config-dir` to choose a different managed installation.
 
 [RTX 3060 branch results for Inkling 2 Mini](results/inkling2-rtx3060-route-parity-20261125.md)
 
@@ -52,7 +52,7 @@ Run Qwen4 35B-A3B on a supported CUDA GPU or a Windows HIP RDNA 4 GPU (`gfx1200`
 
 [RTX PRO 4000 Blackwell SFF: all seven models at the application defaults, v3](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
 
-[Qwen4 official MTP update on RTX PRO 4000 Blackwell SFF, v3](results/qwen4-mtp-dec08-blackwell-v3.md)
+[RTX PRO 4000 Blackwell SFF: Qwen4 v3 with 32K text MTP](results/qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp)
 
 [RTX PRO 4000 Blackwell SFF Qwen4 measurements](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
@@ -308,7 +308,7 @@ $python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.
 
 Inkling 2 Mini は、導入済みの `config-inkling2.json` を使って `--model inkling` で個別に測定できます。**`tinystrata-bench-v3-inkling`** は同じ計時方法で、4起動、短文3件を各2回、正確な4K／16K入力、規定画像を測ります。現行の Inkling は投機生成なし、KV 自動選択が既定です。画像には CPU も使用できる内蔵エンコーダーを使います。結果には `standard: false` と `kv_policy: application-default` を記録します。旧 `tinystrata-bench-v2-inkling`（`kv_policy: engine-auto`）は `--protocol v2 --model inkling` で再現できます。計画の確認は `--prepare-only`、保存済み設定での計測は `--saved-profile --model inkling` を使います。
 
-Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx1200`／`gfx1201`）で、導入済みの `config-qwen4.json` を指定元として `--model qwen4` で測定します。2つのGGUFと検証済みのパックが必要です。**`tinystrata-bench-v3-qwen4`** は通常プロファイルの設定で、APIを4回新規起動し、生成3課題を各2回、正確な4K／16K入力を測ります。実効KV、MTPの深さ、ドラフトの提案数と採用数を確認します。新規導入時はMTP1とGPU画像処理が有効で、標準の画像・テキスト課題の両方で画像エンコーダーを常駐させます。長文と画像の課題は因果生成で処理します。計画だけを確認するには `--prepare-only`、別の導入先を使うには `--config-dir` を指定します。
+Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx1200`／`gfx1201`）で、導入済みの `config-qwen4.json` を指定元として `--model qwen4` で測定します。2つのGGUFと検証済みのパックが必要です。**`tinystrata-bench-v3-qwen4`** は通常プロファイルの設定で、APIを4回新規起動し、生成3課題を各2回、正確な4K／16K入力を測ります。実効KV、MTPの深さ、ドラフトの提案数と採用数を確認します。新規導入時はMTP1とGPU画像処理が有効で、標準の画像・テキスト課題の両方で画像エンコーダーを常駐させます。テキスト課題ではエンジンのMTP位置上限を使います。画像課題は因果生成で処理します。計画だけを確認するには `--prepare-only`、別の導入先を使うには `--config-dir` を指定します。
 
 [RTX 3060でのInkling 2 Miniブランチ版の測定結果](results/inkling2-rtx3060-route-parity-20261125.md)
 
@@ -316,7 +316,7 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX PRO 4000 Blackwell SFFでの全7モデルの既定設定によるv3測定](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
 
-[RTX PRO 4000 Blackwell SFFでのQwen4公式MTP更新のv3比較](results/qwen4-mtp-dec08-blackwell-v3.md)
+[RTX PRO 4000 Blackwell SFFでのQwen4長文MTP（32K）のv3結果](results/qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp)
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
