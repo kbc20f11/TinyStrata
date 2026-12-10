@@ -328,6 +328,17 @@ class InstallScript(unittest.TestCase):
         self.assertTrue((self.build / "tinystrata-qwen4").is_file())
         self.assertIn("tinystrata-qwen4", result.stdout)
 
+    def test_existing_qwen4_build_installs_qwen4_requirements_on_update(self):
+        _write(self.bin / "ninja", STUB_OK)
+        first = self.run_script("--qwen4", "--no-venv")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.log("pip.log"), "")
+
+        update = self.run_script()
+        self.assertEqual(update.returncode, 0, update.stdout + update.stderr)
+        self.assertIn("qwen4-requirements.txt", self.log("pip.log"))
+        self.assertIn("tinystrata-qwen4", update.stdout)
+
     def test_qwen4_rejects_unsupported_arch_before_build(self):
         _write(self.bin / "ninja", STUB_OK)
         result = self.run_script("--qwen4", "--arch", "75")

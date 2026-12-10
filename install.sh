@@ -16,6 +16,7 @@
 #   --build-dir DIR      Build directory (default: ./build). An existing directory keeps its CMake generator.
 #   --portable           Pass -DSTRATA_PORTABLE=ON (AVX2 floor, for use on other PCs)
 #   --qwen4              Also build the Qwen4 engine (requires CUDA 12.8+ and SM 86, 89, or 120)
+#                        An existing build directory retains this choice on updates.
 #   --jobs N             Parallel build jobs (default: number of CPUs)
 #   --no-venv            Do not create the Python virtual environment (and do not require venv/pip support)
 #   -h, --help           Show this help
@@ -51,6 +52,10 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$SRC/CMakeLists.txt" ] && [ -f "$SRC/run.py" ] || die "run this script from a TinyStrata checkout"
 BUILD_DIR="${BUILD_DIR:-$SRC/build}"
 [ "$(uname -s)" = "Linux" ] || die "this script is for Linux (use install.ps1 on Windows)"
+
+if [ -f "$BUILD_DIR/CMakeCache.txt" ] && grep -Fqx 'TINYSTRATA_QWEN4:BOOL=ON' "$BUILD_DIR/CMakeCache.txt"; then
+  QWEN4=1
+fi
 
 # --- distribution and package manager -----------------------------------------------------------
 ID="" ID_LIKE="" PRETTY_NAME=""

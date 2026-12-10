@@ -157,9 +157,10 @@ set(_qwen4_manifest_cmd)
 set(_qwen4_manifest_dep)
 if(WIN32)
   # Merge the process-level UTF-8 code page into the executable's linker manifest.
+  # Keep the resource index in the same argument when expanding the command list.
   set(_qwen4_manifest_cmd
-    COMMAND "${CMAKE_MT}" -nologo "-inputresource:${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX};#1"
-      -manifest "${_qwen4_manifest}" "-outputresource:${_qwen4_exe};#1")
+    COMMAND "${CMAKE_MT}" -nologo "-inputresource:${_qwen4_binary}/strata${CMAKE_EXECUTABLE_SUFFIX}\\;#1"
+      -manifest "${_qwen4_manifest}" "-outputresource:${_qwen4_exe}\\;#1")
   set(_qwen4_manifest_dep "${_qwen4_manifest}")
 endif()
 add_custom_command(OUTPUT "${_qwen4_exe}" ${_qwen4_tool_outputs}
