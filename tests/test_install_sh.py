@@ -43,15 +43,22 @@ case "$1" in
       : > "$dir/tinystrata-inkling2"
       chmod +x "$dir/tinystrata-inkling2"
     fi
+    if grep -q '^TINYSTRATA_QWEN4:BOOL=ON$' "$dir/CMakeCache.txt"; then
+      : > "$dir/tinystrata-qwen4"
+      chmod +x "$dir/tinystrata-qwen4"
+      mkdir -p "$dir/qwen4-tools"
+      : > "$dir/qwen4-tools/prepare_qwen4.py"
+    fi
     exit 0 ;;
 esac
 # configure: -S src -B dir -G generator ...
-dir=""; gen=""; inkling=""
+dir=""; gen=""; inkling=""; qwen4=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -B) dir="$2"; shift ;;
     -G) gen="$2"; shift ;;
     -DTINYSTRATA_INKLING2=*) inkling="${1#*=}" ;;
+    -DTINYSTRATA_QWEN4=*) qwen4="${1#*=}" ;;
   esac
   shift
 done
@@ -65,8 +72,11 @@ if [ -f "$dir/CMakeCache.txt" ]; then
   if [ -z "$inkling" ]; then
     inkling="$(sed -n 's/^TINYSTRATA_INKLING2:BOOL=//p' "$dir/CMakeCache.txt")"
   fi
+  if [ -z "$qwen4" ]; then
+    qwen4="$(sed -n 's/^TINYSTRATA_QWEN4:BOOL=//p' "$dir/CMakeCache.txt")"
+  fi
 fi
-printf 'CMAKE_GENERATOR:INTERNAL=%s\nTINYSTRATA_INKLING2:BOOL=%s\n' "$gen" "${inkling:-ON}" > "$dir/CMakeCache.txt"
+printf 'CMAKE_GENERATOR:INTERNAL=%s\nTINYSTRATA_INKLING2:BOOL=%s\nTINYSTRATA_QWEN4:BOOL=%s\n' "$gen" "${inkling:-ON}" "${qwen4:-OFF}" > "$dir/CMakeCache.txt"
 exit 0
 """
 
@@ -93,6 +103,7 @@ if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   mkdir -p "$3/bin"
   cat > "$3/bin/python" <<EOF
 #!/bin/sh
+echo "venv-python \$*" >> "\$FAKE_STATE/pip.log"
 if [ "\$1" = "-m" ] && [ "\$2" = "pip" ] && [ "\$3" = "--version" ] && [ "$mode" = "no_pip" ]; then exit 1; fi
 exit 0
 EOF
@@ -131,6 +142,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(SCRIPT, self.src / "install.sh")
         for name in ("CMakeLists.txt", "run.py", "requirements.txt"):
             (self.src / name).write_text("")
+        (self.src / "cmake").mkdir()
+        (self.src / "cmake" / "qwen4-requirements.txt").write_text("")
         for name in SYSTEM_TOOLS:
             found = shutil.which(name)
             if found:
@@ -304,6 +317,42 @@ class InstallScript(unittest.TestCase):
         self.assertFalse(self.build.exists())
         self.assertFalse((self.src / ".venv").exists())
         self.assertFalse((self.bin / "ninja").exists(), "nothing was installed")
+
+    # --- qwen4 ---
+    def test_qwen4_build_passes_flag_and_installs_qwen4_requirements(self):
+        _write(self.bin / "ninja", STUB_OK)
+        result = self.run_script("--qwen4")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("-DTINYSTRATA_QWEN4=ON", self.log("cmake.log"))
+        self.assertIn("qwen4-requirements.txt", self.log("pip.log"))
+        self.assertTrue((self.build / "tinystrata-qwen4").is_file())
+        self.assertIn("tinystrata-qwen4", result.stdout)
+
+    def test_existing_qwen4_build_installs_qwen4_requirements_on_update(self):
+        _write(self.bin / "ninja", STUB_OK)
+        first = self.run_script("--qwen4", "--no-venv")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.log("pip.log"), "")
+
+        update = self.run_script()
+        self.assertEqual(update.returncode, 0, update.stdout + update.stderr)
+        self.assertIn("qwen4-requirements.txt", self.log("pip.log"))
+        self.assertIn("tinystrata-qwen4", update.stdout)
+
+    def test_qwen4_rejects_unsupported_arch_before_build(self):
+        _write(self.bin / "ninja", STUB_OK)
+        result = self.run_script("--qwen4", "--arch", "75")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--qwen4 requires CUDA architecture 86, 89, or 120", result.stderr)
+        self.assertEqual(self.log("cmake.log"), "", "cmake must not run")
+
+    def test_qwen4_rejects_old_cuda_before_build(self):
+        _write(self.bin / "ninja", STUB_OK)
+        _write(self.bin / "nvcc", '#!/bin/sh\necho "Cuda compilation tools, release 12.6, V12.6.85"\n')
+        result = self.run_script("--qwen4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--qwen4 requires CUDA 12.8 or newer", result.stderr)
+        self.assertEqual(self.log("cmake.log"), "", "cmake must not run")
 
 
 if __name__ == "__main__":

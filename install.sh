@@ -15,6 +15,8 @@
 #   --cuda-root DIR      CUDA toolkit root (default: $CUDA_HOME, $CUDA_PATH, nvcc on PATH, /usr/local/cuda, /opt/cuda)
 #   --build-dir DIR      Build directory (default: ./build). An existing directory keeps its CMake generator.
 #   --portable           Pass -DSTRATA_PORTABLE=ON (AVX2 floor, for use on other PCs)
+#   --qwen4              Also build the Qwen4 engine (requires CUDA 12.8+ and SM 86, 89, or 120)
+#                        An existing build directory retains this choice on updates.
 #   --jobs N             Parallel build jobs (default: number of CPUs)
 #   --no-venv            Do not create the Python virtual environment (and do not require venv/pip support)
 #   -h, --help           Show this help
@@ -22,7 +24,7 @@
 # Environment (for tests): TINYSTRATA_OS_RELEASE overrides /etc/os-release.
 set -euo pipefail
 
-DRY_RUN=0 INSTALL_DEPS=0 ARCH="" CUDA_ROOT="" BUILD_DIR="" PORTABLE=0 JOBS="" NO_VENV=0
+DRY_RUN=0 INSTALL_DEPS=0 ARCH="" CUDA_ROOT="" BUILD_DIR="" PORTABLE=0 QWEN4=0 JOBS="" NO_VENV=0
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 say()  { printf '%s\n' "$*"; }
@@ -37,6 +39,7 @@ while [ $# -gt 0 ]; do
     --cuda-root) [ $# -ge 2 ] || die "--cuda-root needs a value"; CUDA_ROOT="$2"; shift ;;
     --build-dir) [ $# -ge 2 ] || die "--build-dir needs a value"; BUILD_DIR="$2"; shift ;;
     --portable) PORTABLE=1 ;;
+    --qwen4) QWEN4=1 ;;
     --jobs) [ $# -ge 2 ] || die "--jobs needs a value"; JOBS="$2"; shift ;;
     --no-venv) NO_VENV=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -49,6 +52,10 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$SRC/CMakeLists.txt" ] && [ -f "$SRC/run.py" ] || die "run this script from a TinyStrata checkout"
 BUILD_DIR="${BUILD_DIR:-$SRC/build}"
 [ "$(uname -s)" = "Linux" ] || die "this script is for Linux (use install.ps1 on Windows)"
+
+if [ -f "$BUILD_DIR/CMakeCache.txt" ] && grep -Fqx 'TINYSTRATA_QWEN4:BOOL=ON' "$BUILD_DIR/CMakeCache.txt"; then
+  QWEN4=1
+fi
 
 # --- distribution and package manager -----------------------------------------------------------
 ID="" ID_LIKE="" PRETTY_NAME=""
@@ -206,11 +213,28 @@ else
 fi
 
 # --- plan ----------------------------------------------------------------------------------------
+QWEN4_ERROR=""
+if [ "$QWEN4" -eq 1 ]; then
+  qwen4_arch_ok=0
+  IFS=';' read -ra _arch_items <<<"$ARCH"
+  for _a in "${_arch_items[@]}"; do
+    case "${_a%-real}" in
+      86|89|120|all|all-major) qwen4_arch_ok=1 ;;
+    esac
+  done
+  if [ "$qwen4_arch_ok" -eq 0 ]; then
+    QWEN4_ERROR="--qwen4 requires CUDA architecture 86, 89, or 120 (got '${ARCH:-<unset>}')"
+  elif [ "$CUDA_OK" -eq 1 ] && { [ "${nmaj:-0}" -lt 12 ] || { [ "${nmaj:-0}" -eq 12 ] && [ "${nmin:-0}" -lt 8 ]; }; }; then
+    QWEN4_ERROR="--qwen4 requires CUDA 12.8 or newer (got nvcc $verline)"
+  fi
+fi
+
 say ""
-say "Plan: configure with $GENERATOR$GENERATOR_NOTE, TINYSTRATA_BACKEND=CUDA, CMAKE_CUDA_ARCHITECTURES='${ARCH:-<unset>}', TINYSTRATA_INKLING2=ON$( [ "$PORTABLE" -eq 1 ] && printf ', STRATA_PORTABLE=ON' )"
+say "Plan: configure with $GENERATOR$GENERATOR_NOTE, TINYSTRATA_BACKEND=CUDA, CMAKE_CUDA_ARCHITECTURES='${ARCH:-<unset>}', TINYSTRATA_INKLING2=ON$( [ "$QWEN4" -eq 1 ] && printf ', TINYSTRATA_QWEN4=ON' )$( [ "$PORTABLE" -eq 1 ] && printf ', STRATA_PORTABLE=ON' )"
 say "      build directory: $BUILD_DIR"
-[ "$NO_VENV" -eq 1 ] || say "      Python virtual environment: $SRC/.venv (requirements.txt)"
+[ "$NO_VENV" -eq 1 ] || say "      Python virtual environment: $SRC/.venv (requirements.txt$( [ "$QWEN4" -eq 1 ] && printf ' + cmake/qwen4-requirements.txt' ))"
 [ -z "$GENERATOR_ERROR" ] || say "      problem: $GENERATOR_ERROR"
+[ -z "$QWEN4_ERROR" ] || say "      problem: $QWEN4_ERROR"
 
 if [ "$DRY_RUN" -eq 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
 
@@ -219,23 +243,33 @@ if [ "$DRY_RUN" -eq 1 ]; then say "Dry run: nothing was changed."; exit 0; fi
 [ "$CUDA_OK" -eq 1 ] || die "no usable CUDA toolkit (see above)"
 [ "${#missing[@]}" -eq 0 ] || die "missing: ${missing[*]} (see above; --install-deps can install packages)"
 [ -z "$GENERATOR_ERROR" ] || die "$GENERATOR_ERROR"
+[ -z "$QWEN4_ERROR" ] || die "$QWEN4_ERROR"
 
 # --- build ---------------------------------------------------------------------------------------
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 cmake_args=(-S "$SRC" -B "$BUILD_DIR" -G "$GENERATOR" -DCMAKE_BUILD_TYPE=Release
   -DTINYSTRATA_BACKEND=CUDA -DTINYSTRATA_INKLING2=ON
   "-DCMAKE_CUDA_ARCHITECTURES=$ARCH" "-DCMAKE_CUDA_COMPILER=$NVCC")
+[ "$QWEN4" -eq 1 ] && cmake_args+=(-DTINYSTRATA_QWEN4=ON)
 [ "$PORTABLE" -eq 1 ] && cmake_args+=(-DSTRATA_PORTABLE=ON)
 cmake "${cmake_args[@]}"
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
-for exe in tinystrata tinystrata-lfm2 tinystrata-gemma4 tinystrata-inkling2; do
+expected_exes=(tinystrata tinystrata-lfm2 tinystrata-gemma4 tinystrata-inkling2)
+[ "$QWEN4" -eq 1 ] && expected_exes+=(tinystrata-qwen4)
+for exe in "${expected_exes[@]}"; do
   [ -x "$BUILD_DIR/$exe" ] || die "expected $BUILD_DIR/$exe was not built"
 done
-say "Built: $BUILD_DIR/tinystrata, tinystrata-lfm2, tinystrata-gemma4, tinystrata-inkling2"
+if [ "$QWEN4" -eq 1 ]; then
+  [ -f "$BUILD_DIR/qwen4-tools/prepare_qwen4.py" ] || die "expected $BUILD_DIR/qwen4-tools/prepare_qwen4.py was not staged"
+fi
+built_list="$(printf ', %s' "${expected_exes[@]}")"
+say "Built: $BUILD_DIR/${built_list#, }"
 
 if [ "$NO_VENV" -eq 0 ]; then
   [ -d "$SRC/.venv" ] || python3 -m venv "$SRC/.venv"
-  "$SRC/.venv/bin/python" -m pip install --quiet -r "$SRC/requirements.txt"
+  pip_reqs=(-r "$SRC/requirements.txt")
+  [ "$QWEN4" -eq 1 ] && pip_reqs+=(-r "$SRC/cmake/qwen4-requirements.txt")
+  "$SRC/.venv/bin/python" -m pip install --quiet "${pip_reqs[@]}"
   say "Python environment ready: $SRC/.venv"
 fi
 say "Done. Models are not downloaded by this script."
