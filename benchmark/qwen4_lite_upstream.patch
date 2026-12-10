@@ -2080,3 +2080,284 @@ index 727a209..bca1488 100644
      if (failed) {
          std::fprintf(stderr, "kv_grow_rules_test: %d failed\n", failed);
          return 1;
+diff --git a/engine/src/platform/memory.cpp b/engine/src/platform/memory.cpp
+--- a/engine/src/platform/memory.cpp
++++ b/engine/src/platform/memory.cpp
+@@ -1,5 +1,6 @@
+ // src/platform/memory.cpp - see include/strata/platform/memory.hpp.
+ #include "strata/platform/memory.hpp"
++#include <algorithm>
+
+ #if defined(_WIN32)
+ #define WIN32_LEAN_AND_MEAN
+@@ -7,8 +8,8 @@
+ #include <windows.h>
+ #include <dxgi1_4.h>
+ #include <cstring>
+-#else
+-#include <algorithm>
++#include <mutex>
++#else
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -20,27 +21,88 @@
+ namespace strata::platform {
+
+ #if defined(_WIN32)
++namespace {
++constexpr SIZE_T working_set_margin = (SIZE_T) 512 << 20;
++
++#if defined(STRATA_USE_HIP)
++// Track the process quota against the pages we hold on Windows HIP. An
++// unlock can occur in a different order from the lock (e.g. arena and PLE).
++struct WorkingSetQuota {
++    std::mutex mutex;
++    SIZE_T initial_min = 0, initial_max = 0, applied_min = 0, held = 0;
++    DWORD initial_flags = 0;
++    bool initialized = false;
++
++    DWORD apply(SIZE_T minimum, bool restore) {
++        const SIZE_T maximum = restore ? initial_max : (std::max)(initial_max, minimum + working_set_margin);
++        const DWORD flags = restore ? initial_flags
++            : QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE;
++        if (!SetProcessWorkingSetSizeEx(GetCurrentProcess(), minimum, maximum, flags)) return GetLastError();
++        applied_min = minimum;
++        return ERROR_SUCCESS;
++    }
++};
++
++WorkingSetQuota& working_set_quota() {
++    static WorkingSetQuota quota;
++    return quota;
++}
++#endif
++
++std::string reserve_working_set(SIZE_T bytes) {
++#if defined(STRATA_USE_HIP)
++    auto& quota = working_set_quota();
++    std::lock_guard<std::mutex> guard(quota.mutex);
++    if (!quota.initialized) {
++        if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &quota.initial_min, &quota.initial_max,
++                                        &quota.initial_flags))
++            return "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
++        quota.applied_min = quota.initial_min;
++        quota.initialized = true;
++    }
++    const SIZE_T needed = quota.initial_min + quota.held + bytes;
++    if (needed > quota.applied_min) {
++        const SIZE_T target = needed + working_set_margin;
++        const DWORD error = quota.apply(target, false);
++        if (error != ERROR_SUCCESS)
++            return "SetProcessWorkingSetSizeEx(" + std::to_string(target >> 20) +
++                   " MiB) failed (error " + std::to_string(error) + ")";
++    }
++    quota.held += bytes;
++#else
++    HANDLE self = GetCurrentProcess();
++    SIZE_T min_ws = 0, max_ws = 0;
++    DWORD flags = 0;
++    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags))
++        return "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
++    const SIZE_T new_min = min_ws + bytes + working_set_margin;
++    const SIZE_T new_max = (std::max)(max_ws, new_min + working_set_margin);
++    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
++                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
++        return "SetProcessWorkingSetSizeEx(" + std::to_string(new_min >> 20) +
++               " MiB) failed (error " + std::to_string(GetLastError()) + ")";
++#endif
++    return {};
++}
++
++#if defined(STRATA_USE_HIP)
++void release_working_set(SIZE_T bytes) {
++    auto& quota = working_set_quota();
++    std::lock_guard<std::mutex> guard(quota.mutex);
++    if (!quota.initialized) return;
++    quota.held -= (std::min)(bytes, quota.held);
++    const SIZE_T target = quota.initial_min + quota.held + (quota.held ? working_set_margin : 0);
++    if (quota.applied_min > target && (!quota.held || quota.applied_min - target > working_set_margin))
++        (void) quota.apply(target, quota.held == 0);
++}
++#endif
++}  // namespace
++
+ LockResult lock_resident(void* p, uint64_t bytes) {
+     LockResult r;
+     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
+-    HANDLE self = GetCurrentProcess();
+-    SIZE_T min_ws = 0, max_ws = 0;
+-    DWORD flags = 0;
+-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
+-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
+-    // Locked pages count against the minimum working set, so it must grow by the region plus headroom for the
+-    // rest of the process. Soft limits: the maximum is not enforced, only the minimum is raised.
+-    const SIZE_T margin = (SIZE_T) 512 << 20;
+-    const SIZE_T new_min = min_ws + (SIZE_T) bytes + margin;
+-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
+-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
+-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
+-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
++    r.note = reserve_working_set((SIZE_T) bytes);
++    if (!r.note.empty()) return r;
+     const uint64_t chunk = 1ull << 30;
+     uint8_t* base = (uint8_t*) p;
+     for (uint64_t off = 0; off < bytes; off += chunk) {
+@@ -50,6 +112,9 @@
+                      std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
+                      std::to_string(GetLastError()) + ")";
+             r.ok = off > 0;
++#if defined(STRATA_USE_HIP)
++            release_working_set((SIZE_T) (bytes - r.locked_bytes));
++#endif
+             return r;
+         }
+         r.locked_bytes = off + n;
+@@ -64,23 +129,8 @@
+     uint64_t total = 0;
+     for (const auto& g : regions) total += g.second;
+     if (total == 0) { r.note = "nothing to lock"; return r; }
+-    HANDLE self = GetCurrentProcess();
+-    SIZE_T min_ws = 0, max_ws = 0;
+-    DWORD flags = 0;
+-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
+-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
+-    // same growth as lock_resident, but for the sum of the regions and with ONE margin
+-    const SIZE_T margin = (SIZE_T) 512 << 20;
+-    const SIZE_T new_min = min_ws + (SIZE_T) total + margin;
+-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
+-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
+-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
+-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
++    r.note = reserve_working_set((SIZE_T) total);
++    if (!r.note.empty()) return r;
+     const uint64_t chunk = 1ull << 30;
+     for (const auto& g : regions) {
+         uint8_t* base = (uint8_t*) g.first;
+@@ -91,6 +141,9 @@
+                          " of " + std::to_string((unsigned long long) (total >> 20)) + " MiB (error " +
+                          std::to_string(GetLastError()) + ")";
+                 r.ok = r.locked_bytes > 0;
++#if defined(STRATA_USE_HIP)
++                release_working_set((SIZE_T) (total - r.locked_bytes));
++#endif
+                 return r;
+             }
+             r.locked_bytes += n;
+@@ -105,8 +158,17 @@
+ void unlock_resident(void* p, uint64_t bytes) {
+     if (p == nullptr || bytes == 0) return;
+     const uint64_t chunk = 1ull << 30;
++#if defined(STRATA_USE_HIP)
++    SIZE_T unlocked = 0;
++    for (uint64_t off = 0; off < bytes; off += chunk) {
++        const auto size = (SIZE_T) (bytes - off < chunk ? bytes - off : chunk);
++        if (VirtualUnlock((uint8_t*) p + off, size)) unlocked += size;
++    }
++    if (unlocked) release_working_set(unlocked);
++#else
+     for (uint64_t off = 0; off < bytes; off += chunk)
+         VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
++#endif
+ }
+
+ bool gpu_shared_memory_budget(const void* luid, uint64_t& budget, uint64_t& usage, std::string& why) {
+diff --git a/engine/src/platform/memory_test.cpp b/engine/src/platform/memory_test.cpp
+--- a/engine/src/platform/memory_test.cpp
++++ b/engine/src/platform/memory_test.cpp
+@@ -11,6 +11,52 @@
+ #include <windows.h>
+ #include <psapi.h>
+ #pragma comment(lib, "psapi.lib")
++#endif
++
++#if defined(_WIN32) && defined(STRATA_USE_HIP)
++static SIZE_T working_set_minimum() {
++    SIZE_T minimum = 0, maximum = 0;
++    DWORD flags = 0;
++    if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &minimum, &maximum, &flags)) std::abort();
++    return minimum;
++}
++
++static bool working_set_releases_quota() {
++    using namespace strata::platform;
++    const SIZE_T bytes = 4ull << 20;
++    auto* data = static_cast<unsigned char*>(VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
++    if (!data) return false;
++    const auto initial = working_set_minimum();
++    bool ok = true;
++    for (int i = 0; i < 3; ++i) {
++        const auto locked = lock_resident(data, bytes);
++        unlock_resident(data, locked.locked_bytes);
++        ok &= locked.locked_bytes == bytes && working_set_minimum() == initial;
++    }
++    const auto locked = lock_resident_ranges({{data, bytes / 2}, {data + bytes / 2, bytes / 2}});
++    if (locked.locked_bytes == bytes) {
++        unlock_resident(data + bytes / 2, bytes / 2);
++        ok &= working_set_minimum() > initial;
++        unlock_resident(data, bytes / 2);
++    } else {
++        ok = false;
++        unlock_resident(data, locked.locked_bytes);
++    }
++    ok &= working_set_minimum() == initial;
++    void* uncommitted = VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_READWRITE);
++    if (uncommitted) {
++        const auto partial = lock_resident_ranges({{data, bytes}, {uncommitted, bytes}});
++        ok &= partial.locked_bytes == bytes;
++        unlock_resident(data, partial.locked_bytes);
++        ok &= working_set_minimum() == initial;
++        VirtualFree(uncommitted, 0, MEM_RELEASE);
++    } else {
++        ok = false;
++    }
++    VirtualFree(data, 0, MEM_RELEASE);
++    std::printf("HIP working-set minimum returns after release: %s\n", ok ? "OK" : "FAILED");
++    return ok;
++}
+ #endif
+
+ namespace {
+@@ -103,6 +149,9 @@
+
+ int main() {
+     int fail_keeps = file_cache_keeps_cases() | file_tier_prefers_direct_cases();
++#if defined(_WIN32) && defined(STRATA_USE_HIP)
++    fail_keeps |= !working_set_releases_quota();
++#endif
+     const uint64_t bytes = 256ull << 20;
+     void* p = std::malloc(bytes);
+     if (p == nullptr) return 2;
+diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
+--- a/engine/src/core/pinned.cu
++++ b/engine/src/core/pinned.cu
+@@ -1324,7 +1324,19 @@
+
+ PinnedArena::~PinnedArena() {
+     if (base && by_need) {
++#if defined(_WIN32) && defined(STRATA_USE_HIP)
++        // The lock can end in the middle of a hole. Release only the locked
++        // prefix so VirtualUnlock and the working-set quota agree.
++        uint64_t remaining_locked = locked_bytes;
++        for (const auto& r : locked_ranges) {
++            if (!remaining_locked) break;
++            const uint64_t bytes = std::min(r.second, remaining_locked);
++            strata::platform::unlock_resident((uint8_t*) base + r.first, bytes);
++            remaining_locked -= bytes;
++        }
++#else
+         for (const auto& r : locked_ranges) strata::platform::unlock_resident((uint8_t*) base + r.first, r.second);
++#endif
+         for (const auto& r : pin_ranges) pin_unregister((uint8_t*) base + r.first);
+         release_alias_claims(alias_claims);
+         release(mapping_base ? mapping_base : base, mapping_bytes ? mapping_bytes : capacity);

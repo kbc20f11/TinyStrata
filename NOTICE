@@ -448,3 +448,8 @@ runner and preparation tools from Niko1221/Strata commit
 209be8e612f987e3f1ccb76f74e2dd16368106eb (MIT; Copyright (c) 2026 Niko1221
 and the Strata contributors). TinyStrata selects the Panther Lake-H XMX
 geometry and uses its existing Windows memory admission and command reader.
+
+The Windows HIP working-set quota accounting for Qwen4's native engine was
+adapted from jesdga95/basalt commit 66240297 (MIT License, copyright 2026
+Jesús Gulfo). TinyStrata preserves its existing Windows working-set flags and
+accounts for partial locks in its batched pinned-arena path.
