@@ -31,9 +31,10 @@ jobs:
           python-version: "3.12"
 
       - name: Check new managed-model evidence
-        env:
-          MODEL_REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python scripts/check-model-addition.py "$MODEL_REVIEW_BASE"
+        # The first parent is the base revision used in the checked-out PR merge.
+        run: |
+          base=$(git rev-parse --verify HEAD^1)
+          python scripts/check-model-addition.py "$base"
 
   native-cpu:
     name: Native CPU tests (${{ matrix.os }})
