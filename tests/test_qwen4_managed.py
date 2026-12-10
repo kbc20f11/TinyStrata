@@ -249,9 +249,16 @@ class Qwen4RuntimeTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             flag = "TINYSTRATA_QWEN4_LONG_MTP"
             fused_down = "STRATA_PF_FUSED_IQD"
-            cuda_env = child_env({**cfg, "backend": "cuda"})
-            self.assertNotIn(flag, cuda_env)
-            self.assertNotIn(fused_down, cuda_env)
+            cuda = {**cfg, "backend": "cuda"}
+            for cuda_profile in (cuda, {k: v for k, v in cuda.items() if k != "backend"}):
+                cuda_env = child_env(cuda_profile)
+                self.assertEqual(cuda_env[flag], "1")
+                self.assertNotIn(fused_down, cuda_env)
+                self.assertEqual(child_env({**cuda_profile, "env": {flag: "0"}})[flag], "0")
+            with patch.dict(os.environ, {flag: "0"}):
+                self.assertEqual(child_env(cuda)[flag], "0")
+            self.assertNotIn(flag, child_env({**cuda, "args": cuda["args"] + ["--mtp", "0"]}))
+            self.assertNotIn(flag, child_env({**cuda, "model_source": "local"}))
             hip = {**cfg, "backend": "hip"}
             hip_env = child_env(hip)
             self.assertEqual(hip_env[flag], "1")
