@@ -366,10 +366,137 @@ index 44328c08b..b0c226477 100644
      const uint64_t G = strata::core::vmm_granularity();
      int64_t n = 0;
 diff --git a/engine/sycl/src/core/mtp.cpp b/engine/sycl/src/core/mtp.cpp
-index 995cecbbf..99cd811af 100644
+index 995cecbbf..e0009b9e2 100644
 --- a/engine/sycl/src/core/mtp.cpp
 +++ b/engine/sycl/src/core/mtp.cpp
-@@ -946,11 +946,7 @@ bool MtpDrafter::bind(const WeightTable &wt, const NativeHead *head,
+@@ -48,6 +48,7 @@
+ #include <exception>
+ #include <fstream>
+ #include <sstream>
++#include <utility>
+ #include <vector>
+ #if defined(_WIN32)
+ #include <intrin.h>
+@@ -216,52 +217,74 @@ int64_t MtpDrafter::reserve_mib(const std::string& rt_dir, int64_t base_mib) {
+     return base_mib + (int64_t) extra_mib;
+ }
+
+-MtpDrafter::~MtpDrafter() {
+-    if (cs_) cs_->wait();
+-    for (auto &e : prefill_exec_) if (e) delete (e);
+-    for (auto &e : prefill_dev_exec_) if (e) delete (e);
+-    if (pf_dev_) sycl::free(pf_dev_, dpct::get_in_order_queue());
+-    if (dense4_) sycl::free(dense4_, dpct::get_in_order_queue());
+-    for (auto &e : round_exec_) if (e) delete (e);
+-    for (auto &e : step_exec_) if (e) delete (e);
+-    for (auto &e : round_exec_c_) if (e) delete (e);
+-    for (auto &e : step_exec_c_) if (e) delete (e);
+-    if (cparams_) sycl::free(cparams_, dpct::get_in_order_queue());
+-    if (cring_) sycl::free(cring_, dpct::get_in_order_queue());
+-    if (dinv_) sycl::free(dinv_, dpct::get_in_order_queue());
+-    if (cscratch_) sycl::free(cscratch_, dpct::get_in_order_queue());
+-    if (h_cparams_) sycl::free(h_cparams_, dpct::get_in_order_queue());
+-    if (h_chist_) sycl::free(h_chist_, dpct::get_in_order_queue());
+-    if (cs_) dpct::get_current_device().destroy_queue(cs_);
+-    if (side_) dpct::get_current_device().destroy_queue(side_);
+-    if (sh_fork_) dpct::destroy_event(sh_fork_);
+-    if (sh_join_) dpct::destroy_event(sh_join_);
+-    if(owns_weights_&&dense_){
+-      const strata::core::OnDevice on(device_);
+-      for(const auto&t:tensors_)if(strata::kernels::b60_has_mtp_q8_cache(dense_+t.off))
+-        strata::kernels::b60_release_mtp_q8_cache(dense_+t.off,device_,&dpct::get_in_order_queue());
+-    }
+-    if (owns_weights_ && dense_) sycl::free(dense_, dpct::get_in_order_queue());
+-    if (owns_weights_ && experts_)
+-        sycl::free(experts_, dpct::get_in_order_queue());
+-    if (state_arena_) sycl::free(state_arena_, dpct::get_in_order_queue());
+-    if (arena_) sycl::free(arena_, dpct::get_in_order_queue());
+-    if (head_logits_) sycl::free(head_logits_, dpct::get_in_order_queue());
+-    if (owns_draft_head_ && dhead_) {
+-      if(strata::kernels::b60_cached_weight(dhead_,24)){
+-        const strata::core::OnDevice on(device_);
+-        strata::kernels::b60_release_weight_cache(dhead_,24,device_,&dpct::get_in_order_queue());
+-      }
++MtpDrafter::~MtpDrafter() { release(); }
++
++void MtpDrafter::release() noexcept {
++    // The serve path can release explicitly; a later destructor must do nothing.
++    const int device = std::exchange(device_, -1);
++    if (device < 0) return;
++
++    try {
++        const OnDevice on_device(device);
++        if (cs_) cs_->wait();
++        if (side_) side_->wait();
++        auto& queue = dpct::get_in_order_queue();
++        queue.wait();
+
+-      strata::kernels::native_q6_k_unpack(dhead_);
+-      sycl::free(dhead_, dpct::get_in_order_queue());
++        // Destroy captures before the buffers they reference.
++        auto destroy_graphs = [](auto& graphs) {
++            for (auto* graph : graphs) delete graph;
++        };
++        destroy_graphs(prefill_exec_);
++        destroy_graphs(prefill_dev_exec_);
++        destroy_graphs(round_exec_);
++        destroy_graphs(step_exec_);
++        destroy_graphs(round_exec_c_);
++        destroy_graphs(step_exec_c_);
++
++        auto free_buffer = [&](void* buffer) { if (buffer) sycl::free(buffer, queue); };
++        if (owns_weights_) {
++            if (dense_) {
++                for (const auto& tensor : tensors_) {
++                    const auto* weight = dense_ + tensor.off;
++                    if (strata::kernels::b60_has_mtp_q8_cache(weight))
++                        strata::kernels::b60_release_mtp_q8_cache(weight, device, &queue);
++                }
++                free_buffer(dense_);
++            }
++            free_buffer(experts_);
++        }
++        if (owns_draft_head_) {
++            if (dhead_) {
++                if (strata::kernels::b60_cached_weight(dhead_, 24))
++                    strata::kernels::b60_release_weight_cache(dhead_, 24, device, &queue);
++                strata::kernels::native_q6_k_unpack(dhead_);
++                free_buffer(dhead_);
++            }
++            free_buffer(dvocab_);
++        }
++        void* buffers[] = {pf_dev_, dense4_, cparams_, cring_, dinv_, cscratch_, h_cparams_, h_chist_,
++                           state_arena_, arena_, head_logits_};
++        for (auto* buffer : buffers) free_buffer(buffer);
++        void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_force_};
++        for (auto* host : hosts)
++            if (host) strata::host_free_polled(host, queue);
++
++        if (ev_chain_) dpct::destroy_event(ev_chain_);
++        for (auto* event : ev_step_)
++            if (event) dpct::destroy_event(event);
++        if (sh_fork_) dpct::destroy_event(sh_fork_);
++        if (sh_join_) dpct::destroy_event(sh_join_);
++        auto& owner = dpct::get_current_device();
++        if (cs_) owner.destroy_queue(cs_);
++        if (side_) owner.destroy_queue(side_);
++    } catch (const std::exception& error) {
++        std::fprintf(stderr, "strata mtp: device cleanup failed: %s\n", error.what());
++        std::fflush(stderr);
++    } catch (...) {
++        std::fprintf(stderr, "strata mtp: device cleanup failed with an unknown error\n");
++        std::fflush(stderr);
+     }
+-    if (owns_draft_head_ && dvocab_)
+-        sycl::free(dvocab_, dpct::get_in_order_queue());
+-    if (ev_chain_) dpct::destroy_event(ev_chain_);
+-    for (dpct::event_ptr e : ev_step_) if (e) dpct::destroy_event(e);
+-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_row_, h_out_, h_prob_, h_force_};
+-    for (void *h : hosts) if (h) strata::host_free_polled(h, dpct::get_in_order_queue());
+ }
+
+ const float* MtpDrafter::f32(const char* name) const {
+@@ -946,11 +969,7 @@ bool MtpDrafter::bind(const WeightTable &wt, const NativeHead *head,
              const int64_t row_bytes = (int64_t) head->row_bytes();   // a vocabulary row of the native head
              if (DPCT_CHECK_ERROR(dvocab_ = (int32_t *)sycl::malloc_device(
                                       raw.size(), dpct::get_in_order_queue())) !=
@@ -382,7 +509,7 @@ index 995cecbbf..99cd811af 100644
                  err = "mtp: the draft head does not fit";
                  draft_head_hint(n_dvocab_, row_bytes);
                  return false;
-@@ -958,16 +954,18 @@ bool MtpDrafter::bind(const WeightTable &wt, const NativeHead *head,
+@@ -958,16 +977,18 @@ bool MtpDrafter::bind(const WeightTable &wt, const NativeHead *head,
              dpct::get_in_order_queue().memcpy(dvocab_, raw.data(), raw.size()).wait();
              dvocab_host_.resize((size_t) n_dvocab_);
              std::memcpy(dvocab_host_.data(), raw.data(), raw.size());
@@ -412,10 +539,123 @@ index 995cecbbf..99cd811af 100644
              if (!planar_gathered)
                  strata::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dvocab_, n_dvocab_, dhead_, nullptr);
 diff --git a/engine/sycl/src/core/verify.cpp b/engine/sycl/src/core/verify.cpp
-index dd7cb705c..6c2b40e6a 100644
+index dd7cb705c..1f5cdd732 100644
 --- a/engine/sycl/src/core/verify.cpp
 +++ b/engine/sycl/src/core/verify.cpp
-@@ -2480,7 +2480,13 @@ bool Verifier::run(int T, const int32_t *tokens, int64_t pos0, PoolMultiFn pool,
+@@ -569,56 +569,64 @@ void Verifier::diag(std::FILE* f) const {
+     trace_dump(f);   // #649: STRATA_VERIFY_TRACE=1 only
+ }
+
+-Verifier::~Verifier() try {
+-    // SYCL port: at process exit the Level Zero context can already be gone (serve mode's end), and a destructor
+-    // that throws aborts the process (exit 139); the waits and frees below are best-effort then.
+-    const Verifier* self = this;
+-    g_diag_verifier.compare_exchange_strong(self, nullptr);
+-    for (auto& slot : g_live) {
+-        Verifier* me = this;
+-        slot.compare_exchange_strong(me, nullptr);
+-    }
+-    if (cs_) cs_->wait();
+-    if (slot_hist_d_ != nullptr && cs_) { try { sycl::free(slot_hist_d_, *cs_); } catch (...) {} slot_hist_d_ = nullptr; }
+-    if (sh_cs_) sh_cs_->wait();
+-    for (auto& e : exec_)
+-        if (e) delete (e);
+-    for (auto& e : exec_nr_)
+-        if (e) delete (e);
+-    for (auto& v : seg_)
+-        for (auto* e : v)
+-            if (e) delete e;
+-    if (commit_exec_) delete (commit_exec_);
++Verifier::~Verifier() {
++    // Catch inside the destructor body. A function-try-block would rethrow.
++    try {
++        // SYCL port: at process exit the Level Zero context can already be gone (serve mode's end), and a destructor
++        // that throws aborts the process (exit 139); the waits and frees below are best-effort then.
++        const Verifier* self = this;
++        g_diag_verifier.compare_exchange_strong(self, nullptr);
++        for (auto& slot : g_live) {
++            Verifier* me = this;
++            slot.compare_exchange_strong(me, nullptr);
++        }
++        if (cs_) cs_->wait();
++        if (slot_hist_d_ != nullptr && cs_) { try { sycl::free(slot_hist_d_, *cs_); } catch (...) {} slot_hist_d_ = nullptr; }
++        if (sh_cs_) sh_cs_->wait();
++        for (auto& e : exec_)
++            if (e) delete (e);
++        for (auto& e : exec_nr_)
++            if (e) delete (e);
++        for (auto& v : seg_)
++            for (auto* e : v)
++                if (e) delete e;
++        if (commit_exec_) delete (commit_exec_);
+ #ifdef STRATA_SYCL_WORKLOAD_TRACE
+-    routing_audits.erase(this);
++        routing_audits.erase(this);
+ #endif
+-    if (expert_usage_counts_d_) sycl::free(expert_usage_counts_d_, *cs_);
+-    for (auto& kv : exec_bm_)
+-        if (kv.second) delete (kv.second);
+-    for (auto& kv : commit_bm_)
+-        if (kv.second) delete (kv.second);
+-    if (arena_b_) sycl::free(arena_b_, dpct::get_in_order_queue());
+-    if (h_commitb_) sycl::free(h_commitb_, dpct::get_in_order_queue());
+-    if (qcnt_) sycl::free(qcnt_, dpct::get_in_order_queue());
+-    // (a verifier whose init stopped before it made its own queues still holds the process's default queue in all three (cs_, sh_cs_, copy_): that one is never ours to destroy -
+-    // destroying it took the next verifier's wait down with a SIGSEGV in urQueueFinish when a start was refused for lack of VRAM)
+-    if (cs_ && cs_ != ext_stream_ && cs_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(
+-        cs_); // set_stream: the stage's stream, shared, not ours
+-    if (sh_cs_ && sh_cs_ != cs_ && sh_cs_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(sh_cs_);
+-    if (copy_) { copy_->wait(); if (copy_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(copy_); }   // (the default one when init never made the copy stream)
+-    if (commit_done_) dpct::destroy_event(commit_done_);
+-    if (ev_done_) dpct::destroy_event(ev_done_);
+-    if (ev_commit_) dpct::destroy_event(ev_commit_);
+-    if (prof_pin_) sycl::free(prof_pin_, dpct::get_in_order_queue());
+-    if (ev_fork_) dpct::destroy_event(ev_fork_);
+-    if (ev_join_) dpct::destroy_event(ev_join_);
+-    if (tap_dev_) sycl::free(tap_dev_, dpct::get_in_order_queue());
+-    if (arena_) sycl::free(arena_, dpct::get_in_order_queue());
+-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_w_, h_seq_, h_flag_, h_ymiss_,
+-                     h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_wrec_};
+-    for (void* h : hosts)
+-        if (h) strata::host_free_polled(h, dpct::get_in_order_queue());
+-} catch (...) {
++        if (expert_usage_counts_d_) sycl::free(expert_usage_counts_d_, *cs_);
++        for (auto& kv : exec_bm_)
++            if (kv.second) delete (kv.second);
++        for (auto& kv : commit_bm_)
++            if (kv.second) delete (kv.second);
++        if (arena_b_) sycl::free(arena_b_, dpct::get_in_order_queue());
++        if (h_commitb_) sycl::free(h_commitb_, dpct::get_in_order_queue());
++        if (qcnt_) sycl::free(qcnt_, dpct::get_in_order_queue());
++        // (a verifier whose init stopped before it made its own queues still holds the process's default queue in all three (cs_, sh_cs_, copy_): that one is never ours to destroy -
++        // destroying it took the next verifier's wait down with a SIGSEGV in urQueueFinish when a start was refused for lack of VRAM)
++        if (cs_ && cs_ != ext_stream_ && cs_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(
++            cs_); // set_stream: the stage's stream, shared, not ours
++        if (sh_cs_ && sh_cs_ != cs_ && sh_cs_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(sh_cs_);
++        if (copy_) { copy_->wait(); if (copy_ != &dpct::get_in_order_queue()) dpct::get_current_device().destroy_queue(copy_); }   // (the default one when init never made the copy stream)
++        if (commit_done_) dpct::destroy_event(commit_done_);
++        if (ev_done_) dpct::destroy_event(ev_done_);
++        if (ev_commit_) dpct::destroy_event(ev_commit_);
++        if (prof_pin_) sycl::free(prof_pin_, dpct::get_in_order_queue());
++        if (ev_fork_) dpct::destroy_event(ev_fork_);
++        if (ev_join_) dpct::destroy_event(ev_join_);
++        if (tap_dev_) sycl::free(tap_dev_, dpct::get_in_order_queue());
++        if (arena_) sycl::free(arena_, dpct::get_in_order_queue());
++        void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_w_, h_seq_, h_flag_, h_ymiss_,
++                         h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_wrec_};
++        for (void* h : hosts)
++            if (h) strata::host_free_polled(h, dpct::get_in_order_queue());
++    } catch (const std::exception& error) {
++        std::fprintf(stderr, "strata verify: device cleanup failed: %s\n", error.what());
++        std::fflush(stderr);
++    } catch (...) {
++        std::fprintf(stderr, "strata verify: device cleanup failed with an unknown error\n");
++        std::fflush(stderr);
++    }
+ }
+
+
+@@ -2480,7 +2488,13 @@ bool Verifier::run(int T, const int32_t *tokens, int64_t pos0, PoolMultiFn pool,
      // queue boundaries between them (no mid-kernel host signalling); the all-resident graph gets its one flag (the PLE
      // rows are in place) before launch.
      const bool stepped_run = g_stepped && !ar_on() && std::getenv("STRATA_VERIFY_EAGER") == nullptr && !seg_[T].empty();
@@ -677,7 +917,7 @@ index 8ca300bd3..f5e5658ed 100644
    std::fprintf(stderr,"strata: skipping trunk Q8_0 SoA cache (need %.1f MiB, free %.1f MiB)\n",
                 total/1048576.0,free_b/1048576.0);
 diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/generate.cpp
-index 43c568e1e..a9a073f6b 100644
+index 43c568e1e..b5b6e33b5 100644
 --- a/engine/sycl/src/program/generate.cpp
 +++ b/engine/sycl/src/program/generate.cpp
 @@ -35,6 +35,12 @@
@@ -1500,7 +1740,26 @@ index 43c568e1e..a9a073f6b 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s\n",
                          (long long) produced_n,
                          (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
-@@ -14608,6 +15028,11 @@ int main(int argc, char **argv) try {
+@@ -13344,6 +13764,9 @@ int main(int argc, char **argv) try {
+         // reclaims them). Their destructors ran against a runtime already shutting down and aborted (exit 139).
+         try {
+             dpct::get_current_device().queues_wait_and_throw();
++            // Release draft allocations before the fast exit. Per-slot drafters borrow the shared weights.
++            for (auto& drafter : slot_mtp) if (drafter) drafter->release();
++            mtp.release();
+             // Release the direct-access USM host mirror before process teardown.
+             gguf_src.close();
+         } catch (const std::exception& e) {
+@@ -14595,6 +15018,8 @@ int main(int argc, char **argv) try {
+
+     if (dump != nullptr) std::printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
+
++    for (auto& drafter : slot_mtp) if (drafter) drafter->release();
++    mtp.release();
+     strata::core::session_graphs_free(gr);
+     strata::core::doorbell_free(db);
+     sycl::free(d_next, dpct::get_in_order_queue());
+@@ -14608,6 +15033,11 @@ int main(int argc, char **argv) try {
  catch (sycl::exception const &exc) {
    const std::string what = exc.what();
    if (exc.code() == sycl::errc::memory_allocation || what.find("OUT_OF_DEVICE_MEMORY") != std::string::npos) {
@@ -1512,7 +1771,7 @@ index 43c568e1e..a9a073f6b 100644
      // the one plain refusal for a start no sizing could fit (the sizing above already shrank the prompt chunk, the reserve and the resident K/V window)
      std::cerr << "strata: this card does not have the memory for this start: the GPU ran out of memory while the engine was loading (" << what << "). Lower the number of "
                   "requests at once (--batch / parallel), use --kv q4_0 (a smaller K/V), turn off the draft layer, or close other programs that use the GPU" << std::endl;
-@@ -14622,3 +15047,10 @@ catch (sycl::exception const &exc) {
+@@ -14622,3 +15052,10 @@ catch (sycl::exception const &exc) {
              << ", line:" << __LINE__ << std::endl;
    std::exit(1);
  }
@@ -1523,3 +1782,287 @@ index 43c568e1e..a9a073f6b 100644
 +    return 1;
 +}
 +#endif
+diff --git a/engine/src/kernels/ngram.cpp b/engine/src/kernels/ngram.cpp
+index 8a008d933..c4f5aaaa8 100644
+--- a/engine/src/kernels/ngram.cpp
++++ b/engine/src/kernels/ngram.cpp
+@@ -585,7 +585,12 @@ void PleTable::close() {
+     wait_prefetches();
+     impl_->reader.close();
+     impl_->pending = false;
+-    impl_->locked = false;   // the unmap below releases the lock
++#if defined(_WIN32) && defined(TINYSTRATA_WINDOWS_INTEL)
++    // Return the working-set quota while the locked mapping is still valid.
++    if (impl_->locked && impl_->data)
++        strata::platform::unlock_resident((void*) impl_->data, impl_->n_rows * (uint64_t) impl_->rb);
++#endif
++    impl_->locked = false;
+     impl_->faulted = false;
+     impl_->mode = PleIo::Mmap;
+     delete impl_->file;
+diff --git a/engine/src/platform/memory.cpp b/engine/src/platform/memory.cpp
+index 0d59e043e..816b169bb 100644
+--- a/engine/src/platform/memory.cpp
++++ b/engine/src/platform/memory.cpp
+@@ -1,5 +1,6 @@
+ // src/platform/memory.cpp - see include/strata/platform/memory.hpp.
+ #include "strata/platform/memory.hpp"
++#include <algorithm>
+
+ #if defined(_WIN32)
+ #define WIN32_LEAN_AND_MEAN
+@@ -7,8 +8,8 @@
+ #include <windows.h>
+ #include <dxgi1_4.h>
+ #include <cstring>
++#include <mutex>
+ #else
+-#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -20,27 +21,88 @@
+ namespace strata::platform {
+
+ #if defined(_WIN32)
+-LockResult lock_resident(void* p, uint64_t bytes) {
+-    LockResult r;
+-    if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
++namespace {
++constexpr SIZE_T working_set_margin = (SIZE_T) 512 << 20;
++
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++// Track the process quota against the pages we hold on Windows Intel. An
++// unlock can occur in a different order from the lock (e.g. arena and PLE).
++struct WorkingSetQuota {
++    std::mutex mutex;
++    SIZE_T initial_min = 0, initial_max = 0, applied_min = 0, held = 0;
++    DWORD initial_flags = 0;
++    bool initialized = false;
++
++    DWORD apply(SIZE_T minimum, bool restore) {
++        const SIZE_T maximum = restore ? initial_max : (std::max)(initial_max, minimum + working_set_margin);
++        const DWORD flags = restore ? initial_flags
++            : QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE;
++        if (!SetProcessWorkingSetSizeEx(GetCurrentProcess(), minimum, maximum, flags)) return GetLastError();
++        applied_min = minimum;
++        return ERROR_SUCCESS;
++    }
++};
++
++WorkingSetQuota& working_set_quota() {
++    static WorkingSetQuota quota;
++    return quota;
++}
++#endif
++
++std::string reserve_working_set(SIZE_T bytes) {
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++    auto& quota = working_set_quota();
++    std::lock_guard<std::mutex> guard(quota.mutex);
++    if (!quota.initialized) {
++        if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &quota.initial_min, &quota.initial_max,
++                                        &quota.initial_flags))
++            return "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
++        quota.applied_min = quota.initial_min;
++        quota.initialized = true;
++    }
++    const SIZE_T needed = quota.initial_min + quota.held + bytes;
++    if (needed > quota.applied_min) {
++        const SIZE_T target = needed + working_set_margin;
++        const DWORD error = quota.apply(target, false);
++        if (error != ERROR_SUCCESS)
++            return "SetProcessWorkingSetSizeEx(" + std::to_string(target >> 20) +
++                   " MiB) failed (error " + std::to_string(error) + ")";
++    }
++    quota.held += bytes;
++#else
+     HANDLE self = GetCurrentProcess();
+     SIZE_T min_ws = 0, max_ws = 0;
+     DWORD flags = 0;
+-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
+-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
+-    // Locked pages count against the minimum working set, so it must grow by the region plus headroom for the
+-    // rest of the process. Soft limits: the maximum is not enforced, only the minimum is raised.
+-    const SIZE_T margin = (SIZE_T) 512 << 20;
+-    const SIZE_T new_min = min_ws + (SIZE_T) bytes + margin;
+-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
++    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags))
++        return "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
++    const SIZE_T new_min = min_ws + bytes + working_set_margin;
++    const SIZE_T new_max = (std::max)(max_ws, new_min + working_set_margin);
+     if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
+-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
+-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
++                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
++        return "SetProcessWorkingSetSizeEx(" + std::to_string(new_min >> 20) +
++               " MiB) failed (error " + std::to_string(GetLastError()) + ")";
++#endif
++    return {};
++}
++
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++void release_working_set(SIZE_T bytes) {
++    auto& quota = working_set_quota();
++    std::lock_guard<std::mutex> guard(quota.mutex);
++    if (!quota.initialized) return;
++    quota.held -= (std::min)(bytes, quota.held);
++    const SIZE_T target = quota.initial_min + quota.held + (quota.held ? working_set_margin : 0);
++    if (quota.applied_min > target && (!quota.held || quota.applied_min - target > working_set_margin))
++        (void) quota.apply(target, quota.held == 0);
++}
++#endif
++}  // namespace
++
++LockResult lock_resident(void* p, uint64_t bytes) {
++    LockResult r;
++    if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
++    r.note = reserve_working_set((SIZE_T) bytes);
++    if (!r.note.empty()) return r;
+     const uint64_t chunk = 1ull << 30;
+     uint8_t* base = (uint8_t*) p;
+     for (uint64_t off = 0; off < bytes; off += chunk) {
+@@ -50,6 +112,9 @@ LockResult lock_resident(void* p, uint64_t bytes) {
+                      std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
+                      std::to_string(GetLastError()) + ")";
+             r.ok = off > 0;
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++            release_working_set((SIZE_T) (bytes - r.locked_bytes));
++#endif
+             return r;
+         }
+         r.locked_bytes = off + n;
+@@ -64,23 +129,8 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
+     uint64_t total = 0;
+     for (const auto& g : regions) total += g.second;
+     if (total == 0) { r.note = "nothing to lock"; return r; }
+-    HANDLE self = GetCurrentProcess();
+-    SIZE_T min_ws = 0, max_ws = 0;
+-    DWORD flags = 0;
+-    if (!GetProcessWorkingSetSizeEx(self, &min_ws, &max_ws, &flags)) {
+-        r.note = "GetProcessWorkingSetSizeEx failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
+-    // same growth as lock_resident, but for the sum of the regions and with ONE margin
+-    const SIZE_T margin = (SIZE_T) 512 << 20;
+-    const SIZE_T new_min = min_ws + (SIZE_T) total + margin;
+-    const SIZE_T new_max = max_ws > new_min + margin ? max_ws : new_min + margin;
+-    if (!SetProcessWorkingSetSizeEx(self, new_min, new_max,
+-                                    QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+-        r.note = "SetProcessWorkingSetSizeEx(" + std::to_string((unsigned long long) (new_min >> 20)) +
+-                 " MiB) failed (error " + std::to_string(GetLastError()) + ")";
+-        return r;
+-    }
++    r.note = reserve_working_set((SIZE_T) total);
++    if (!r.note.empty()) return r;
+     const uint64_t chunk = 1ull << 30;
+     for (const auto& g : regions) {
+         uint8_t* base = (uint8_t*) g.first;
+@@ -91,6 +141,9 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
+                          " of " + std::to_string((unsigned long long) (total >> 20)) + " MiB (error " +
+                          std::to_string(GetLastError()) + ")";
+                 r.ok = r.locked_bytes > 0;
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++                release_working_set((SIZE_T) (total - r.locked_bytes));
++#endif
+                 return r;
+             }
+             r.locked_bytes += n;
+@@ -105,8 +158,17 @@ LockResult lock_resident_ranges(const std::vector<std::pair<void*, uint64_t>>& r
+ void unlock_resident(void* p, uint64_t bytes) {
+     if (p == nullptr || bytes == 0) return;
+     const uint64_t chunk = 1ull << 30;
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++    SIZE_T unlocked = 0;
++    for (uint64_t off = 0; off < bytes; off += chunk) {
++        const auto size = (SIZE_T) (bytes - off < chunk ? bytes - off : chunk);
++        if (VirtualUnlock((uint8_t*) p + off, size)) unlocked += size;
++    }
++    if (unlocked) release_working_set(unlocked);
++#else
+     for (uint64_t off = 0; off < bytes; off += chunk)
+         VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
++#endif
+ }
+
+ bool gpu_shared_memory_budget(const void* luid, uint64_t& budget, uint64_t& usage, std::string& why) {
+diff --git a/engine/sycl/include/strata/core/mtp.hpp b/engine/sycl/include/strata/core/mtp.hpp
+index e3a7e3231..85da56469 100644
+--- a/engine/sycl/include/strata/core/mtp.hpp
++++ b/engine/sycl/include/strata/core/mtp.hpp
+@@ -39,6 +39,8 @@ class MtpDrafter {
+ public:
+     MtpDrafter() = default;
+     ~MtpDrafter();
++    // Final cleanup after the last draft, while the device context is still live.
++    void release() noexcept;
+     MtpDrafter(const MtpDrafter&) = delete;
+     MtpDrafter& operator=(const MtpDrafter&) = delete;
+
+@@ -241,9 +243,7 @@ private:
+     dpct::experimental::command_graph_exec_ptr prefill_dev_exec_[9] = {};
+     int32_t* pf_dev_ = nullptr;   ///< E-4: a prompt's rows' token / step / position records, uploaded at once
+     int64_t pf_cap_ = 0;          ///< its capacity in ints
+-    dpct::queue_ptr side_ =
+-        &dpct::get_in_order_queue(); // the shared expert's branch of the draft
+-                                     // graphs (CUDA)
++    dpct::queue_ptr side_ = nullptr;   // load() creates the shared-expert branch queue
+     dpct::event_ptr sh_fork_ = nullptr, sh_join_ = nullptr;
+     dpct::experimental::command_graph_exec_ptr round_exec_[9] = {};
+
+diff --git a/engine/sycl/src/core/dflash2.cpp b/engine/sycl/src/core/dflash2.cpp
+index 4c2ee66a5..b028b6fbd 100644
+--- a/engine/sycl/src/core/dflash2.cpp
++++ b/engine/sycl/src/core/dflash2.cpp
+@@ -50,22 +50,30 @@ bool finish_capture(sycl::queue* cs, bool ok, dpct::experimental::command_graph_
+
+ }  // namespace
+
+-Dflash2Drafter::~Dflash2Drafter() try {
+-    if (device_ < 0) return;
+-    const OnDevice on_device(device_);
+-    if (cs_) cs_->wait();
+-    for (auto& e : exec_)
+-        if (e) delete e;
+-    auto fr = [&](void* p) { if (p) sycl::free(p, *cs_); };
+-    fr(blob_); fr(slab_);   // every work buffer, the rings and the rebuild scratch live in the slab
+-    if (dhead_) kernels::native_q6_k_unpack(dhead_);   // a planar draft head (#5286) is in the planar registry under its address
+-    fr(logits_); fr(dvocab_); fr(dhead_);
+-    if (h_logq_) sycl::free(h_logq_, *cs_);
+-    if (h_logd_) sycl::free(h_logd_, *cs_);
+-    if (h_meta_) strata::host_free_polled(h_meta_, *cs_);
+-    if (h_out_) strata::host_free_polled(h_out_, *cs_);
+-    if (cs_) dpct::get_current_device().destroy_queue(cs_);
+-} catch (...) {
++Dflash2Drafter::~Dflash2Drafter() {
++    // Catch inside the destructor body. A function-try-block would rethrow.
++    try {
++        if (device_ < 0) return;
++        const OnDevice on_device(device_);
++        if (cs_) cs_->wait();
++        for (auto& e : exec_)
++            if (e) delete e;
++        auto fr = [&](void* p) { if (p) sycl::free(p, *cs_); };
++        fr(blob_); fr(slab_);   // every work buffer, the rings and the rebuild scratch live in the slab
++        if (dhead_) kernels::native_q6_k_unpack(dhead_);   // a planar draft head (#5286) is in the planar registry under its address
++        fr(logits_); fr(dvocab_); fr(dhead_);
++        if (h_logq_) sycl::free(h_logq_, *cs_);
++        if (h_logd_) sycl::free(h_logd_, *cs_);
++        if (h_meta_) strata::host_free_polled(h_meta_, *cs_);
++        if (h_out_) strata::host_free_polled(h_out_, *cs_);
++        if (cs_) dpct::get_current_device().destroy_queue(cs_);
++    } catch (const std::exception& error) {
++        std::fprintf(stderr, "strata dflash2: device cleanup failed: %s\n", error.what());
++        std::fflush(stderr);
++    } catch (...) {
++        std::fprintf(stderr, "strata dflash2: device cleanup failed with an unknown error\n");
++        std::fflush(stderr);
++    }
+ }
+
+ const Dflash2Drafter::Tensor& Dflash2Drafter::find(const std::string& name) const {
