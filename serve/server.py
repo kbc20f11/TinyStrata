@@ -3428,6 +3428,10 @@ def child_env(cfg: dict) -> dict:
         env["TINYSTRATA_Q4_KV_FREE_FIRST"] = "1"
         if cfg.get("backend") == "hip" and cfg.get("model_source") == "managed":
             env.setdefault("STRATA_PF_FUSED_IQD", "1")
+            if os.name == "nt" and config.value_of(cfg, "kv_type") in (None, "auto", "int8"):
+                # The Qwen4 HIP route admits both RDNA 4 devices. Native code
+                # still checks WMMA eligibility for each prompt attention call.
+                env.setdefault("STRATA_HIP_WMMA", "1")
         depth = qwen4.mtp_depth(cfg)
         if qwen4.managed_mtp(cfg):
             env.setdefault("TINYSTRATA_QWEN4_MTP_SAMPLE", "1")

@@ -186,6 +186,29 @@ class Qwen4RuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
             configure_backend(cfg, "hip", explicit_kv="fp8")
 
+    def test_windows_hip_managed_int8_defaults_to_prompt_wmma(self):
+        flag = "STRATA_HIP_WMMA"
+        cfg = {**self.config(), "backend": "hip", "model_source": "managed"}
+        with patch.dict(os.environ, {}, clear=True), patch("serve.server.os", wraps=os) as server_os:
+            server_os.environ = os.environ
+            server_os.name = "nt"
+            self.assertEqual(child_env(cfg)[flag], "1")
+            for kv in ("auto", "int8", "fp16"):
+                profile = configure_backend(cfg, "hip", explicit_kv=kv)
+                with self.subTest(kv=kv):
+                    self.assertEqual(child_env(profile).get(flag), None if kv == "fp16" else "1")
+            for profile in (
+                {**cfg, "backend": "cuda"},
+                {**cfg, "model_source": "local"},
+                {**cfg, "arch": "qwen35moe"},
+            ):
+                self.assertNotIn(flag, child_env(profile))
+            with patch.dict(os.environ, {flag: "0"}):
+                self.assertEqual(child_env(cfg)[flag], "0")
+                self.assertEqual(child_env({**cfg, "env": {flag: "auto"}})[flag], "auto")
+            server_os.name = "posix"
+            self.assertNotIn(flag, child_env(cfg))
+
     def test_explicit_mtp_depth_and_custom_pack(self):
         cfg = self.config()
         with tempfile.TemporaryDirectory(prefix="Qwen4 検証-") as folder:
