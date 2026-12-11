@@ -1726,7 +1726,7 @@ index cec462e..c42cb94 100644
  #undef STRATA_NW_D
  #undef STRATA_F16_LAUNCH
 diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
-index 728ba22..0fcf69e 100644
+index 728ba22..30e5b3a 100644
 --- a/engine/src/prefill/prefill.cpp
 +++ b/engine/src/prefill/prefill.cpp
 @@ -302,6 +302,15 @@ bool ple_copy_stream_on() {
@@ -1829,7 +1829,91 @@ index 728ba22..0fcf69e 100644
      if (impl_->fr_scr) cudaFree(impl_->fr_scr);
      if (impl_->i8_rec) cudaFree(impl_->i8_rec);
      if (impl_->kv_copy) cudaStreamDestroy(impl_->kv_copy);
-@@ -6340,7 +6398,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -4758,14 +4816,32 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+             const char* v = std::getenv("STRATA_PREFILL_ISSUER");
+             return v == nullptr || std::atoi(v) != 0;
+         }();
+-        static const int copy_event_every = [] {
+-            const char* v = std::getenv("STRATA_PREFILL_COPY_EVENT_EVERY");
+-            return strata::prefill::copy_event_every_from(v ? std::atoi(v) : 1);
++        const bool threaded_issue = stream_all && issuer_on;
++        static const bool rs_env = routed_stream::enabled_from(std::getenv("STRATA_PREFILL_ROUTED_STREAM"));
++#if defined(STRATA_USE_HIP) && defined(_WIN32)
++        static const bool batch_release_enabled = [] {
++            const char* value = std::getenv("STRATA_PF_BATCH_RELEASE");
++            return value != nullptr && std::strcmp(value, "1") == 0;
+         }();
+-        static const bool copy_wait_dedupe = [] {
+-            const char* v = std::getenv("STRATA_PREFILL_COPY_WAIT_DEDUPE");
+-            return v != nullptr && std::atoi(v) != 0;
++        // The routed walk manages its own events, so an explicit request for it
++        // retains its original copy defaults and eligibility.
++        const bool batch_release = batch_release_enabled && threaded_issue && !rs_env &&
++                                   m.pp == nullptr && LB == 0 && LE == g.n_layers;
++#else
++        constexpr bool batch_release = false;
++#endif
++        static const auto copy_event_override = []() -> std::optional<int> {
++            const char* value = std::getenv("STRATA_PREFILL_COPY_EVENT_EVERY");
++            if (!value) return std::nullopt;
++            return strata::prefill::copy_event_every_from(std::atoi(value));
++        }();
++        static const auto copy_wait_override = []() -> std::optional<bool> {
++            const char* value = std::getenv("STRATA_PREFILL_COPY_WAIT_DEDUPE");
++            if (!value) return std::nullopt;
++            return std::atoi(value) != 0;
+         }();
++        const int copy_event_every = copy_event_override.value_or(batch_release ? 64 : 1);
++        const bool copy_wait_dedupe = copy_wait_override.value_or(batch_release);
+         // STRATA_PREFILL_ROUTED_STREAM=1 (opt-in, routed_stream.hpp): the issuer keeps at most a few copies queued
+         // ahead of the link (STRATA_PREFILL_ROUTED_STREAM_DEPTH, default 16), each layer's routing is published once
+         // its router has run (host grouping below), and an entry not yet issued that no token of the chunk routes to
+@@ -4774,7 +4850,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+         // STRATA_PREFILL_COPY_WAIT_DEDUPE=1, whose copy records the routed walk does not write (routed_stream::eligible);
+         // unset, nothing here runs and the loop below is the walk.  Declared
+         // before the issuer thread, so they outlive it on every return (IssuerJoin joins it first).
+-        static const bool rs_env = routed_stream::enabled_from(std::getenv("STRATA_PREFILL_ROUTED_STREAM"));
+         static const int rs_depth = routed_stream::depth_from(std::getenv("STRATA_PREFILL_ROUTED_STREAM_DEPTH"));
+         const bool rs_on = rs_env && routed_stream::eligible(
+             stream_all, issuer_on, m.pp != nullptr, copy_event_every, copy_wait_dedupe);
+@@ -4804,7 +4879,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+             std::thread* t;
+             ~IssuerJoin() { if (t->joinable()) { stop->store(true); t->join(); } }
+         } issuer_join{&a_stop, &issuer};
+-        const bool threaded_issue = stream_all && issuer_on;
+         // Opt-in, the threaded issuer only: under WDDM every cudaEventRecord and cross-stream wait is a
+         // submission of its own (~80 / ~45 us each on a 6900 XT under Windows 11, ~3 / ~0 us on Linux), and the
+         // streamed walk paid one record and one wait per expert although a group gathers after ONE wait on its last
+@@ -5845,9 +5919,25 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+                             } else {
+                                 fused::experts(b, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
+                             }
+-                            for (size_t kk = k0; kk < k; ++kk) {
+-                                cudaEventRecord(m.used[kk % (size_t) m.ring], m.cs);
+-                                m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
++                            if (batch_release && k > k0) {
++                                // Strata PR #6813. give_back() releases the batch together;
++                                // it streams at most a third of the ring, so all its slots
++                                // can use the last slot's completion event.
++                                static const bool reported = [] {
++                                    std::fprintf(stderr, "strata: fused prompt expert slots are released by one event per batch\n");
++                                    return true;
++                                }();
++                                (void) reported;
++                                const int release_slot = (int) ((k - 1) % (size_t) m.ring);
++                                cudaEventRecord(m.used[release_slot], m.cs);
++                                for (size_t kk = k0; kk < k; ++kk) {
++                                    m.used_of[kk % (size_t) m.ring] = release_slot;
++                                }
++                            } else {
++                                for (size_t kk = k0; kk < k; ++kk) {
++                                    cudaEventRecord(m.used[kk % (size_t) m.ring], m.cs);
++                                    m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
++                                }
+                             }
+                             if (k > k0) {
+                                 consumed = k;
+@@ -6340,7 +6430,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                          // src_dev, the groups' relative bounds MMQ's own, H into H, the down rows into Dm at the group's rows (the combine is MMQ's).
                          // The staging is the resident groups' (STAGE_GRP slots held until the group's launch).  Not (in a build with MMQ) with a layer the CPU share took experts of (share_own_rule.hpp), nor with a peer,
                          // STRATA_MMQ_DIRECT / _WS, the WMMA tiles, STRATA_PF_GROUP_SCRATCH, NVFP4 tails, Hadamard-folded or nibble layers.
@@ -1842,7 +1926,7 @@ index 728ba22..0fcf69e 100644
                                                 on_peer.empty() && !m.pp && m.group_cap == 0 && (!lay.fmt[(size_t) l].tail_off || fused::native_supported(mmq_gt, mmq_dt)) && ws::mode() == 0 &&   // (an NVFP4 tail: only where the fused kernels take the pair - they apply s_gate / s_up / s_down inside, so the entry needs no row_sd)
                                                 !(m.cache && mmq_plan().direct[(size_t) l]) && staged_group_gather() && staged_group_entry_on() &&
                                                 MMQ_GROUP <= mmq::kGatherGroupMax && MMQ_GROUP <= fused::kMaxBatch &&
-@@ -7479,6 +7541,123 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -7479,6 +7573,123 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                              m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
                              return true;
                          };
@@ -1966,7 +2050,7 @@ index 728ba22..0fcf69e 100644
                          if (ws_layer) {
                              // STRATA_MMQ_WS: the layer's gate/up in one launch, H of all its rows in one pass, its down
                              // in one launch (no expert of the layer is staged or streamed: nothing to wait for or give
-@@ -7496,6 +7675,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -7496,6 +7707,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                          } else if (!stream_all) {
                              size_t staged = 0;
                              size_t pending = 0;
@@ -1977,7 +2061,7 @@ index 728ba22..0fcf69e 100644
                              // P4-SMALL: the layer's tables from the routed experts' row bounds (absolute, uploaded above), once; every
                              // batch of experts below reads its own experts' tiles out of them (the streamed path's fused::group, from bounds)
                              if (fz_staged && !order.empty()) fused::group_bounds(m.bounds_dev, (int) order.size(), m.GU, m.cs);
-@@ -7520,6 +7703,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -7520,6 +7735,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                  const int32_t e = order[j];
                                  if (stage_of[j] < 0) {
                                      ++stats_.experts_resident;
@@ -2000,7 +2084,7 @@ index 728ba22..0fcf69e 100644
                                      if (!compute(j, m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e]), -1,
                                                   m.host_res[(size_t) l * m.g->n_expert + e])) return false;
                                  } else {
-@@ -7558,6 +7757,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -7558,6 +7789,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      if (!defer) give_back(consumed);
                                  }
                              };
@@ -2010,7 +2094,7 @@ index 728ba22..0fcf69e 100644
                              for (size_t j = 0; j < order.size(); ++j) {
                                  const int32_t e = order[j];
                                  release_to(e);
-@@ -7578,12 +7780,42 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
+@@ -7578,12 +7812,42 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                             : (m.pp && m.pp->peer ? m.pp->peer->slot_ptr(l, e) : nullptr);   // over the cap: P2P
                                      if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
                                      ++stats_.experts_resident;

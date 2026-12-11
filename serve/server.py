@@ -3432,6 +3432,9 @@ def child_env(cfg: dict) -> dict:
                 # The Qwen4 HIP route admits both RDNA 4 devices. Native code
                 # still checks WMMA eligibility for each prompt attention call.
                 env.setdefault("STRATA_HIP_WMMA", "1")
+                # This single opt-in lets the native engine group stream events
+                # at both ends. Builds without the implementation ignore it.
+                env.setdefault("STRATA_PF_BATCH_RELEASE", "1")
         depth = qwen4.mtp_depth(cfg)
         if qwen4.managed_mtp(cfg):
             env.setdefault("TINYSTRATA_QWEN4_MTP_SAMPLE", "1")
