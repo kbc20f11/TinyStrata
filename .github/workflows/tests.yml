@@ -60,6 +60,11 @@ jobs:
       - name: Configure without a GPU backend
         run: cmake -S . -B build -DTINYSTRATA_BACKEND=NONE -DCMAKE_BUILD_TYPE=Release
 
+      - name: Build the standalone chat and test private process cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-native-ui.ps1 -OutputDirectory build/desktop -Test
+
       - name: Build the CPU-only test executables
         run: >
           cmake --build build --config Release --parallel --target

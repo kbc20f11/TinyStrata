@@ -57,6 +57,7 @@
 !/scripts/package-windows-gpu-api.py
 !/scripts/package-windows-ui.py
 !/scripts/build-windows-setup.ps1
+!/scripts/build-native-ui.ps1
 !/scripts/check-model-addition.py
 !/assets/
 !/benchmark/
@@ -70,6 +71,8 @@
 
 # Keep only the public regression tests, not local test artifacts.
 /tests/**
+!/tests/test_native_desktop.py
+!/tests/native-desktop-worker.cpp
 !/tests/test_model_download_ranges.py
 !/tests/test_thinking_budget_reserve.py
 !/tests/test_parser_think_end_quotes.py
@@ -281,6 +284,11 @@
 !/third_party/strata-inkling/**/*.inc
 !/third_party/strata-inkling/**/*.S
 /ui/**
+!/ui/native/
+!/ui/native/*.h
+!/ui/native/*.cpp
+!/ui/native/desktop.py
+!/ui/native/README.md
 !/ui/server.py
 !/ui/launch.py
 !/ui/startup.py

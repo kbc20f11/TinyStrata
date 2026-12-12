@@ -35,7 +35,8 @@ REQUIRED_ARCHIVE = {
 
 def ui_files() -> list[str]:
     files = subprocess.check_output(["git", "ls-files", "-z", "--", "ui/"], cwd=base.ROOT).decode("utf-8")
-    paths = [path for path in files.split("\0") if path]
+    # The optional Win32 client is built separately from the browser package.
+    paths = [path for path in files.split("\0") if path and not path.startswith("ui/native/")]
     for path in (*REQUIRED_UI, LAUNCHER, PRIMP_LICENSE):
         if not (base.ROOT / path).is_file() or (path in REQUIRED_UI and path not in paths):
             raise ValueError(f"Missing UI source file: {path}")
