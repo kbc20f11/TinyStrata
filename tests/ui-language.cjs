@@ -44,7 +44,7 @@ function fixture({saved = 'ja', url = 'http://127.0.0.1:3000/#about', writeFails
   return {ctx, storage, nodes, heading, input, requests, notices, writes, location,
     fetchWith(fn) { fetcher = fn; },
     start: () => vm.runInContext('changeLanguage(urlLang || store.get("lang", "ja"))', ctx),
-    async choose(code) { nodes.lang.value = code; await nodes.lang.onchange(); }};
+    async choose(code) { nodes.lang.value = code; await ctx.applyLanguageChoice(); }};
 }
 async function test(name, run) { await run(); cases++; console.log(`PASS ${name}`); }
 

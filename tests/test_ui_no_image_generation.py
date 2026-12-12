@@ -19,7 +19,7 @@ NODE = shutil.which("node")
 class UiElements(HTMLParser):
     def __init__(self, source):
         super().__init__()
-        self.ids, self.tabs = set(), []
+        self.ids, self.tabs, self.settings_tabs = set(), [], []
         self.feed(source)
 
     def handle_starttag(self, tag, attrs):
@@ -27,13 +27,20 @@ class UiElements(HTMLParser):
         if "id" in attrs:
             self.ids.add(attrs["id"])
         if attrs.get("role") == "tab":
-            self.tabs.append(attrs.get("data-tab"))
+            if attrs.get("id", "").startswith("settings-tab-"):
+                self.settings_tabs.append(attrs["aria-controls"])
+            else:
+                self.tabs.append(attrs.get("data-tab"))
 
 
 class ImageGenerationUiRemoval(unittest.TestCase):
     def test_only_current_tabs_remain_and_vision_controls_are_preserved(self):
         elements = UiElements((WEB / "index.html").read_text(encoding="utf-8"))
         self.assertEqual(elements.tabs, ["chat", "models", "monitor", "about"])
+        self.assertEqual(elements.settings_tabs, ["settings-general", "settings-chat", "settings-search",
+                                                 "settings-tools", "settings-connection"])
+        self.assertTrue(set(elements.settings_tabs) <= elements.ids)
+        self.assertNotIn("cfg-card", elements.ids)
         self.assertTrue({"attach-btn", "input", "composer-model", "sidebar-search"} <= elements.ids)
         self.assertFalse(any(name.startswith(("img-", "view-images", "tab-btn-images")) for name in elements.ids))
         app = (WEB / "app.js").read_text(encoding="utf-8")
@@ -66,7 +73,7 @@ class ImageGenerationUiRemoval(unittest.TestCase):
         script = r'''
 const assert = require("node:assert/strict");
 const buttons = ["chat", "models", "monitor", "about"].map((name) => ({dataset: {tab: name}, setAttribute(key, value) {this[key] = value;}}));
-const ids = ["input", "chat-model-gate-open", "view-chat", "view-models", "view-monitor", "view-about", "cfg-card"];
+const ids = ["input", "chat-model-gate-open", "view-chat", "view-models", "view-monitor", "view-about"];
 const nodes = new Map(ids.map((id) => [id, {id, hidden: false, focus() {this.focused = true;}}]));
 const $ = (id) => {assert.ok(nodes.has(id), "unexpected retired element: " + id); return nodes.get(id);};
 const location = {hash: "#images", pathname: "/"};
@@ -85,7 +92,7 @@ for (const name of ["models", "monitor", "about", "chat"]) {
   assert.equal(buttons.filter((button) => button["aria-selected"] === "true").length, 1);
   for (const view of ["chat", "models", "monitor", "about"]) assert.equal($("view-" + view).hidden, view !== name);
 }
-assert.equal(mcpLoads, 1); assert.equal(catalogLoads, 2); assert.equal($("cfg-card").hidden, true);
+assert.equal(mcpLoads, 1); assert.equal(catalogLoads, 2);
 modelCatalog = [{installed: false}];
 $("input").focused = false;
 showTab("images");

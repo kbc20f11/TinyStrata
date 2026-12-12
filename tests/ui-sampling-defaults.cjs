@@ -10,16 +10,16 @@ function block(start, end) { const a = source.indexOf(start), b = source.indexOf
 function fixture() {
   const nodes = new Map();
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, {value: "", dataset: {}, children: [], disabled: false}); return nodes.get(id); };
-  const c = {health: {status: "ok", model: "qwen3.6-35b-a3b"}, $,
+  const c = {health: {status: "ok", model: "qwen3.6-35b-a3b"}, $, AbortSignal,
     DEFAULTS: {temperature: 1, top_p: .95, top_k: 20},
     tr: (_, text) => text, segValue: () => "wait", headers: () => ({}),
     thinkingPayload: () => ({enable_thinking: true}), projectionLoaded: () => false};
   vm.createContext(c);
   vm.runInContext(block("function runtimeModelId()", "function apiMessageSerializer("), c);
-  vm.runInContext(block("const OLD_DEFAULT_TEMPERATURE", "let settings ="), c);
+  vm.runInContext(block("const OLD_DEFAULT_TEMPERATURE", "const preferences ="), c);
   vm.runInContext(block("function syncSamplingInputs(", "function renderLocalToolStatus("), c);
   vm.runInContext(block("function outputs()", 'for (const id of ["s-math"'), c);
-  vm.runInContext(block("function sharedDefaults(", "async function saveShared("), c);
+  vm.runInContext(block("let sharedOn =", "function projectionLoaded("), c);
   const payload = block("  if (!samplingUntouched(settings))", "  if (settings.seed)");
   vm.runInContext(`function requestSampling(settings) { const body = {}; ${payload} return body; }`, c);
   c.settings = c.migrateSampling({...c.DEFAULTS});
@@ -103,6 +103,38 @@ async function main() {
   check(fetches === 0 && f.$("o-temp").textContent === "—", "bootstrap and unvalidated health never request unsupported props");
   c.health = {status: "ok", model: "qwen3.6-35b-a3b"}; await c.loadSamplingDefaults();
   check(fetches === 1 && f.$("o-temp").textContent === "1.00", "validated model health subsequently loads and displays actual defaults");
+
+  // Shared API settings must stay associated with their model even across
+  // delayed responses, external switches and a server still on the old API.
+  f = fixture(); c = f.c;
+  const share = f.$("s-share"), queue = [], original = c.health.model, next = "gemma-4-26b-a4b-it";
+  share.setAttribute = (name, value) => { share[name] = value; };
+  c.syncComposerControls = () => {};
+  c.loadSamplingDefaults = async () => {};
+  c.fetch = (url, options) => new Promise(resolve => queue.push({url, options, reply: data => resolve({ok: true, json: async () => data})}));
+  const stale = c.loadShared();
+  c.health.model = next;
+  const current = c.loadShared();
+  check(share.disabled && vm.runInContext("sharedLoading", c), "sharing stays disabled until current-model settings arrive");
+  queue[1].reply({model: next, shared: false}); await current;
+  queue[0].reply({model: original, shared: true}); await stale;
+  check(!share.disabled && share["aria-checked"] === "false" && !vm.runInContext("sharedOn || sharedLoading", c),
+    "a delayed previous-model response cannot turn sharing on");
+  const wrong = c.loadShared();
+  queue[2].reply({model: original, shared: true}); await wrong;
+  check(share.disabled && !vm.runInContext("sharedOn", c), "a mismatched model cannot enable sharing");
+  const oldApi = c.loadShared();
+  queue[3].reply({shared: true}); await oldApi;
+  check(!share.disabled && vm.runInContext("sharedOn", c), "servers without model metadata remain compatible");
+  const clear = c.saveShared(false, c.settings);
+  equal(JSON.parse(queue[4].options.body), {model: next, defaults: null}, "clearing shared settings identifies the active model");
+  queue[4].reply({shared: false}); await clear;
+  const publish = c.saveShared(true, custom);
+  equal(JSON.parse(queue[5].options.body), {model: next, defaults: {enable_thinking: true, temperature: 1, top_p: .95, top_k: 20}},
+    "publishing shared settings identifies the model and uses its own generation defaults");
+  c.health.model = original;
+  queue[5].reply({shared: true}); await publish;
+  check(!vm.runInContext("sharedOn", c) && !vm.runInContext("sharedSaving", c), "delayed POST completion cannot enable another model");
   console.log(`PASS ${checks} sampling default/display/payload checks (no network/model)`);
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

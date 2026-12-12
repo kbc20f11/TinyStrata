@@ -8,12 +8,13 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261205.2">
-<link rel="stylesheet" href="web/terminal-theme.css?v=20261212.1">
+<link rel="stylesheet" href="web/app.css?v=20261212.1">
+<link rel="stylesheet" href="web/terminal-theme.css?v=20261212.2">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261206.1">
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261206.11">
 <link rel="stylesheet" href="web/model-library.css?v=20261212.1">
+<link rel="stylesheet" href="web/settings.css?v=20261212.1">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
   // malformed storage falls back to the operating system.
@@ -58,20 +59,24 @@
 <main>
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
-    <!-- the chats kept in this browser (Chat settings > Chats): the open one is the chat on the right -->
-    <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="Chats" data-i18n-label="sidebar.title" hidden inert>
-      <div class="sidebar-head">
-        <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="Collapse the chat list" data-i18n-title="sidebar.collapse" aria-label="Collapse the chat list" data-i18n-label="sidebar.collapse" aria-expanded="true">
-          <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
-        <span class="card-title sidebar-title" data-i18n="sidebar.title">Chats</span>
-        <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
-          <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
-      </div>
-      <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="Search chats"
-             autocomplete="off" aria-label="Search chats" data-i18n-placeholder="sidebar.search" data-i18n-label="sidebar.search">
-      <div class="sidebar-list" id="sidebar-list"></div>
-      <p class="muted small sidebar-foot" id="sidebar-foot"></p>
-    </aside>
+    <div class="sidebar-rail">
+      <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="Chats" data-i18n-label="sidebar.title" hidden inert>
+        <div class="sidebar-head">
+          <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="Collapse the chat list" data-i18n-title="sidebar.collapse" aria-label="Collapse the chat list" data-i18n-label="sidebar.collapse" aria-expanded="true">
+            <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
+          <span class="card-title sidebar-title" data-i18n="sidebar.title">Chats</span>
+          <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
+            <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
+        </div>
+        <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="Search chats"
+               autocomplete="off" aria-label="Search chats" data-i18n-placeholder="sidebar.search" data-i18n-label="sidebar.search">
+        <div class="sidebar-list" id="sidebar-list"></div>
+        <p class="muted small sidebar-foot" id="sidebar-foot"></p>
+      </aside>
+      <button type="button" id="settings-btn" class="st-btn" aria-haspopup="dialog" aria-controls="settings-dialog" title="Settings" aria-label="Settings" data-i18n-title="settings.title" data-i18n-label="settings.title">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n="settings.title">Settings</span>
+      </button>
+    </div>
     <div class="chat-main" id="chat-content" inert>
       <div class="chat-parent" id="chat-parent" hidden></div>
       <div class="chat-scroll" id="chat-scroll">
@@ -103,8 +108,8 @@
               </label>
             </div>
             <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
-              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg>
-              <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Settings</span></button>
+              <svg class="st-icon st-icon--sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>
+              <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Model</span></button>
             <span class="spacer"></span>
             <div class="composer-controls">
               <label class="composer-select composer-select--model" for="composer-model">
@@ -241,7 +246,7 @@
       <div class="st-card mcp-card" id="mcp-card" hidden>
         <div class="req-head"><span class="card-title" data-i18n="mcp.servers">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
         <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note"><span data-i18n="mcp.permissions">Their tools run on this PC with your permissions when the model calls them. This applies only to this page's chat; turn it off in Chat settings.</span></p>
+        <p class="muted small mcp-note"><span data-i18n="mcp.permissions">MCP tools run on this PC with your permissions when a model calls them. You can disable them for this UI in Settings > Tools.</span></p>
       </div>
     </div>
   </section>
@@ -263,48 +268,129 @@
         <p class="muted" data-i18n="about.compatibleClients">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
         <dl class="facts" id="facts-api"></dl>
       </div>
-      <div class="st-card">
-        <span class="card-title" data-i18n="about.settings">Settings</span>
-        <div class="st-field">
-          <label class="st-label" for="api-key"><span data-i18n="about.apiKey">API key</span> <output data-i18n="about.keyOnly">only if the server was started with one</output></label>
-          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" data-i18n-placeholder="about.keyNotNeeded">
-        </div>
-        <div class="about-preferences">
-          <div class="st-field about-preferences__language">
-            <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
-            <select class="st-input" id="lang" aria-describedby="language-note"></select>
-            <span class="muted small" id="language-note" data-i18n="settings.languageNote">The interface language applies to chat, monitoring, settings and measurements.</span>
-          </div>
-          <div class="st-field about-preferences__appearance"><span class="st-label" id="theme-label" data-i18n="settings.appearance">Appearance</span>
-            <div class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label">
-              <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0" data-i18n="theme.system">Follow OS</button>
-              <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1" data-i18n="theme.light">Light</button>
-              <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1" data-i18n="theme.dark">Dark</button>
-            </div>
-          </div>
-        </div>
-        <div class="toggle-row" hidden><span data-i18n="settings.darkTheme">Dark theme</span>
-          <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
-        <p class="muted small"><span data-i18n="about.browserStorage">Chat history is saved on this PC. Display preferences and the API connection key stay in this browser.</span>
-          <a href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">TinyStrata on GitHub</a></p>
-      </div>
-      <div class="st-card cfg-card" id="cfg-card" hidden>
-        <div class="req-head"><span class="card-title" data-i18n="about.modelSettings">Model settings</span><span class="muted small" id="cfg-file"></span></div>
-        <p class="muted small"><span data-i18n="about.modelSettingsNote">Stored in the model configuration for every client. Empty fields use the default. Changes apply when the model next starts.</span></p>
-        <form class="cfg-form" id="cfg-form"></form>
-        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button" data-i18n="common.save">Save</button>
-          <span class="muted small" id="cfg-msg" role="status"></span></div>
-      </div>
+      <a class="about-github" href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">TinyStrata on GitHub</a>
     </div>
   </section>
 </main>
 
+<dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-scope">
+  <header class="settings-head">
+    <h2 id="settings-title" data-i18n="settings.title">Settings</h2>
+    <span id="settings-scope" class="muted small" data-i18n="settings.commonNote">Applies to all models.</span>
+    <button type="button" class="st-btn st-btn--icon" id="settings-close" aria-label="Close" data-i18n-label="close">
+      <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
+    </button>
+  </header>
+  <div class="settings-body">
+    <div class="settings-tabs" id="settings-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-title">
+      <button type="button" id="settings-tab-general" role="tab" aria-controls="settings-general" aria-selected="true" tabindex="0">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n="settings.general">General</span>
+      </button>
+      <button type="button" id="settings-tab-chat" role="tab" aria-controls="settings-chat" aria-selected="false" tabindex="-1">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n="settings.chat">Chat</span>
+      </button>
+      <button type="button" id="settings-tab-search" role="tab" aria-controls="settings-search" aria-selected="false" tabindex="-1">
+        <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span data-i18n="settings.search">Web search</span>
+      </button>
+      <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span data-i18n="settings.tools">Tools</span>
+      </button>
+      <button type="button" id="settings-tab-connection" role="tab" aria-controls="settings-connection" aria-selected="false" tabindex="-1">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span data-i18n="settings.connection">Connection</span>
+      </button>
+    </div>
+    <div class="settings-panels">
+      <section id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general">
+        <h3 data-i18n="settings.general">General</h3>
+          <div class="settings-appearance">
+            <div class="st-field">
+              <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
+              <select class="st-input" id="lang" aria-describedby="language-note"></select>
+              <span class="muted small" id="language-note" data-i18n="settings.languageNote">The interface language applies to chat, monitoring, settings and measurements.</span>
+            </div>
+            <div class="st-field"><span class="st-label" id="theme-label" data-i18n="settings.appearance">Appearance</span>
+              <div class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label">
+                <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0" data-i18n="theme.system">Follow OS</button>
+                <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1" data-i18n="theme.light">Light</button>
+                <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1" data-i18n="theme.dark">Dark</button>
+              </div>
+            </div>
+          </div>
+          <div class="toggle-row" hidden><span data-i18n="settings.darkTheme">Dark theme</span>
+            <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
+        <div class="toggle-row"><span><span data-i18n="drawer.list">Saved chats list</span><br><span class="muted small"
+          data-i18n="drawer.listNote">History is saved on this PC. Turning this off hides the list while saving continues.</span></span>
+          <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="Saved chats list" data-i18n-label="drawer.list"></button></div>
+      </section>
+      <section id="settings-chat" role="tabpanel" aria-labelledby="settings-tab-chat" hidden>
+        <h3 data-i18n="settings.chat">Chat</h3>
+        <div class="toggle-row"><span><span data-i18n="drawer.showThinking">Show thinking</span><br><span class="muted small" data-i18n="drawer.showThinkingNote">expanded while it streams</span></span>
+          <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="Show thinking" data-i18n-label="drawer.showThinking"></button></div>
+        <div class="toggle-row"><span><span data-i18n="drawer.math">Render math</span><br><span class="muted small"
+          data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
+          <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="Render math" data-i18n-label="drawer.math"></button></div>
+          <div class="toggle-row"><span><span data-i18n="drawer.compaction">Automatically compact context</span><br><span class="muted small"
+            data-i18n="drawer.compactionNote">Near the context limit, summarize older exchanges while keeping recent turns. Original messages remain saved. Summaries can omit details.</span></span>
+            <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="Automatically compact context" data-i18n-label="drawer.compaction"></button></div>
+          <div class="st-field">
+            <label class="st-label" for="s-busy"><span data-i18n="drawer.busy">When you send while it is answering</span></label>
+            <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="When you send while it is answering" data-i18n-label="drawer.busy">
+              <button type="button" role="radio" data-v="wait" data-i18n="drawer.busyWait">Wait</button><button type="button" role="radio" data-v="queue" data-i18n="drawer.busyQueue">Send after</button>
+              <button type="button" role="radio" data-v="interject" data-i18n="drawer.busyInterject">Interrupt</button>
+            </div>
+            <span class="muted small" id="o-busy"></span>
+          </div>
+      </section>
+      <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden>
+        <h3 data-i18n="settings.search">Web search</h3>
+        <p class="muted small" data-i18n="localTools.composerHint">Web search is on by default. Uncheck it beside the message box when you do not need it. Isolated Python execution is always available when the model needs it.</p>
+        <fieldset class="local-search-fields" id="search-provider-fields">
+          <div class="st-field"><label class="st-label" for="s-search-provider" data-i18n="localTools.provider">Search provider</label>
+            <select class="st-input" id="s-search-provider"><option value="ddgs" data-i18n="localTools.ddgs">DDGS — no API key</option><option value="brave">Brave LLM Context</option></select></div>
+          <div class="st-field" id="search-key-field" hidden><label class="st-label" for="s-search-key" data-i18n="localTools.braveKey">Brave Search API key</label>
+            <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" placeholder="Enter a new key; leave empty to keep the saved key" data-i18n-placeholder="localTools.keyPlaceholder">
+            <span class="muted small" id="search-key-status"></span>
+            <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span data-i18n="localTools.removeKey">Delete the saved key when applying</span></label></div>
+          <div class="st-field"><label class="st-label" for="s-search-concurrency" data-i18n="localTools.concurrency">Concurrent searches</label>
+            <input class="st-input" id="s-search-concurrency" required type="number" min="1" max="4" step="1" value="1">
+            <span class="muted small" id="search-rate-note"></span></div>
+        </fieldset>
+        <p class="muted small" id="tools-settings-status" role="status"></p>
+      </section>
+      <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
+        <h3 data-i18n="settings.tools">Tools</h3>
+        <div class="toggle-row" id="mcp-row"><span><span data-i18n="drawer.mcp">Use tools from MCP servers</span><br><span class="muted small"
+          id="mcp-row-sub" data-i18n="mcp.modelCalls">the model may call them while it answers</span></span>
+          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="Use tools from MCP servers" data-i18n-label="drawer.mcp"></button></div>
+        <p class="muted small" data-i18n="settings.mcpNote">MCP tools run on this PC with your permissions.</p>
+      </section>
+      <section id="settings-connection" role="tabpanel" aria-labelledby="settings-tab-connection" hidden>
+        <h3 data-i18n="settings.connection">Connection</h3>
+        <div class="st-field">
+          <label class="st-label" for="api-key"><span data-i18n="about.apiKey">API key</span> <output data-i18n="about.keyOnly">only if the server was started with one</output></label>
+          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" data-i18n-placeholder="about.keyNotNeeded">
+        </div>
+        <p class="muted small" data-i18n="about.browserStorage">Chat history is stored on this PC. This app or browser stores display preferences, per-model chat settings and the API connection key. The local UI server protects the search key.</p>
+      </section>
+    </div>
+  </div>
+  <footer class="settings-actions">
+    <span id="settings-error" role="alert"></span>
+    <button class="st-btn st-btn--secondary" type="button" id="settings-cancel" data-i18n="cancel">Cancel</button>
+    <button class="st-btn st-btn--primary" type="button" id="settings-apply" data-i18n="drawer.apply">Apply</button>
+  </footer>
+</dialog>
+
 <!-- ============================ Chat settings drawer ============================ -->
-<aside class="st-drawer" id="drawer" data-open="false" aria-label="Chat settings" data-i18n-label="drawer.title" aria-hidden="true">
+<aside class="st-drawer" id="drawer" data-open="false" aria-label="Chat settings" data-i18n-label="drawer.title" aria-hidden="true" inert>
   <div class="st-drawer__head"><span class="card-title" data-i18n="drawer.title">Chat settings</span>
     <button class="st-btn st-btn--icon" id="drawer-close" aria-label="Close" data-i18n-label="close">
       <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button></div>
   <div class="st-drawer__body">
+    <div class="drawer-model">
+      <strong id="drawer-model-name"></strong>
+      <span class="muted small" data-i18n="drawer.modelNote">Applies to all chats that use this model.</span>
+    </div>
     <div class="st-field">
       <label class="st-label" for="s-thinking"><span data-i18n="drawer.thinking">Thinking</span> <output id="o-thinking"></output></label>
       <div class="seg" id="s-thinking" role="radiogroup" aria-label="Thinking" data-i18n-label="drawer.thinking">
@@ -337,59 +423,16 @@
       <label class="st-label" for="s-seed"><span data-i18n="drawer.seed">Seed</span> <output data-i18n="drawer.seedNote">empty = random</output></label>
       <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="Random" data-i18n-placeholder="drawer.random">
     </div>
-    <div class="toggle-row"><span><span data-i18n="drawer.showThinking">Show thinking</span><br><span class="muted small" data-i18n="drawer.showThinkingNote">expanded while it streams</span></span>
-      <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="Show thinking" data-i18n-label="drawer.showThinking"></button></div>
-    <div class="toggle-row"><span><span data-i18n="drawer.math">Render math</span><br><span class="muted small"
-      data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
-      <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="Render math" data-i18n-label="drawer.math"></button></div>
-    <div class="toggle-row" id="mcp-row" hidden><span><span data-i18n="drawer.mcp">Use tools from MCP servers</span><br><span class="muted small"
-      id="mcp-row-sub" data-i18n="mcp.modelCalls">the model may call them while it answers</span></span>
-      <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="Use tools from MCP servers" data-i18n-label="drawer.mcp"></button></div>
-    <div class="drawer-group" role="group" aria-labelledby="g-local-tools">
-      <h3 class="drawer-group__title" id="g-local-tools" data-i18n="localTools.title">Search and code execution</h3>
-      <p class="muted small" data-i18n="localTools.composerHint">Web search is on by default. Uncheck it beside the message box when you do not need it. Isolated Python execution is always available when the model needs it.</p>
-      <p class="muted small" data-i18n="localTools.shared">The provider, search key and concurrency apply to every model in this UI.</p>
-      <fieldset class="local-search-fields" id="search-provider-fields">
-        <div class="st-field"><label class="st-label" for="s-search-provider" data-i18n="localTools.provider">Search provider</label>
-          <select class="st-input" id="s-search-provider"><option value="ddgs" data-i18n="localTools.ddgs">DDGS — no API key</option><option value="brave">Brave LLM Context</option></select></div>
-        <div class="st-field"><label class="st-label" for="s-search-key" data-i18n="localTools.braveKey">Brave Search API key</label>
-          <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" placeholder="Enter a new key; leave empty to keep the saved key" data-i18n-placeholder="localTools.keyPlaceholder">
-          <span class="muted small" id="search-key-status"></span>
-          <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span data-i18n="localTools.removeKey">Delete the saved key when applying</span></label></div>
-        <div class="st-field"><label class="st-label" for="s-search-concurrency" data-i18n="localTools.concurrency">Concurrent searches</label>
-          <input class="st-input" id="s-search-concurrency" type="number" min="1" max="4" step="1" value="1">
-          <span class="muted small" id="search-rate-note"></span></div>
-      </fieldset>
-      <p class="muted small" id="tools-settings-status" role="status"></p>
-    </div>
     <div class="toggle-row" id="esp-row" hidden><span><span data-i18n="about.projectionLabel">Experimental speed projection</span><br><span class="muted small" data-i18n="projection.note">The engine's control vector; off uses the stock model. Switching reads the chat again once.</span></span>
       <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="Experimental speed projection" data-i18n-label="about.projectionLabel"></button></div>
     <div class="toggle-row"><span><span data-i18n="drawer.share">Use for other apps too</span><br><span class="muted small" data-i18n="drawer.shareNote">omp and other API clients get
       these settings for anything they do not set themselves</span></span>
       <button class="st-toggle" id="s-share" role="switch" aria-checked="false" aria-label="Use for other apps too" data-i18n-label="drawer.share"></button></div>
 
-    <div class="drawer-group" role="group" aria-labelledby="g-chats">
-      <h3 class="drawer-group__title" id="g-chats" data-i18n="drawer.chats">Chats</h3>
-      <div class="toggle-row"><span><span data-i18n="drawer.compaction">Automatically compact context</span><br><span class="muted small"
-        data-i18n="drawer.compactionNote">Near the context limit, summarize older exchanges while keeping recent turns. Original messages remain saved. Summaries can omit details.</span></span>
-        <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="Automatically compact context" data-i18n-label="drawer.compaction"></button></div>
-      <div class="toggle-row"><span><span data-i18n="drawer.list">Saved chats list</span><br><span class="muted small"
-        data-i18n="drawer.listNote">History is saved on this PC. Turning this off hides the list while saving continues.</span></span>
-        <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="Saved chats list" data-i18n-label="drawer.list"></button></div>
-      <div class="st-field">
-        <label class="st-label" for="s-busy"><span data-i18n="drawer.busy">When you send while it is answering</span></label>
-        <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="When you send while it is answering" data-i18n-label="drawer.busy">
-          <button type="button" role="radio" data-v="wait" data-i18n="drawer.busyWait">Wait</button><button type="button" role="radio" data-v="queue" data-i18n="drawer.busyQueue">Send after</button>
-          <button type="button" role="radio" data-v="interject" data-i18n="drawer.busyInterject">Interrupt</button>
-        </div>
-        <span class="muted small" id="o-busy"></span>
-      </div>
-    </div>
-
-    <div class="drawer-actions">
-      <button class="st-btn st-btn--secondary" id="s-reset" type="button" data-i18n="drawer.reset">Reset</button>
-      <button class="st-btn st-btn--primary" id="s-apply" type="button" data-i18n="drawer.apply">Apply</button>
-    </div>
+  </div>
+  <div class="drawer-actions">
+    <button class="st-btn st-btn--secondary" id="s-reset" type="button" data-i18n="drawer.resetModel">Reset this model</button>
+    <button class="st-btn st-btn--primary" id="s-apply" type="button" data-i18n="drawer.apply">Apply</button>
   </div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
@@ -435,7 +478,7 @@
   </div>
 </dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
-<script src="web/i18n.js?v=20261212.1"></script>
+<script src="web/i18n.js?v=20261212.2"></script>
 <script src="web/preview.js"></script>
 <script src="web/diagrams.js?v=20261101.6"></script>
 <script src="web/code-fences.js?v=20261101.6"></script>
@@ -450,12 +493,13 @@
 <script src="web/code-runner.js?v=20261103.2"></script>
 <script src="web/history.js?v=20261104.4"></script>
 <script src="web/chatstore.js?v=20261103.2"></script>
-<script src="web/chats-ui.js?v=20261212.1"></script>
+<script src="web/chats-ui.js?v=20261212.2"></script>
 <script src="web/context-compaction.js?v=20261206.1"></script>
 <script src="web/resource-dialogs.js?v=20261206.11"></script>
 <script src="web/resource-actions.js?v=20261206.9"></script>
 <script src="web/model-library.js?v=20261206.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
-<script src="web/app.js?v=20261212.2"></script>
+<script src="web/model-preferences.js?v=20261212.1"></script>
+<script src="web/app.js?v=20261212.3"></script>
 </body>
 </html>

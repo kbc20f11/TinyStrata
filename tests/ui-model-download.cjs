@@ -8,6 +8,8 @@ const source=fs.readFileSync(path.join(webDirectory,'app.js'),'utf8');
 const sectionStart=source.indexOf('let modelCatalog ='),sectionEnd=source.indexOf('$("composer-effort").onchange');
 assert(sectionStart>=0&&sectionEnd>sectionStart,'Model controls section not found in app.js');
 const snippet=source.slice(sectionStart,sectionEnd);
+const preferences=source.slice(source.indexOf('const DEFAULTS ='),source.indexOf('let globalTools ='));
+const activeModel=source.slice(source.indexOf('function runtimeModelId()'),source.indexOf('function runtimeDateContext()'));
 const healthFunction=source.slice(source.indexOf('async function loadHealth()'),source.indexOf('// ------------------------------------------------------------------ Monitor'));
 const visionFunction=source.slice(source.indexOf('function visionTurnedOff()'),source.indexOf('function apiMessages('));
 const IDS=['qwen3.6-35b-a3b','gemma-4-26b-a4b-it','lfm2.5-24b-a2b','clover-35b-a3b-preview','tiel-coder-35b-a3b','inkling-2-mini'];
@@ -61,8 +63,8 @@ function fixture(saved=[]){
  const ctx={console,Map,Promise,Number,JSON,Array,String,Error,encodeURIComponent,AbortSignal,
   document:{body,activeElement:body,createElement:tag=>new Element(tag)},StrataI18n:{lang:'en'},SPRITE:'web/sprite.svg',
   $:element,health:{status:'ok',model:IDS[0],images:true},healthRequestEpoch:0,healthRequestPath:()=> 'health',
-  location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},settings:{thinking:'high'},messages:[],attachments:[],busy:null,pending:null,
-  sharedSaving:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,resourceDialogs:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,
+  location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},sharedOn:false,messages:[],attachments:[],busy:null,pending:null,
+  sharedSaving:false,sharedLoading:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,resourceDialogs:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,
   tr:(key,en,values={})=>en.replace(/\{(\w+)\}/g,(_,k)=>values[k]),fmt:(v,d=0)=>Number(v).toFixed(d),
   store:{get:(key,d)=>storage[key]??d,set:(key,value)=>{storage[key]=JSON.parse(JSON.stringify(value));return true;}},
   turnBlocksUnload:()=>ctx.inflight||ctx.busy!==null,pageBusy:()=>ctx.busy!==null||ctx.resourceOperation!==null,
@@ -73,7 +75,9 @@ function fixture(saved=[]){
   loadHealth:async()=>{ctx.health.model=backend.model;return true;},
   setBusy:()=>{},backend,calls,storage};
  vm.createContext(ctx);vm.runInContext(fs.readFileSync(path.join(webDirectory,'model-library.js'),'utf8'),ctx);
- vm.runInContext(fs.readFileSync(path.join(webDirectory,'thinking-controls.js'),'utf8'),ctx);vm.runInContext(visionFunction+snippet,ctx);
+ vm.runInContext(fs.readFileSync(path.join(webDirectory,'thinking-controls.js'),'utf8'),ctx);
+ vm.runInContext(fs.readFileSync(path.join(webDirectory,'model-preferences.js'),'utf8'),ctx);
+ vm.runInContext(activeModel+preferences+visionFunction+snippet,ctx);
  vm.runInContext(`modelCatalog=${JSON.stringify(IDS.map((id,i)=>({id,installed:i===0,active:i===0,management:{source:'managed',can_delete:false,can_download:i!==0,complete:i===0,disk_bytes:i===0?1000000000:0,deletable_bytes:i===0?1000000000:0,reclaimable_bytes:i===0?1000000000:0,download_bytes:2000000000}})))};
  modelSwitchAvailable=modelCatalogChecked=true;
  const productionRefresh=refreshModelCatalog;
@@ -163,7 +167,7 @@ function healthFixture({controlled=false,registration=null}={}){
  assert(start>=0&&end>start,'Health controls section not found in app.js');
  const paths=[],elements=new Map();let updates=0;
  const context={URL,Date:{now:()=>12345},location:{origin:'http://127.0.0.1:3000',hash:''},
-  navigator:{},sharedOn:true,loadShared:async()=>{},syncComposerControls(){},showTab(){},setTimeout(){},
+  navigator:{},sharedOn:true,activateModelSettings(){},settings:{webSearch:true},loadShared:async()=>{},syncComposerControls(){},showTab(){},setTimeout(){},
   $:(id)=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);},
   tr:(_key,en,values={})=>en.replace(/\{(\w+)\}/g,(_,key)=>values[key]),
   fetch:async(path,options)=>{
@@ -186,7 +190,7 @@ async function workerRegressions(){
  f=healthFixture({controlled:true,registration});await drain();
  const first=f.context.healthRequestPath(),second=f.context.healthRequestPath();
  ok(first.startsWith('health?_fresh=')&&first!==second,'old service-worker control gets a unique health URL even at the same timestamp');
- await f.context.loadHealth();
+ ok(await f.context.loadHealth(),'health can update all model-dependent UI on a forced refresh');
  ok(f.context.currentHealth().model===IDS[1],'stale cached Qwen health cannot report a failed successful Gemma switch');
  ok(f.paths[0].options.cache==='no-store'&&f.paths[0].path.startsWith('health?_fresh='),'loadHealth actually uses the nonce path and no-store');
  ok(f.updates()===1,'same-origin root sw.js registration is updated for retirement');

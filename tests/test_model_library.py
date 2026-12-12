@@ -469,6 +469,33 @@ class LibraryHTTPTests(unittest.TestCase):
             response = connection.getresponse(); return response.status, json.loads(response.read())
         finally: connection.close()
 
+    def test_shared_settings_are_bound_to_the_displayed_model(self):
+        svc = self.f.svc
+        svc.model = QWEN
+        current, other = (self.f.profiles.get(model).shared_path for model in (QWEN, TIEL))
+        svc.shared_path = str(current)
+        self.start_http()
+        defaults = {'temperature': .1, 'reasoning_budget_tokens': 0}
+        status, data = self.http(path='/settings', body={'model': QWEN, 'defaults': defaults})
+        self.assertEqual(status, 200, data)
+        # An older tab may still show a different model with the same architecture.
+        for stale in ({'temperature': .8}, None):
+            status, data = self.http(path='/settings', body={'model': TIEL, 'defaults': stale})
+            self.assertEqual(status, 409, data)
+            self.assertEqual(json.loads(current.read_text(encoding='utf-8')), defaults)
+            self.assertFalse(other.exists())
+        self.assertEqual(self.http(method='GET', path='/settings'),
+                         (200, {'model': QWEN, 'shared': True, 'defaults': defaults}))
+        # Clients predating the model field can still clear the active defaults.
+        self.assertEqual(self.http(path='/settings', body={'defaults': None})[0], 200)
+        self.assertFalse(current.exists())
+        # A tab can also survive an API restart on a single profile.
+        svc.models = None
+        self.assertEqual(self.http(path='/settings', body={'model': TIEL, 'defaults': defaults})[0], 409)
+        self.assertFalse(current.exists())
+        self.assertEqual(self.http(path='/settings', body={'model': QWEN, 'defaults': defaults})[0], 200)
+        self.assertEqual(svc.shared, defaults)
+
     def test_route_auth_origin_media_type_and_exact_model_only_body(self):
         model = self.file(); self.f.svc.api_key = 'fixture-key'; self.start_http()
         self.assertEqual(self.http(body={'model': GEMMA})[0], 401)

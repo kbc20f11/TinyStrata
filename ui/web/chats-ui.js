@@ -568,7 +568,7 @@ function openRewind(i) {
                 : tr("rewind.branchAnswerText", "Starts a new chat with the messages up to this answer. This chat stays as it is."),
            () => branchHere(i), false);
   } else {
-    box.appendChild(node("p", "muted small", tr("rewind.noList", "To start a new chat from here instead, turn on Saved chats in Chat settings.")));
+    box.appendChild(node("p", "muted small", tr("rewind.noList", "To start a new chat from here, turn on Saved chats list in Settings > General.")));
   }
   const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
   cancel.type = "button"; cancel.onclick = closePanel;

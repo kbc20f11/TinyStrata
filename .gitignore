@@ -123,6 +123,8 @@
 !/tests/ui-live-stats.cjs
 !/tests/ui-reasoning-order.cjs
 !/tests/ui-zoom-follow.cjs
+!/tests/ui-model-preferences.cjs
+!/tests/test_ui_settings.py
 !/tests/ui-theme-mode.cjs
 !/tests/ui-language.cjs
 !/tests/test_ui_language.py

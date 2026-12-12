@@ -7,7 +7,7 @@
 // (a flat {"key": "text"} object; a plural is {"one": "...", "other": "..."}, the CLDR names of the language).
 // tests/ui-language.cjs checks switching/failure behavior and the related notices.
 //
-// The language is the user's choice (About > Settings), kept in this browser.  Nothing is chosen for them from the
+// The language is the user's choice (Settings > General), kept in this browser.  Nothing is chosen for them from the
 // browser's language: a page that is translated in part would mix two languages.
 "use strict";
 (function (root) {
@@ -68,7 +68,7 @@
     let next = null;
     if (code !== "en") {
       try {
-        const r = await root.fetch(`web/locales/${code}.json?v=20261212.1`, {cache: "no-store"});
+        const r = await root.fetch(`web/locales/${code}.json?v=20261212.2`, {cache: "no-store"});
         const j = r.ok ? await r.json() : null;
         if (j && typeof j === "object" && !Array.isArray(j)) next = j;
       } catch (e) { /* keep the current language and report below */ }

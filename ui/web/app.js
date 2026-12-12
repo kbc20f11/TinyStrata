@@ -157,6 +157,7 @@ async function copyText(text, btn) {
 // An explicit display preference is independent of the resolved OS colour.
 // Ignore the retired "theme" key; old installations continue to follow the OS.
 function validThemeMode(value) { return ["system", "light", "dark"].includes(value) ? value : "system"; }
+let previewBaseTheme = null;
 let themeMode = validThemeMode(store.get("themeMode", "system"));
 const themeMedia = (() => { try { return matchMedia("(prefers-color-scheme: dark)"); } catch (_) { return null; } })();
 function applyTheme() {
@@ -178,7 +179,7 @@ function applyTheme() {
 }
 function selectThemeMode(value) {
   themeMode = validThemeMode(value);
-  store.set("themeMode", themeMode);
+  if (previewBaseTheme === null) store.set("themeMode", themeMode);
   applyTheme();
 }
 applyTheme();
@@ -210,8 +211,6 @@ function showTab(name) {
   if (tab === "chat") (chatNeedsModel() ? $("chat-model-gate-open") : $("input")).focus({preventScroll: true});
   if (tab === "monitor") loadMcp();
   if (tab === "models") { renderModelLibrary(); refreshModelCatalog(); }
-  // This local frontend targets TinyStrata, which has no upstream /config editor.
-  if (tab === "about") $("cfg-card").hidden = true;
   if (lastMetrics) render(lastMetrics);
   if (tab !== "chat") {
     const view = $(`view-${tab}`);
@@ -235,7 +234,6 @@ function headers(json = false) {
   if (json) h["Content-Type"] = "application/json";
   return h;
 }
-$("api-key").value = apiKey;
 function saveApiKey(notify = false) {
   apiKey = $("api-key").value.trim();                // usable even when browser storage is blocked or full
   const saved = store.set("apikey", apiKey);
@@ -244,8 +242,6 @@ function saveApiKey(notify = false) {
     else toast("warn", tr("about.keySession", "API key used for this page only"), tr("about.storageUnavailable", "Browser storage is unavailable. Enter it again after reloading."));
   }
 }
-$("api-key").oninput = () => saveApiKey();
-$("api-key").onchange = () => saveApiKey(true);
 
 let health = {model: "strata", images: false, max_context: 0};
 let healthReadSerial = 0;
@@ -289,6 +285,7 @@ async function loadHealth() {
     const changed = health.model !== next.model;
     health = next;
     if (changed) {
+      activateModelSettings();
       if (typeof modelHealthChanged === "function") modelHealthChanged();
       if (typeof syncSamplingInputs === "function") syncSamplingInputs();
       sharedOn = false;
@@ -403,7 +400,7 @@ async function poll() {
       renderPlacement(null);
       renderContext(null);
       setPill("error", tr("pill.keyNeeded", "API key needed"));
-      if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "This server needs a key: add it under About > Settings."), 6000); }
+      if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "Enter the API key in Settings > Connection."), 6000); }
     } else if (r.ok) {
       const m = await r.json();
       if (metricsHold && epoch <= metricsHold.after && !metricsAgree(m.live, metricsHold.state)) {
@@ -532,7 +529,7 @@ $("unload-btn").onclick = async () => {
     try { body = await r.json(); } catch (e) { /* the connection dropped */ }
     const status = body.status || "";
     const msg = (body.error && body.error.message) ||
-                (r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under About > Settings.") : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
+                (r.status === 401 ? tr("toast.keyAbout2", "Enter the API key in Settings > Connection.") : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
     const failTitle = loadingNow ? tr("model.loadFailed", "Load failed") : tr("model.unloadFailed", "Unload failed");
     if (loadingNow) {
       if (r.ok && status === "loaded") {
@@ -923,7 +920,7 @@ function facts(el, rows) {
 function projectionText(c) {
   if (!c || c === "0" || c === 0) return null;
   const [mode, range, single] = String(c).split(":");
-  return tr("about.projection", "{mode} control vector on layers {range}{single}. Configured per chat in Chat settings.", {mode: mode === "project" ? tr("about.projectionMode", "Projection") : tr("about.additiveMode", "Additive"), range, single: single ? " · " + single : ""});
+  return tr("about.projection", "{mode} control vector on layers {range}{single}. Configure it for this model in Chat settings.", {mode: mode === "project" ? tr("about.projectionMode", "Projection") : tr("about.additiveMode", "Additive"), range, single: single ? " · " + single : ""});
 }
 function cloverGenerationText(eng) {
   if (eng.model !== "clover-35b-a3b-preview" && !eng.clover_mode) return null;
@@ -988,7 +985,6 @@ const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-
 function renderMcp() {
   const servers = mcpInfo.servers || [];
   $("mcp-card").hidden = !servers.length;
-  $("mcp-row").hidden = !servers.length;
   const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
   $("mcp-sum").textContent = servers.length ? tr("mcp.summary", "{tools} tools · {ready} of {total} servers connected", {tools: fmt(mcpInfo.tools), ready: fmt(ready.length), total: fmt(servers.length)}) : "";
   $("mcp-row-sub").textContent = mcpInfo.tools ? tr("mcp.toolsFrom", "{n} tools from {servers}; the model calls them when it decides to", {n: fmt(mcpInfo.tools), servers: ready.map((s) => s.name).join(", ")})
@@ -1004,62 +1000,6 @@ function renderMcp() {
       `</div>`;
   }).join(""));
 }
-
-// ------------------------------------------------------------------ Model settings (GET / POST /config, #564)
-// A few documented keys of the run config (strata-<model>.json), for every client, from the next start on.  The
-// server lists them, checks every value and keeps every other key of the file as it is.
-let cfgKeys = [];
-async function loadConfig() {
-  let r;
-  try { r = await fetch("config", {headers: headers(), cache: "no-store"}); } catch (e) { return; }
-  if (!r.ok) { $("cfg-card").hidden = true; return; }       // no run config, an older server, or no key yet
-  const c = await r.json();
-  cfgKeys = c.keys || [];
-  $("cfg-file").textContent = c.file || "";
-  $("cfg-form").innerHTML = cfgKeys.map((k, i) => {
-    const id = `cfg-${i}`, v = k.value;
-    let input;
-    if (k.kind === "bool" || k.kind === "enum") {
-      const opts = k.kind === "bool" ? [["true", tr("common.on", "on")], ["false", tr("common.off", "off")]] : k.choices.map((x) => [x, x]);
-      const cur = v == null ? "" : String(v);
-      input = `<select class="st-input" id="${id}"><option value=""${cur === "" ? " selected" : ""}>${esc(tr("common.default", "default"))}</option>` +
-        opts.map(([val, text]) => `<option value="${esc(val)}"${cur === val ? " selected" : ""}>${esc(text)}</option>`).join("") + `</select>`;
-    } else {
-      const text = v == null ? "" : Array.isArray(v) ? v.join(", ") : String(v);
-      input = `<input class="st-input" id="${id}" ${k.kind === "number" ? 'type="number" step="any" min="0"' : 'type="text"'} ` +
-        `value="${esc(text)}" placeholder="${esc(tr("common.default", "default"))}" autocomplete="off">`;
-    }
-    return `<label for="${id}" title="${esc(k.help)}">${esc(k.help)}<code>${esc(k.key)}</code></label>${input}`;
-  }).join("");
-  $("cfg-card").hidden = false;
-}
-function configValue(k, el) {
-  const s = el.value.trim();
-  if (s === "") return null;
-  if (k.kind === "bool") return s === "true";
-  if (k.kind === "number") return Number(s);
-  return s;                                         // enum, or names (the server splits them at commas)
-}
-$("cfg-save").addEventListener("click", async () => {
-  const set = {};
-  cfgKeys.forEach((k, i) => {
-    const v = configValue(k, $(`cfg-${i}`));
-    const old = Array.isArray(k.value) ? k.value.join(", ") : k.value;
-    if (JSON.stringify(v) !== JSON.stringify(old ?? null)) set[k.key] = v;
-  });
-  if (!Object.keys(set).length) { $("cfg-msg").textContent = tr("config.unchanged", "Nothing changed."); return; }
-  try {
-    const r = await fetch("config", {method: "POST", headers: headers(true), body: JSON.stringify({set})});
-    const b = await r.json();
-    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
-    $("cfg-msg").textContent = b.changed.length
-      ? tr("config.saved", "Saved ({keys}); the previous file is {file}.bak. Restart the model to apply.", {keys: b.changed.join(", "), file: b.file}) : tr("config.unchanged", "Nothing changed.");
-    loadConfig();
-  } catch (e) {
-    $("cfg-msg").textContent = "";
-    toast("error", tr("config.notSaved", "Not saved"), String(e.message || e), 6000);
-  }
-});
 
 // ------------------------------------------------------------------ Markdown (escaped first, then formatted)
 function inline(s) {
@@ -1212,10 +1152,20 @@ async function loadSamplingDefaults() {
     if (epoch === samplingDefaultsEpoch && model === health.model) syncSamplingInputs();
   }
 }
-let settings = StrataThinkingControls.migrate(migrateSampling({...DEFAULTS, ...store.get("sampling", {})}));
+const preferences = StrataModelPreferences.create(
+  StrataThinkingControls.migrate(migrateSampling({...DEFAULTS, ...store.get("sampling", {})})), DEFAULTS);
+let settings = preferences.forModel("");
+function activateModelSettings() {
+  settings = preferences.forModel(runtimeModelId());
+  if ($("drawer").dataset.open === "true") {
+    openDrawer(false);
+    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen Chat settings."));
+  }
+}
+function saveModelSettings() {
+  return store.set("sampling", preferences.save(runtimeModelId(), settings));
+}
 let globalTools = null, toolSettingsSaving = false;
-delete settings.chatEdit;                            // retired: message actions are always available
-delete settings.codeExecution;                       // Python is always available; its runtime still loads on first use.
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
 let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg, cut, cutAfterTool}
@@ -1563,7 +1513,8 @@ function syncComposerControls() {
   // Keep the requested selection visible until the server finishes switching.
   if (!modelSwitching && [...select.options].some((option) => option.value === health.model)) select.value = health.model;
   syncThinkingControls();
-  $("s-apply").disabled = modelSwitching || sharedSaving || toolSettingsSaving || !!resourceOperation;
+  $("sampling-btn").disabled = sharedSaving || modelSwitching || !!resourceOperation;
+  $("s-apply").disabled = $("sampling-btn").disabled || sharedLoading || toolSettingsSaving;
   $("s-web-search").disabled = modelSwitching || toolSettingsSaving || !!resourceOperation;
   const images = $("s-images"), available = health.vision_supported === true && !activeModelNeedsDownload();
   $("s-images-toggle").hidden = !available;
@@ -1578,7 +1529,7 @@ async function modelControl(path, options = {}) {
   let data;
   try { data = await r.json(); } catch (e) { throw new Error(`HTTP ${r.status}`); }
   if (!r.ok) {
-    const error = new Error(r.status === 401 ? tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.")
+    const error = new Error(r.status === 401 ? tr("toast.keyNeeded", "Enter the API key in Settings > Connection.")
       : (data.error && data.error.message) || `HTTP ${r.status}`);
     error.status = r.status;
     throw error;
@@ -2010,8 +1961,9 @@ $("composer-effort").onchange = async () => {
     syncComposerControls();
     return;
   }
+  if (!runtimeModelId()) return;
   settings = setThinkingChoice(effort);
-  store.set("sampling", settings);
+  if (!saveModelSettings()) toast("warn", tr("settings.saveFailed", "Could not save settings"));
   loadDrawer();
   syncComposerControls();
   if (sharedOn) {
@@ -3352,7 +3304,7 @@ async function generateReply(targetChat = chat) {
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
-      if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.");
+      if (r.status === 401) msg = tr("toast.keyNeeded", "Enter the API key in Settings > Connection.");
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
@@ -3613,10 +3565,24 @@ $("input").addEventListener("paste", (e) => {
 
 // ------------------------------------------------------------------ the chat settings drawer
 function openDrawer(open) {
+  if (open && (!runtimeModelId() || modelSwitching)) {
+    toast("warn", tr("drawer.noModel", "Select a model before opening Chat settings."));
+    return;
+  }
+  if (!open && $("drawer").dataset.open === "true") $("sampling-btn").focus({preventScroll: true});
   $("drawer").dataset.open = String(open);
+  $("drawer").inert = !open;
   $("drawer").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
-  if (open) { loadDrawer(); loadShared(); loadMcp(); loadGlobalTools(true); }
+  if (open) {
+    $("drawer").dataset.model = runtimeModelId();
+    const id = runtimeModelId();
+    $("drawer-model-name").textContent = StrataModelLibrary.describe(id, StrataI18n.lang)?.name || modelNames[id] || id;
+    $("drawer").querySelector(".st-drawer__body").scrollTop = 0;
+    loadDrawer();
+    loadShared();
+    $("drawer-close").focus({preventScroll: true});
+  }
 }
 const checked = (id) => $(id).type === "checkbox" ? $(id).checked : $(id).getAttribute("aria-checked") === "true";
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
@@ -3624,15 +3590,9 @@ function loadDrawer(s = settings) {
   syncThinkingControls(s);
   $("s-thinking-budget").value = s.thinkingBudget ?? "";
   $("s-max").value = s.max; $("s-seed").value = s.seed;
-  $("s-math").setAttribute("aria-checked", String(!!s.math));
-  $("s-show").setAttribute("aria-checked", String(!!s.show));
   $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
   $("esp-row").hidden = !projectionLoaded();
-  $("s-mcp").setAttribute("aria-checked", String(s.mcp !== false));
   $("s-share").setAttribute("aria-checked", String(sharedOn));
-  $("s-list").setAttribute("aria-checked", String(!!s.chatList));
-  $("s-compact").setAttribute("aria-checked", String(s.autoCompact !== false));
-  for (const b of $("s-busy").children) b.setAttribute("aria-checked", String(b.dataset.v === (s.whileBusy || "wait")));
   syncSamplingInputs(s, true);
 }
 function syncSamplingInputs(s = settings, reset = false) {
@@ -3660,6 +3620,8 @@ function syncSamplingInputs(s = settings, reset = false) {
 }
 function renderLocalToolStatus() {
   $("s-web-search").checked = !!settings.webSearch;
+  $("search-key-field").hidden = $("s-search-provider").value !== "brave" &&
+    !globalTools?.has_brave_key && !$("s-search-key").value;
   if (globalTools) $("search-key-status").textContent = globalTools.has_brave_key
     ? tr("localTools.keySaved", "A key is saved. Leave the field empty to keep it.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
   $("search-rate-note").textContent = $("s-search-provider").value === "brave"
@@ -3669,8 +3631,7 @@ function renderLocalToolStatus() {
 function setComposerTools(changes) {
   const prev = settings;
   settings = {...settings, ...changes};
-  delete settings.codeExecution;
-  store.set("sampling", settings);
+  if (!store.set("sampling", preferences.saveCommon(settings))) toast("warn", tr("settings.saveFailed", "Could not save settings"));
   if (busy && prev.webSearch && !settings.webSearch) busy.controller.abort();
   renderLocalToolStatus();
   renderEmptyChat();
@@ -3680,15 +3641,19 @@ $("s-web-search").onchange = () => {
   if ($("s-web-search").checked && globalTools?.provider === "brave" && !globalTools.has_brave_key) {
     $("s-web-search").checked = false;
     toast("warn", tr("localTools.braveKeyRequired", "Enter a Brave Search API key or choose DDGS."));
-    openDrawer(true);
+    openSettings("search");
     return;
   }
   setComposerTools({webSearch: $("s-web-search").checked});
 };
+let toolsLoadEpoch = 0;
 async function loadGlobalTools(drawer = false) {
+  const epoch = ++toolsLoadEpoch;
   if (drawer) { $("search-provider-fields").disabled = true; $("s-search-key").value = ""; $("s-search-clear").checked = false; }
   try {
-    globalTools = await StrataLocalTools.json("local-ui/settings", {headers});
+    const current = await StrataLocalTools.json("local-ui/settings", {headers});
+    if (epoch !== toolsLoadEpoch) return;
+    globalTools = current;
     if (drawer) {
       $("s-search-provider").value = globalTools.provider;
       $("s-search-concurrency").value = globalTools.max_concurrency;
@@ -3696,12 +3661,13 @@ async function loadGlobalTools(drawer = false) {
         ? tr("localTools.keySaved", "A key is saved. Leave the field empty to keep it.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
       $("s-search-clear").disabled = !globalTools.has_brave_key;
       $("tools-settings-status").textContent = "";
+      $("search-provider-fields").disabled = false;
     }
   } catch (error) {
+    if (epoch !== toolsLoadEpoch) return;
     if (drawer) $("tools-settings-status").textContent = tr("localTools.settingsUnavailable", "Search settings could not be loaded: {error}", {error: error.message});
   } finally {
-    if (drawer) $("search-provider-fields").disabled = !globalTools;
-    renderLocalToolStatus();
+    if (epoch === toolsLoadEpoch) renderLocalToolStatus();
   }
 }
 async function saveGlobalTools() {
@@ -3709,22 +3675,41 @@ async function saveGlobalTools() {
   const key = $("s-search-key").value.trim(), remove = $("s-search-clear").checked;
   if (key && remove) throw new Error(tr("localTools.keyConflict", "Enter a new key or delete the saved key, not both."));
   const changes = {provider: $("s-search-provider").value, max_concurrency: Number($("s-search-concurrency").value), revision: globalTools.revision};
+  if (!key && !remove && changes.provider === globalTools.provider && changes.max_concurrency === globalTools.max_concurrency) return;
   if (key || remove) changes.brave_api_key = remove ? "" : key;
   if (checked("s-web-search") && changes.provider === "brave" && !(key || (globalTools.has_brave_key && !remove)))
     throw new Error(tr("localTools.braveKeyRequired", "Enter a Brave Search API key or choose DDGS."));
   globalTools = await StrataLocalTools.json("local-ui/settings", {method: "PUT", body: changes, headers});
   $("s-search-key").value = "";
+  $("s-search-clear").checked = false;
+  $("s-search-clear").disabled = !globalTools.has_brave_key;
+  renderLocalToolStatus();
 }
 $("s-search-provider").onchange = renderLocalToolStatus;
 // "Use for other apps too": the server keeps these settings as every client's defaults (GET/POST /settings)
-let sharedOn = false, sharedSaving = false;
+let sharedOn = false, sharedSaving = false, sharedLoading = false, sharedEpoch = 0;
 async function loadShared() {
+  const model = runtimeModelId(), epoch = ++sharedEpoch;
+  // Applying before the reply arrives could silently skip a previously enabled share.
+  sharedLoading = true;
+  $("s-share").disabled = true;
+  syncComposerControls();
   try {
-    const r = await fetch("settings", {headers: headers(), cache: "no-store"});
-    if (r.ok) sharedOn = !!(await r.json()).shared;
-  } catch (e) { /* an older server: the switch just stays off */ }
-  $("s-share").setAttribute("aria-checked", String(sharedOn));
-  await loadSamplingDefaults();
+    const r = await fetch("settings", {headers: headers(), cache: "no-store", signal: AbortSignal.timeout(5000)});
+    if (!r.ok) return;
+    const data = await r.json();
+    if (epoch !== sharedEpoch || model !== runtimeModelId() || (data.model && data.model !== model)) return;
+    sharedOn = !!data.shared;
+    $("s-share").setAttribute("aria-checked", String(sharedOn));
+    $("s-share").disabled = false;
+  } catch (_) { /* Sharing stays disabled if the API cannot be reached. */ }
+  finally {
+    if (epoch === sharedEpoch) {
+      sharedLoading = false;
+      syncComposerControls();
+      if (model === runtimeModelId()) await loadSamplingDefaults();
+    }
+  }
 }
 function sharedDefaults(s) {
   const d = thinkingPayload(s, true);
@@ -3738,17 +3723,20 @@ function sharedDefaults(s) {
   return d;
 }
 async function saveShared(on, s) {
+  const model = runtimeModelId(), epoch = ++sharedEpoch;
   sharedSaving = true;
   syncComposerControls();
   try {
     const r = await fetch("settings", {method: "POST", headers: headers(true),
-                                      body: JSON.stringify({defaults: on ? sharedDefaults(s) : null})});
+                                      body: JSON.stringify({model, defaults: on ? sharedDefaults(s) : null})});
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
       throw new Error(msg);
     }
-    sharedOn = !!(await r.json()).shared;
+    const result = await r.json();
+    if (epoch !== sharedEpoch || model !== runtimeModelId()) return;
+    sharedOn = !!result.shared;
     await loadSamplingDefaults();
   } finally {
     sharedSaving = false;
@@ -3782,69 +3770,165 @@ for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = () => {
 for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-compact"]) {
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
-$("s-reset").onclick = () => {
-  setComposerTools({webSearch: DEFAULTS.webSearch});
-  loadDrawer(DEFAULTS);
-  $("s-search-provider").value = "ddgs";
-  $("s-search-concurrency").value = 1;
-  $("s-search-key").value = "";
-  $("s-search-clear").checked = false;
-  renderLocalToolStatus();
-};
+$("s-reset").onclick = () => loadDrawer(DEFAULTS);
 $("s-apply").onclick = async () => {
-  if (toolSettingsSaving) return;
+  if (sharedSaving || modelSwitching || resourceOperation) return;
+  if (!runtimeModelId() || $("drawer").dataset.model !== runtimeModelId()) {
+    openDrawer(false);
+    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen Chat settings."));
+    return;
+  }
   const budgetInput = $("s-thinking-budget");
-  if (!budgetInput.reportValidity()) return;
+  if (!budgetInput.reportValidity() || !$("s-max").reportValidity() || !$("s-seed").reportValidity()) return;
   const thinkingBudget = budgetInput.value === "" ? null : budgetInput.valueAsNumber;
-  toolSettingsSaving = true;
-  $("s-apply").disabled = true;
-  try {
-  try { await saveGlobalTools(); }
-  catch (error) { toast("error", tr("localTools.notSaved", "Search settings were not saved"), error.message, 6000); return; }
-  const prev = settings;
-  // Changing the list replaces the messages on the screen, so wait for an open operation.
-  const locked = !!busy || !!resourceOperation || !!panel;
   const sampling = storedSampling({temperature: +$("s-temp").value, top_p: +$("s-topp").value, top_k: +$("s-topk").value},
                                   $("s-temp").dataset.samplingMode);
   settings = {...setThinkingChoice(segValue("s-thinking")), ...sampling, thinkingBudget,
-              max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
-              math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
-              webSearch: prev.webSearch,
-              autoCompact: checked("s-compact"),
-              chatList: locked ? !!prev.chatList : checked("s-list"),
-              whileBusy: segValue("s-busy") || "wait"};
-  store.set("sampling", settings);
-  if (busy && prev.webSearch && !settings.webSearch) busy.controller.abort();
-  renderLocalToolStatus();
-  renderEmptyChat();
+              max: $("s-max").value.trim(), seed: $("s-seed").value.trim(), esp: checked("s-esp")};
+  const saved = saveModelSettings();
   syncComposerControls();
-  StrataMath.reset();                                  // math on or off: every answer is drawn again
-  if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
-  if (settings.whileBusy === "wait" && pending) releasePending();    // "wait" parks nothing: a waiting message goes back to the box
-  setBusy(!!busy);
-  for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
-    const m = messages[+el.dataset.i];
-    updateAssistant(el, m, !!busy && busy.msg === m);  // the element send() holds stays the same while an answer streams
-  }
   const share = checked("s-share");
   openDrawer(false);
-  if (share || sharedOn) {
+  if (!saved) toast("warn", tr("settings.saveFailed", "Could not save settings"));
+  if (!$("s-share").disabled && (share || sharedOn)) {
     try {
       await saveShared(share, settings);
-      toast("success", tr("drawer.saved", "Chat settings saved"), share ? tr("drawer.savedShared", "Other apps (omp, API clients) use these settings from their next request.")
-                                                                         : tr("drawer.savedOwn", "Other apps use their own settings again."));
+      if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), share ? tr("drawer.savedShared", "Other apps (omp, API clients) use these settings from their next request.")
+                                                                            : tr("drawer.savedOwn", "Other apps use their own settings again."));
     } catch (e) {
       toast("error", tr("drawer.savedHere", "Saved here, but not for other apps"), e.message, 6000);
     }
     return;
   }
-  toast("success", tr("drawer.saved", "Chat settings saved"), settings.temperature === 0 ? tr("drawer.savedGreedy", "Greedy: the same question gives the same answer.") : "");
-  } finally { toolSettingsSaving = false; syncComposerControls(); }
+  if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), settings.temperature === 0 ? tr("drawer.savedGreedy", "Greedy: the same question gives the same answer.") : "");
 };
 $("sampling-btn").onclick = () => openDrawer(true);
 $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
+
+// Common preferences are staged in one dialog, independently of the selected model.
+const settingsDialog = $("settings-dialog");
+const settingsTabs = [...$("settings-tabs").children];
+const narrowSettings = matchMedia("(max-width: 660px)");
+function orientSettings() {
+  $("settings-tabs").setAttribute("aria-orientation", narrowSettings.matches ? "horizontal" : "vertical");
+}
+narrowSettings.addEventListener("change", orientSettings);
+orientSettings();
+function selectSettingsTab(button) {
+  for (const tab of settingsTabs) {
+    const selected = tab === button;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
+  }
+  settingsDialog.querySelector(".settings-panels").scrollTop = 0;
+  button.focus({preventScroll: true});
+  button.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+for (const [i, button] of settingsTabs.entries()) {
+  button.onclick = () => selectSettingsTab(button);
+  button.onkeydown = event => {
+    const count = settingsTabs.length;
+    const next = {ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: count - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectSettingsTab(settingsTabs[(next + count) % count]);
+  };
+}
+function openSettings(section = "general") {
+  if (settingsDialog.open) return;
+  previewBaseTheme = themeMode;
+  $("lang").value = StrataI18n.lang;
+  $("api-key").value = apiKey;
+  $("settings-error").textContent = "";
+  $("s-math").setAttribute("aria-checked", String(!!settings.math));
+  $("s-show").setAttribute("aria-checked", String(!!settings.show));
+  $("s-mcp").setAttribute("aria-checked", String(settings.mcp !== false));
+  $("s-list").setAttribute("aria-checked", String(!!settings.chatList));
+  $("s-compact").setAttribute("aria-checked", String(settings.autoCompact !== false));
+  for (const b of $("s-busy").children) b.setAttribute("aria-checked", String(b.dataset.v === (settings.whileBusy || "wait")));
+  outputs();
+  renderMcp();
+  loadMcp();
+  loadGlobalTools(true);
+  settingsDialog.showModal();
+  selectSettingsTab($("settings-tab-" + section));
+}
+function closeSettings(applied = false) {
+  if (!applied && toolSettingsSaving) return;
+  if (!applied && themeMode !== previewBaseTheme) {
+    themeMode = previewBaseTheme;
+    applyTheme();
+  }
+  previewBaseTheme = null;
+  toolsLoadEpoch++;
+  $("api-key").value = $("s-search-key").value = "";
+  settingsDialog.close();
+}
+$("settings-btn").onclick = () => openSettings();
+$("settings-cancel").onclick = $("settings-close").onclick = () => closeSettings();
+settingsDialog.addEventListener("cancel", event => { event.preventDefault(); closeSettings(); });
+$("settings-apply").onclick = async () => {
+  if (toolSettingsSaving) return;
+  const concurrency = $("s-search-concurrency");
+  if (!concurrency.checkValidity()) {
+    selectSettingsTab($("settings-tab-search"));
+    concurrency.reportValidity();
+    return;
+  }
+  toolSettingsSaving = true;
+  $("settings-apply").disabled = true;
+  $("settings-error").textContent = "";
+  const body = settingsDialog.querySelector(".settings-body");
+  body.inert = true;
+  try {
+    try { await saveGlobalTools(); }
+    catch (error) {
+      body.inert = false;
+      selectSettingsTab($("settings-tab-search"));
+      $("settings-error").textContent = error.message;
+      return;
+    }
+    if ($("lang").value !== StrataI18n.lang && !await applyLanguageChoice()) {
+      body.inert = false;
+      selectSettingsTab($("settings-tab-general"));
+      $("settings-error").textContent = tr("settings.languageFailed", "Could not load the language");
+      return;
+    }
+    const prev = settings;
+    const locked = !!busy || !!resourceOperation || !!panel;
+    settings = {...prev, show: checked("s-show"), math: checked("s-math"), mcp: checked("s-mcp"),
+                autoCompact: checked("s-compact"), chatList: locked ? prev.chatList : checked("s-list"),
+                whileBusy: segValue("s-busy") || "wait"};
+    const saved = store.set("sampling", preferences.saveCommon(settings));
+    const themeSaved = themeMode === previewBaseTheme || store.set("themeMode", themeMode);
+    const keyChanged = $("api-key").value.trim() !== apiKey;
+    if (keyChanged) saveApiKey(true);
+    if (prev.chatList !== settings.chatList) await setChatList(settings.chatList, true);
+    if (settings.whileBusy === "wait" && pending) releasePending();
+    setBusy(!!busy);
+    if (prev.math !== settings.math || prev.show !== settings.show) {
+      if (prev.math !== settings.math) StrataMath.reset();
+      for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
+        const m = messages[+el.dataset.i];
+        updateAssistant(el, m, !!busy && busy.msg === m);
+      }
+    }
+    renderLocalToolStatus();
+    closeSettings(true);
+    if (!saved || !themeSaved) toast("warn", tr("settings.saveFailed", "Could not save settings"));
+    if (keyChanged) loadHealth().then(refreshModelCatalog).then(loadMcp);
+  } catch (error) {
+    $("settings-error").textContent = error.message || tr("settings.saveFailed", "Could not save settings");
+  } finally {
+    body.inert = false;
+    toolSettingsSaving = false;
+    $("settings-apply").disabled = false;
+    syncComposerControls();
+  }
+};
 
 // ------------------------------------------------------------------ language (serve/web/i18n.js)
 // A URL can preview a language, but an explicit choice supersedes that preview.
@@ -3889,9 +3973,11 @@ function showLanguage() {
   renderLocalToolStatus();
   if (lastMetrics) render(lastMetrics);
 }
-$("lang").onchange = async () => {
-  if (await changeLanguage($("lang").value, true)) showLanguage();
-};
+async function applyLanguageChoice() {
+  if (!await changeLanguage($("lang").value, true)) return false;
+  showLanguage();
+  return true;
+}
 
 // ------------------------------------------------------------------ start
 async function start() {

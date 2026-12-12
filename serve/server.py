@@ -6733,7 +6733,7 @@ def make_handler(svc: Service):
                 return
             if path == "/settings":
                 if self._authorized():
-                    self._json(200, {"shared": bool(svc.shared), "defaults": svc.shared})
+                    self._json(200, {"model": svc.model, "shared": bool(svc.shared), "defaults": svc.shared})
                 return
             if path == "/mcp":
                 # MCP server status and available tools.
@@ -7173,6 +7173,11 @@ def make_handler(svc: Service):
                                               "message": 'the body must be {"defaults": {...}} to set them, '
                                                          'or {"defaults": null} to clear them'}})
                     return
+                # A different client may have switched models while the drawer was open.
+                if svc.models is not None:
+                    svc.models.check_model(req)
+                elif req.get("model") is not None and req["model"] not in svc.model_names():
+                    raise ModelControlError(409, "model is not active")
                 shared = svc.set_shared(req["defaults"])
             except ValueError as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
