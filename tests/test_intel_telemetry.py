@@ -273,6 +273,14 @@ assert.ok(!JSON.stringify(output).includes("VRAM"));
 assert.ok(!JSON.stringify(output).includes("999"));
 assert.ok(JSON.stringify(output).includes("shared system RAM"));
 assert.equal(output["facts-engine"].find((r) => r[0] === "Model")[1], health.model);
+assert.equal(output["facts-api"], undefined);
+renderConnection();
+assert.deepEqual(output["facts-api"], [
+  ["OpenAI base URL", "http://localhost/v1", true],
+  ["Anthropic base URL", "http://localhost", true],
+  ["Model name", health.model, true],
+]);
+renderConnection({model: "stale"});
 assert.equal(output["facts-api"].find((r) => r[0] === "Model name")[1], health.model);
 assert.equal(output["facts-hw"].find((r) => r[0] === "GPU")[1], "Selected Intel GPU");
 const discrete = gpuMemoryReading({}, hw, {}, history);

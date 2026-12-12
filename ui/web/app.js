@@ -141,8 +141,19 @@ async function copyText(text, btn) {
   try {
     await navigator.clipboard.writeText(text);
   } catch (e) {                                   // http on another host: no async clipboard
+    // A modal dialog makes the rest of the document inert, including a temporary textarea.
+    const dialog = btn?.closest("dialog[open]");
     const ta = document.createElement("textarea");
-    ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    ta.value = text;
+    (dialog || document.body).appendChild(ta);
+    try {
+      ta.select();
+      if (!document.execCommand("copy")) return;
+    } finally {
+      ta.remove();
+      if (dialog) btn.focus({preventScroll: true});
+    }
   }
   if (btn) {
     const use = btn.querySelector("use");
@@ -676,6 +687,7 @@ function render(m) {
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
+  if ($("settings-dialog").open && !$("settings-connection").hidden) renderConnection(eng);
 }
 
 // #596: the conversation cache - the prompt's state the engine keeps between requests (always), and the whole
@@ -902,7 +914,7 @@ function facts(el, rows) {
       }
     }
     if (row.button) {
-      const label = tr("chat.copy", "Copy");
+      const label = tr("chat.copy", "Copy") + " · " + key;
       if (row.button.getAttribute("aria-label") !== label) row.button.setAttribute("aria-label", label);
     }
     next.push(row);
@@ -956,8 +968,14 @@ function renderAbout(eng, hw, st) {
     ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? ` · ${tr("monitor.threads", "{n} threads", {n: fmt(st.threads)})}` : ""}` : null],
     ["RAM", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],
   ]);
+}
+function renderConnection(eng) {
   const base = location.origin;
-  facts($("facts-api"), [[tr("about.openaiUrl", "OpenAI base URL"), `${base}/v1`, true], [tr("about.anthropicUrl", "Anthropic base URL"), base, true], [tr("about.modelName", "Model name"), model, true]]);
+  facts($("facts-api"), [
+    [tr("about.openaiUrl", "OpenAI base URL"), `${base}/v1`, true],
+    [tr("about.anthropicUrl", "Anthropic base URL"), base, true],
+    [tr("about.modelName", "Model name"), runtimeModelId() || eng?.model, true],
+  ]);
 }
 
 document.addEventListener("click", (e) => {
@@ -3820,6 +3838,7 @@ function orientSettings() {
 narrowSettings.addEventListener("change", orientSettings);
 orientSettings();
 function selectSettingsTab(button) {
+  if (button.id === "settings-tab-connection") renderConnection(lastMetrics?.engine);
   for (const tab of settingsTabs) {
     const selected = tab === button;
     tab.setAttribute("aria-selected", String(selected));

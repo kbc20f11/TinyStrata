@@ -41,7 +41,7 @@ class SettingsLayout(unittest.TestCase):
             "settings-chat": "s-show s-math s-compact s-busy",
             "settings-search": "s-search-provider s-search-key s-search-clear s-search-concurrency",
             "settings-tools": "s-mcp",
-            "settings-connection": "api-key",
+            "settings-connection": "api-key facts-api",
             "drawer": "s-thinking s-thinking-budget s-temp s-topp s-topk s-max s-seed s-esp s-share s-reset",
         }
         for panel, fields in panels.items():
