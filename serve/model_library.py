@@ -193,7 +193,23 @@ def inventory(profile, peers):
         metadata['complete'] = None
         metadata['delete_reason'] = 'custom'
         return Inventory(metadata, ())
-    references = set().union(*(_references(peer) for peer in peers if peer.id != profile.id))
+    others = tuple(peer for peer in peers if peer.id != profile.id)
+    references = set().union(*(_references(peer) for peer in others))
+    # Qwen3.6 and Clover share one projector. During a paused download
+    # neither profile necessarily names it yet. Only a model with its own
+    # weights (or their partial) can own the projector, and it must keep
+    # both the final file and the resumable .part for any other such model.
+    projector = projector_for_arch(profile.arch, profile.id)
+    if projector is not None:
+        for peer in others:
+            if (projector_for_arch(peer.arch, peer.id) != projector or
+                    _key(peer.path.parent) != _key(profile.path.parent)):
+                continue
+            other = directory / manifest_for_arch(peer.arch, peer.id).filename
+            if (not (primary.is_file() or primary.with_name(primary.name + '.part').is_file()) or
+                    other.is_file() or other.with_name(other.name + '.part').is_file()):
+                references.add(_key(directory / projector.filename))
+                break
     owned_artifacts = list(manifests)
     if intel or profile.arch in ('inkling2_loop', 'qwen4exp'):
         # Optional managed assets remain owned after disabling their capability.

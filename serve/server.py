@@ -8742,7 +8742,11 @@ def main(argv=None, *, local_session=None) -> int:
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
     if a.engine == "strata" and a.config:
-        configure_model_downloads(svc, cfg, a.config)
+        # The HTTP bootstrap downloader auto-activates the initial model.
+        # A desktop session prepares every download through ModelSwitcher and
+        # controls loading explicitly, including after the user released VRAM.
+        if local_session is None:
+            configure_model_downloads(svc, cfg, a.config)
         svc.models = ModelSwitcher(svc, cfg, a.config, sys.modules[__name__])
     if local_session is not None:
         # A model switch can release the initial tokenizer while the window is open.

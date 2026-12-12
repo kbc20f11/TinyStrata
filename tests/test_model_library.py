@@ -225,6 +225,24 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(clover.exists()); self.assertEqual(shared.read_bytes(), b'shared projector')
         self.assertEqual(result['retained_shared_bytes'], len(b'shared projector'))
 
+    def test_paused_projector_does_not_grant_deletion_to_an_uninstalled_peer(self):
+        model = self.file(D.FIXED_MODEL, b'qwen')
+        shared = self.f.models / (D.FIXED_MMPROJ.filename + '.part')
+        shared.write_bytes(b'paused projector')
+        clover = self.inventory(CLOVER).management
+        self.assertFalse(clover['can_delete'])
+        self.assertTrue(clover['can_download'])
+        self.assertEqual(clover['deletable_bytes'], 0)
+        with self.assertRaises(ModelControlError):
+            self.f.control.delete(CLOVER)
+        part = self.f.models / (D.FIXED_CLOVER_MODEL.filename + '.part')
+        part.write_bytes(b'own partial')
+        removed = self.f.control.delete(CLOVER)
+        self.assertEqual(removed['deleted_bytes'], len(b'own partial'))
+        self.assertFalse(part.exists())
+        self.assertEqual(shared.read_bytes(), b'paused projector')
+        self.assertEqual(model.read_bytes(), b'qwen')
+
     def test_custom_models_even_at_fixed_filename_are_not_deleted(self):
         model = self.file()
         profile = self.f.profiles.get(GEMMA)

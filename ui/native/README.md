@@ -1,6 +1,6 @@
 # Windows native chat
 
-This optional client uses Win32 controls and RichEdit. The window owns an embedded Python child that runs the existing TinyStrata service over private pipes. It opens no browser, WebView or HTTP listener. Use the regular installer and model manager to get the GPU runtime and models first.
+This optional client uses Win32 controls and RichEdit. The window owns an embedded Python child that runs the existing TinyStrata service over private pipes. It opens no browser, WebView or HTTP listener. The regular installer provides the GPU runtime.
 
 ## Developer build
 
@@ -23,7 +23,13 @@ Use a Windows UI installation built from this revision, including `serve/server.
     TinyStrata-work/runtime/         (installed profiles and models)
 ```
 
-Launch `TinyStrataNative.exe`. It loads the saved model if available. Select an installed model from the top left. Press Enter to send and Shift+Enter for a new line. Stop interrupts the current response. Only completed turns are included in subsequent requests. Model selection and conversation history last for this window only. The client currently supports text chat, with no attachments, tools or saved conversations.
+## Models and chat
+
+Launch `TinyStrataNative.exe`. Select **Models** to see descriptions and sizes, download a model, or resume an interrupted transfer. On an empty installation the first successful download loads automatically. Once a model is available, other downloads can continue during chat. You can close the panel with Escape. Downloads use the same managed files as the browser client. Deleting an inactive model also affects that client. Switch to a different model before deleting the selected one.
+
+Select a model from the top left or use the Models panel. The last successful selection is saved in `TinyStrata-work/native-model.txt`. **Unload model** frees the GPU while keeping this window and its conversation open. **Reload** lets you continue.
+
+Press Enter to send and Shift+Enter for a new line. Stop interrupts the current response. Only completed turns are included in subsequent requests. The client currently supports text chat, with no attachments, tools or saved conversations.
 
 ## Process lifetime
 

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 
 MAX_LINE = 16 * 1024 * 1024
+LIBRARY_COMMANDS = (b"LIST", b"DOWNLOAD", b"PAUSE", b"DELETE", b"UNLOAD", b"SELECT")
 
 
 def write_event(output, tag, text=""):
@@ -44,7 +45,7 @@ class Commands:
                 if tag == b"STOP":
                     cancel.set()
                     continue
-                if tag not in (b"NEW", b"SEND", b"SELECT"):
+                if tag not in (b"NEW", b"SEND") and tag not in LIBRARY_COMMANDS:
                     raise ValueError("Unknown desktop command")
                 value = base64.b64decode(data, validate=True).decode("utf-8")
                 if tag == b"SEND":
@@ -94,69 +95,233 @@ def stream_turn(svc, history, text, cancel, emit):
     return f"{rate:.1f} tok/s" if rate else ""
 
 
-def select_model(svc, model, closing, emit):
-    emit("LOADING", model)
-    if closing.is_set():
-        return
-    if model == svc.models.active_id and svc.model_available:
-        svc.load(retry_vision=True)
-    else:
-        state = svc.models.start(model)
-        while state["switching"]:
-            if closing.wait(.05):
+def saved_family(path, backend):
+    """Only a catalog ID can be restored. Never interpret the file as a path."""
+    from ui.launch import INTEL_PROFILES, MODELS
+    try:
+        family = MODELS.get(path.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return None
+    return family if backend != "sycl" or family in INTEL_PROFILES else None
+
+
+def installed(row):
+    return row.get("installed") is True and row.get("management", {}).get("complete") is not False
+
+
+class Library:
+    """Use the same admission rules, downloads and owned files as the API."""
+
+    def __init__(self, svc, closing, emit, preference=None):
+        self.svc = svc
+        self.models = svc.models
+        self.closing, self.emit, self.preference = closing, emit, preference
+        self.transfers = {}
+        self.target = None
+        self.first_install = False
+        self.poll_failed = False
+
+    def refresh(self):
+        from ui.launch import MODEL_LABELS, MODELS
+
+        rows = {row["id"]: row for row in self.models.catalog()}
+        if not rows:
+            raise RuntimeError("The model catalog is unavailable.")
+        lines = []
+        for model, row in rows.items():
+            mgmt = row.get("management", {})
+            job = self.transfers.get(model, {})
+            active = model == self.models.active_id
+            if self.target == model:
+                state = "downloading" if job["state"] == "downloading" else "verifying"
+            elif installed(row):
+                state = "loaded" if active and self.svc.loaded() else "installed"
+            elif job.get("state") == "error":
+                state = "failed"
+            elif job.get("state") == "cancelled":
+                state = "paused"
+            else:
+                # A projector shared with another model is not a partial transfer.
+                state = "partial" if row.get("installed") or mgmt.get("deletable_bytes") else "missing"
+            total = job.get("total_bytes") or mgmt.get("download_bytes", 0)
+            size = mgmt.get("disk_bytes") if installed(row) else total
+            can_download = not self.target and mgmt.get("can_download") is True
+            can_delete = not self.target and not active and mgmt.get("can_delete") is True
+            lines.append("\t".join(map(str, (model, MODEL_LABELS.get(MODELS.get(model), model), state,
+                                             size or total, job.get("bytes_downloaded", 0),
+                                             int(can_download), int(can_delete), int(active), total))))
+        self.emit("CATALOG", "\n".join(lines))
+        return rows
+
+    def select(self, model):
+        self.first_install = False
+        self.emit("LOADING", model)
+        if self.closing.is_set():
+            return
+        if model == self.models.active_id and self.svc.model_available:
+            self.svc.load(retry_vision=True)
+        else:
+            state = self.models.start(model)
+            while state["switching"]:
+                if self.closing.wait(.05):
+                    return
+                state = self.models.status()
+            if state["error"] or not state["loaded"] or state["model"] != model:
+                raise RuntimeError(state["error"] or "The selected model did not load.")
+        if self.closing.is_set():
+            return
+        if self.preference:
+            temp = self.preference.with_suffix(f".{os.getpid()}.tmp")
+            try:
+                temp.write_text(model, encoding="utf-8")
+                temp.replace(self.preference)
+            except OSError as error:
+                self.emit("NOTICE", str(error))
+        print(f"Native desktop ready: {model}, context {self.svc.engine.max_context}", flush=True)
+        self.emit("READY", model)
+
+    def restore(self, error, attempted):
+        # A failed switch may have rolled back. Never tell the UI that
+        # a model is ready (or missing) based on the attempted selection.
+        rows = self.refresh()
+        if self.svc.loaded():
+            self.emit("READY", self.models.active_id)
+        else:
+            choices = [model for model, row in rows.items() if installed(row)]
+            if choices:
+                retry = next((m for m in (self.models.active_id, attempted) if m in choices), choices[0])
+                self.emit("UNLOADED", retry)
+            else:
+                self.emit("EMPTY")
+        self.emit("NOTICE", str(error))
+
+    def initial(self):
+        rows = self.refresh()
+        choices = [model for model, row in rows.items() if installed(row)]
+        if not choices:
+            self.first_install = True
+            self.emit("EMPTY")
+            return
+        active = self.models.active_id
+        self.command(b"SELECT", active if active in choices else choices[0])
+
+    def progress(self, job):
+        model = self.target
+        self.poll_failed = False
+        self.transfers[model] = job
+        if job["state"] in ("ready", "cancelled", "error"):
+            # The controller forbids activation until the download thread has
+            # actually exited, even after publishing its terminal state.
+            if self.models.status().get("downloading") is True:
                 return
-            state = svc.models.status()
-        if state["error"] or not state["loaded"] or state["model"] != model:
-            raise RuntimeError(state["error"] or "The selected model did not load.")
-    if not closing.is_set():
-        print(f"Native desktop ready: {model}, context {svc.engine.max_context}", flush=True)
-        emit("READY", model)
+            self.target = None
+        rows = self.refresh()
+        if job["state"] == "error":
+            self.emit("NOTICE", job.get("error") or "Model download failed.")
+        elif job["state"] == "ready" and self.first_install and installed(rows[model]):
+            self.command(b"SELECT", model)
+
+    def change(self, tag, model):
+        if tag == b"LIST":
+            return
+        if tag == b"UNLOAD":
+            result = self.svc.unload()
+            if result not in ("unloaded", "not loaded"):
+                raise RuntimeError(f"Cannot unload model ({result})")
+            self.first_install = False
+            self.emit("UNLOADED", self.models.active_id)
+            return
+        row = next((r for r in self.models.catalog() if r["id"] == model), None)
+        if not row:
+            raise ValueError("Unknown model.")
+        mgmt = row.get("management", {})
+        if tag == b"DOWNLOAD":
+            if self.target or mgmt.get("can_download") is not True:
+                raise ValueError("Cannot download this model.")
+            job = self.models.download(model, start=True)
+            self.target = model
+            return job
+        if tag == b"DELETE":
+            if self.target or self.models.active_id == model or mgmt.get("can_delete") is not True:
+                raise ValueError("Cannot delete this model.")
+            self.models.delete(model)
+            self.transfers.pop(model, None)
+        elif tag == b"SELECT":
+            if model == self.target or not installed(row):
+                raise ValueError("Model is not installed.")
+            self.select(model)
+
+    def command(self, tag, model):
+        try:
+            if tag in (b"POLL", b"PAUSE"):
+                if model != self.target:
+                    raise ValueError("This download is no longer running.")
+                job = self.models.download(model, cancel=tag == b"PAUSE")
+            else:
+                job = self.change(tag, model)
+            if job is not None:
+                self.progress(job)
+                return
+        except Exception as error:
+            if tag in (b"SELECT", b"UNLOAD"):
+                self.restore(error, model)
+                return
+            if tag == b"POLL":
+                if self.poll_failed:
+                    return
+                self.poll_failed = True
+            self.emit("NOTICE", str(error))
+        if not self.closing.is_set():
+            rows = self.refresh()
+            if tag == b"DELETE" and not any(map(installed, rows.values())):
+                self.emit("EMPTY")
 
 
-def session(svc, commands, emit):
-    from ui.launch import MODEL_LABELS, MODELS
-
+def session(svc, commands, emit, preference=None):
     if commands.closing.is_set():
         return
-    models = [item["id"] for item in svc.models.catalog()
-              if item.get("installed") is True and item.get("management", {}).get("complete") is not False]
-    if not models:
-        emit("EMPTY")
-        return
-    for model in models:
-        emit("MODEL", model + "\t" + MODEL_LABELS.get(MODELS.get(model), model))
-    active = svc.models.active_id
-    select_model(svc, active if active in models else models[0], commands.closing, emit)
+    library = Library(svc, commands.closing, emit, preference)
+    library.initial()
     history = []
-    while not commands.closing.is_set():
-        tag, value, cancel = commands.pending.get()
-        if tag == b"QUIT" or commands.closing.is_set():
-            return
-        if tag == b"NEW":
-            history.clear()
-        elif tag == b"SELECT":
-            try:
-                if value not in models:
-                    raise ValueError("Model is not installed.")
-                select_model(svc, value, commands.closing, emit)
-            except Exception as error:
-                if not svc.loaded():
-                    raise
-                emit("READY", svc.models.active_id)
+
+    # Keep transfers responsive during a long prefill or response. Only a
+    # single generation may own the conversation and switcher lease.
+    def generate(text, cancelled):
+        try:
+            metrics = stream_turn(svc, history, text, cancelled, emit)
+        except Exception as error:
+            if not cancelled.is_set():
+                traceback.print_exc()
                 emit("ERROR", str(error))
-        elif tag == b"SEND":
+                return
+        if not commands.closing.is_set():
+            if cancelled.is_set():
+                emit("CANCELLED")
+            else:
+                emit("DONE", metrics)
+
+    generation = None
+    try:
+        while not commands.closing.is_set():
             try:
-                metrics = stream_turn(svc, history, value, cancel, emit)
-            except Exception as error:
-                if not cancel.is_set():
-                    traceback.print_exc()
-                    emit("ERROR", str(error))
-                    continue
-            if not commands.closing.is_set():
-                if cancel.is_set():
-                    emit("CANCELLED")
-                else:
-                    emit("DONE", metrics)
+                tag, value, cancel = commands.pending.get(timeout=.5 if library.target else None)
+            except queue.Empty:
+                tag, value = b"POLL", library.target
+            if tag == b"QUIT" or commands.closing.is_set():
+                break
+            if generation and tag not in (b"LIST", b"DOWNLOAD", b"PAUSE", b"POLL"):
+                generation.join()
+                generation = None
+            if tag == b"NEW":
+                history.clear()
+            elif tag == b"SEND":
+                generation = threading.Thread(target=generate, args=(value, cancel), name="desktop-generation")
+                generation.start()
+            else:
+                library.command(tag, value)
+    finally:
+        if generation:
+            generation.join()
 
 
 def in_use(python):
@@ -187,8 +352,10 @@ def run(commands, emit):
         if not acquired:
             emit("BUSY")
             return
-        launcher = PortableLauncher(SimpleNamespace(port=None, api_port=None, model_family=None,
-                                                   backend=installed_backend()))
+        backend = installed_backend()
+        preference = WORK / "native-model.txt"
+        launcher = PortableLauncher(SimpleNamespace(port=None, api_port=None, backend=backend,
+                                                   model_family=saved_family(preference, backend)))
         if in_use(launcher.python):
             emit("BUSY")
             return
@@ -203,7 +370,7 @@ def run(commands, emit):
         # Build the catalog first. Loading here is explicit even for a lazy
         # profile, and an empty installation never starts a native engine.
         status = server.main(["--engine", "tinystrata", "--config", str(config), "--lazy"],
-                             local_session=lambda svc: session(svc, commands, emit))
+                             local_session=lambda svc: session(svc, commands, emit, preference))
         if status:
             raise RuntimeError(f"Service startup failed ({status})")
 
@@ -214,9 +381,11 @@ def main():
     # Keep diagnostics (including native writes to fd 1) off the protocol pipe.
     with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
+        output_lock = threading.Lock()
 
         def emit(tag, text=""):
-            write_event(output, tag, text)
+            with output_lock:
+                write_event(output, tag, text)
 
         commands = Commands()
         # A separate descriptor avoids a blocked reader owning sys.stdin's

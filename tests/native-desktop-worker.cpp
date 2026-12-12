@@ -2,6 +2,7 @@
 // cl /std:c++17 /EHsc /utf-8 /W4 tests/native-desktop-worker.cpp ui/native/worker.cpp
 // native-desktop-worker.exe
 #include "../ui/native/worker.h"
+#include "../ui/native/library.h"
 
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,22 @@ constexpr UINT kMessage = WM_APP + 1;
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Native desktop worker test failed");
+}
+
+void catalog() {
+    std::vector<native::ModelEntry> rows;
+    check(native::parseCatalog(
+        L"qwen4-35b-a3b\tQwen4\tloaded\t29634525248\t0\t0\t0\t1\t29634525248\n"
+        L"inkling-2-mini\tInkling 2 Mini\tpaused\t12300000000\t6150000000\t1\t1\t0\t12300000000", rows));
+    check(rows.size() == 2 && rows[0].installed() && !rows[1].installed());
+    check(rows[0].active && !rows[0].canDelete && rows[0].progress() == L"29.63 GB");
+    check(rows[1].canDelete && rows[1].canDownload && rows[1].percent() == 50);
+    const auto& ja = native::libraryLabels(LANG_JAPANESE);
+    check(rows[1].action(ja) == ja.resume && rows[0].action(ja) == ja.unload);
+    rows[1].state = L"downloading";
+    check(rows[1].running() && rows[1].action(ja) == ja.pause);
+    check(!native::parseCatalog(L"broken\tentry", rows) && rows.size() == 2);
+    check(!native::parseCatalog(L"id\tname\tmissing\t-2\t0\t1\t1\t0\t12", rows));
 }
 
 // Copy this executable to the fake installation's python.exe. Simulate an
@@ -66,6 +83,7 @@ std::wstring expect(HWND window, const std::string& tag) {
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--encoder") { Sleep(30000); return 0; }
     if (argc == 4 && std::wstring(argv[1]) == L"-B") return simulate(argv[0]);
+    catalog();
     const fs::path root = fs::temp_directory_path() / (L"Native 日本語 " + std::to_wstring(GetCurrentProcessId()));
     check(fs::create_directory(root));
     fs::create_directory(root / "python");
