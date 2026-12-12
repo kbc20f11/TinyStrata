@@ -209,6 +209,29 @@ class IntelLaunch(unittest.TestCase):
             extract.assert_not_called()
         self.assertFalse((self.root / "new.json").exists())
 
+    def test_native_metadata_recognizes_static_cuda_without_launching_engines(self):
+        # Windows Qwen4 links cudart statically and cannot handle --capabilities.
+        for index, (section, imports, expected) in enumerate((
+                (b".nv_fatb", b"", "cuda"),
+                (b".nvFatBi", b"", "cuda"),
+                (b".rdata", b"cublas64_13.dll", "cuda"),
+                (b".rdata", b"cublasLt64_13.dll", "cuda"),
+                (b".rdata", b"cudart64_12.dll", "cuda"),
+                (b".rdata", b"amdhip64_7.dll", "hip"))):
+            with self.subTest(section=section, imports=imports):
+                exe = self.root / f"engine-{index}.exe"
+                data = bytearray(512)
+                data[:2] = b"MZ"
+                data[60:64] = (128).to_bytes(4, "little")
+                data[128:132] = b"PE\0\0"
+                data[134:136] = (2).to_bytes(2, "little")
+                data[148:150] = (240).to_bytes(2, "little")
+                data[432:440] = section.ljust(8, b"\0")
+                exe.write_bytes(data + imports + b"\0")
+                with patch.object(backend.subprocess, "run") as probe:
+                    self.assertEqual(backend.executable_backend(exe), expected)
+                    probe.assert_not_called()
+
     def test_native_metadata_recognizes_sycl_without_hardware_detection(self):
         exe = self.root / "native.exe"
         data = bytearray(256)

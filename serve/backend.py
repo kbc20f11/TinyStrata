@@ -87,6 +87,20 @@ def _executable_backend(executable: str, modified_ns: int, size: int,
             offset = int.from_bytes(pe[60:64], "little")
             if pe[:2] != b"MZ" or pe[offset:offset + 4] != b"PE\0\0":
                 return None
+            # The Windows CUDA packages link cudart statically. Some engines
+            # (notably Qwen4) cannot safely handle a --capabilities probe.
+            # Look for embedded device code in the PE section table, or the
+            # cuBLAS imports of builds without a separate fatbinary section.
+            section_count = int.from_bytes(pe[offset + 6:offset + 8], "little")
+            header_size = int.from_bytes(pe[offset + 20:offset + 22], "little")
+            first = offset + 24 + header_size
+            end = min(first + 40 * section_count, size)
+            for pos in range(first, end - 39, 40):
+                if pe[pos:pos + 8] in (b".nv_fatb", b".nvFatBi"):
+                    return "cuda"
+            if any(pe.find(marker) >= 0 for marker in
+                   (b"cublas64_", b"CUBLAS64_", b"cublasLt64_", b"CUBLASLT64_")):
+                return "cuda"
     except (OSError, ValueError):
         return None
     env = dict(os.environ)
