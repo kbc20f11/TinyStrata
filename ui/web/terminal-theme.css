@@ -861,6 +861,21 @@ html[data-theme="light"] .model-download-dialog::backdrop { background: rgba(23,
   .chat-empty__sub { font-size: 12px; }
   .st-msg__meta .st-btn--icon { width: 30px; height: 30px; min-height: 30px; }
 }
+/* Keep the last reply accessible when zoom or a short window wraps the controls. */
+@media (max-height: 540px) {
+  .chat { padding-bottom: 8px; }
+  .composer-wrap {
+    max-height: max(50%, calc(100% - 152px));
+    overflow-y: auto;
+    padding-block: 6px calc(4px + env(safe-area-inset-bottom, 0px));
+  }
+  .st-composer { padding: 6px 8px; gap: 4px; }
+  .st-composer textarea { min-height: 38px; max-height: 14vh; }
+  .st-composer__bar { --composer-control-height: 34px; gap: 4px; }
+  .chat-resources { gap: 2px 10px; margin-top: 4px; }
+  .chat-context, .chat-placement { gap: 5px; }
+  .chat-context__track, .chat-placement__track { width: 36px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }

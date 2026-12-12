@@ -2839,15 +2839,28 @@ function followAfterScroll(distance, wasFollowing, msSinceInput) {
 }
 function scrollDown(force) {
   const s = $("chat-scroll");
-  if (force) {stickToBottom = true; readingToolOutput = false;}
+  if (force) {stickToBottom = true; readingToolOutput = false; lastReaderInput = 0;}
   if (stickToBottom) s.scrollTop = s.scrollHeight;
 }
 (function watchReader() {
-  const s = $("chat-scroll");
+  const s = $("chat-scroll"), chat = $("chat");
+  // Zoom rewraps messages and can also change the height of the composer.
+  // Keep following through both layout changes, including after the final stats arrive.
+  let width, height, chatHeight;
+  if (typeof ResizeObserver === "function") {
+    const layout = new ResizeObserver(() => {
+      if (!s.clientHeight) return;
+      width = s.clientWidth; height = s.clientHeight; chatHeight = chat.offsetHeight;
+      if (stickToBottom && !readingToolOutput) scrollDown();
+    });
+    layout.observe(s);
+    layout.observe(chat, {box: "border-box"});
+  }
   const touch = () => { lastReaderInput = Date.now(); };
   const inspecting = (target) => !!target?.closest?.(".tool-call,.tool-sources,.tool-media,.st-code,.think");
   const inspect = (event) => {touch(); readingToolOutput = inspecting(event.target); if (readingToolOutput) stickToBottom = false;};
   s.addEventListener("wheel", (e) => {
+    if (e.ctrlKey) return; // Browser zoom, including trackpad pinch.
     inspect(e);
     if (readingToolOutput || e.deltaY < 0 && s.scrollTop > 0) stickToBottom = false;
     else if (e.deltaY > 0 && s.scrollHeight - s.scrollTop - s.clientHeight <= FOLLOW_SLACK) stickToBottom = true;
@@ -2859,7 +2872,11 @@ function scrollDown(force) {
     if (["PageUp", "ArrowUp", "Home"].includes(e.key) && e.target === s && s.scrollTop > 0) stickToBottom = false;
   });
   s.addEventListener("scroll", () => {
+    if (!s.clientHeight) return;
     if (readingToolOutput) {stickToBottom = false; return;}
+    // Scroll anchoring can fire before ResizeObserver, far from the new bottom.
+    if (stickToBottom && width !== undefined &&
+        (width !== s.clientWidth || height !== s.clientHeight || chatHeight !== chat.offsetHeight)) return;
     stickToBottom = followAfterScroll(s.scrollHeight - s.scrollTop - s.clientHeight, stickToBottom, Date.now() - lastReaderInput);
   }, {passive: true});
 })();

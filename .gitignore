@@ -122,6 +122,7 @@
 !/tests/test_live_stream_stats.py
 !/tests/ui-live-stats.cjs
 !/tests/ui-reasoning-order.cjs
+!/tests/ui-zoom-follow.cjs
 !/tests/ui-theme-mode.cjs
 !/tests/ui-language.cjs
 !/tests/test_ui_language.py
