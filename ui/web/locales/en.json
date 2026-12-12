@@ -12,7 +12,7 @@
   "chat.clearedToast": "The last one was cleared.",
   "chat.copy": "Copy",
   "chat.copyAnswer": "Copy the answer",
-  "chat.deleted": "Chat deleted",
+  "chat.deleteConfirm": "Delete this chat?",
   "chat.empty": "Talk to TinyStrata",
   "chat.emptyModel": "{model} runs on this PC. Nothing leaves it.",
   "chat.home": "Home",

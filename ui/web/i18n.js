@@ -68,7 +68,7 @@
     let next = null;
     if (code !== "en") {
       try {
-        const r = await root.fetch(`web/locales/${code}.json?v=20261206.2`, {cache: "no-store"});
+        const r = await root.fetch(`web/locales/${code}.json?v=20261212.1`, {cache: "no-store"});
         const j = r.ok ? await r.json() : null;
         if (j && typeof j === "object" && !Array.isArray(j)) next = j;
       } catch (e) { /* keep the current language and report below */ }

@@ -12,7 +12,7 @@
   "chat.clearedToast": "上一个聊天已清空。",
   "chat.copy": "复制",
   "chat.copyAnswer": "复制回答",
-  "chat.deleted": "聊天已删除",
+  "chat.deleteConfirm": "要删除此聊天吗？",
   "chat.empty": "与 TinyStrata 对话",
   "chat.emptyModel": "{model} 运行在这台电脑上，不会向外发送任何内容。",
   "chat.home": "首页",

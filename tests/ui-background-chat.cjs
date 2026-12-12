@@ -42,9 +42,23 @@ function fixture() {
     terminalMessageElement: m => ctx.messages.includes(m) ? {message: m} : null,
   };
   vm.createContext(ctx);
-  for (const name of ["generatingChat", "saveChat", "chatDraft", "deleteChat"]) vm.runInContext(production(name, chatsSource), ctx);
+  for (const name of ["generatingChat", "saveChat", "chatDraft", "deletableChatIndex", "deleteChat", "removeChat"]) vm.runInContext(production(name, chatsSource), ctx);
   for (const name of ["prepareContext", "settlePending", "pendingNow", "releasePending", "send"]) vm.runInContext(production(name), ctx);
   return {ctx, A, B, values, writes, removed, calls, input};
+}
+
+function deletionFixture() {
+  const f = fixture(), {ctx, B, calls} = f;
+  const dialog = Object.assign(ctx.$("chat-delete-dialog"), {
+    open: false, showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
+  });
+  ctx.$("sidebar-list").querySelector = () => null;
+  ctx.$("sidebar-new").focus = () => {};
+  ctx.renderChat = () => {};
+  ctx.toast = () => calls.push("toast");
+  ctx.composerDraft = ctx.chatDraft(B);
+  for (const name of ["homePage", "saveComposerDraft", "restoreComposerDraft", "showChat"]) vm.runInContext(production(name, chatsSource), ctx);
+  return {...f, dialog, confirm: ctx.$("chat-delete-confirm"), cancel: ctx.$("chat-delete-cancel"), name: ctx.$("chat-delete-name")};
 }
 
 async function main() {
@@ -128,6 +142,55 @@ async function main() {
     ctx.deleteChat(A);
     equal(removed, [], "the hidden generating owner cannot be deleted from the sidebar");
     equal(ctx.chats.length, 2, "a blocked deletion leaves both records present");
+  }
+  {
+    const {ctx, A, B, dialog, confirm, cancel, name, calls, removed, input} = deletionFixture();
+    A.title = "<notes> & review";
+    ctx.chatDraft(A).text = "A draft";
+    ctx.deleteChat(A);
+    equal(dialog.open, true, "a delete click only opens a confirmation");
+    equal(name.textContent, A.title, "the target title is plain text");
+    equal(removed, [], "opening the prompt never deletes a record");
+    cancel.onclick();
+    equal(ctx.chatDraft(A).text, "A draft", "cancelling preserves unsent text");
+    equal(removed, [], "cancel does not touch storage");
+    ctx.deleteChat(A);
+    dialog.close(); // native Escape
+    equal(confirm.onclick, null, "closing drops the pending deletion");
+    equal(removed, [], "dismissal does not touch storage");
+    ctx.deleteChat(A);
+    ctx.deleteChat(B);
+    ctx.chats.reverse();
+    confirm.onclick();
+    equal(removed, ["A"], "confirmation follows only the original chat through reordering");
+    equal(ctx.chats, [B], "the other record stays in the list");
+    equal(ctx.composerDrafts.has(A.id), false, "the deleted draft is discarded");
+    equal(input.value, "B unsent draft", "deleting a hidden chat leaves the composer untouched");
+    equal(calls.includes("toast"), false, "deletion has no undo notification");
+  }
+  {
+    const {ctx, A, B, confirm, values, writes, removed, input, calls} = deletionFixture();
+    ctx.chatDraft(A).text = "A draft";
+    ctx.deleteChat(B);
+    confirm.onclick();
+    equal(values.get("chatId"), "A", "deleting the active chat selects the surviving chat");
+    equal(input.value, "A draft", "the surviving draft is restored");
+    ctx.deleteChat(A);
+    confirm.onclick();
+    equal(values.get("chatId"), "", "deleting the final chat returns home");
+    equal(removed, ["B", "A"], "each confirmation removes exactly one record");
+    equal(writes.map(c => c.id), ["A"], "only the surviving chat is saved");
+    equal(calls.includes("toast"), false, "active chat deletion has no undo notification");
+  }
+  for (const lock of ["busy", "pending", "resourceOperation", "replaced"]) {
+    const {ctx, B, dialog, confirm, removed, calls} = deletionFixture();
+    ctx.deleteChat(B);
+    if (lock === "replaced") ctx.chats[1] = {...B};
+    else ctx[lock] = {chatId: B.id};
+    confirm.onclick();
+    equal(dialog.open, false, "the prompt closes after a changed target");
+    equal(removed, [], "confirmation rechecks " + lock);
+    equal(calls.includes("blocked"), lock !== "replaced", "in-progress warnings remain intact");
   }
   {
     const f = fixture(), {ctx, A, B, writes, values, calls} = f;

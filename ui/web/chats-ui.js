@@ -224,26 +224,44 @@ function startChat() {
   $("input").focus();
   return true;
 }
+function deletableChatIndex(c) {
+  if (generatingChat(c) || pending?.chatId === c.id || (resourceOperation && c.id === chatId)) { stillWriting(); return -1; }
+  return chats.indexOf(c);
+}
 function deleteChat(c) {
-  if (generatingChat(c) || pending?.chatId === c.id || (resourceOperation && c.id === chatId)) { stillWriting(); return; }
-  const i = chats.indexOf(c), wasOpen = c.id === chatId;
-  if (i < 0) return;                                // the list only ever passes a chat it holds
-  if (wasOpen) saveComposerDraft();
-  const draft = composerDrafts.get(c.id);
+  const dialog = $("chat-delete-dialog");
+  if (dialog.open || deletableChatIndex(c) < 0) return;
+  const id = c.id, name = $("chat-delete-name"), confirm = $("chat-delete-confirm");
+  name.textContent = titleOf(c);
+  $("chat-delete-cancel").onclick = () => dialog.close();
+  // Escape closes the native dialog too. A delayed close event must not reset a new prompt.
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    name.textContent = "";
+    confirm.onclick = null;
+    $("chat-delete-cancel").onclick = null;
+    dialog.onclose = null;
+  };
+  confirm.onclick = function accept() {
+    if (!dialog.open || confirm.onclick !== accept) return;
+    dialog.close();
+    // A background reply or a list refresh may have changed the target while the dialog was open.
+    if (c.id === id) removeChat(c);
+  };
+  dialog.showModal();
+}
+function removeChat(c) {
+  const i = deletableChatIndex(c);
+  if (i < 0) return;
   chats.splice(i, 1);
-  chatStore.remove(c.id);                           // the record; the Undo puts it back
-  if (wasOpen) {
+  chatStore.remove(c.id);
+  if (c.id === chatId) {
     closePanel();
     const next = chats.find(H.hasConversation) || homePage();
     showChat(next);
   } else renderSidebar();
   composerDrafts.delete(c.id);
-  toast("info", tr("chat.deleted", "Chat deleted"), titleOf(c), 6000, {label: tr("undo", "Undo"), run: () => {
-    if (chats.includes(c)) return;                  // already put back
-    if (draft) composerDrafts.set(c.id, draft);
-    chats.splice(Math.min(i, chats.length), 0, c);  // the display is sorted by time, so only the index matters
-    if (wasOpen) showChat(c); else { chatStore.put(c); renderSidebar(); }
-  }});
+  ($("sidebar-list").querySelector(".chat-item.on [data-open-chat]") || $("sidebar-new")).focus({preventScroll: true});
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
 function renameChat(row, c) {

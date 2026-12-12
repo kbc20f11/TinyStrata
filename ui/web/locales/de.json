@@ -12,7 +12,7 @@
   "chat.clearedToast": "Der letzte Chat wurde geleert.",
   "chat.copy": "Kopieren",
   "chat.copyAnswer": "Antwort kopieren",
-  "chat.deleted": "Chat gelöscht",
+  "chat.deleteConfirm": "Diesen Chat löschen?",
   "chat.empty": "Mit TinyStrata sprechen",
   "chat.emptyModel": "{model} läuft auf diesem PC. Nichts verlässt ihn.",
   "chat.home": "Startseite",

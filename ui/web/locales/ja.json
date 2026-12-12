@@ -12,7 +12,7 @@
   "chat.clearedToast": "前のチャットを消去しました。",
   "chat.copy": "コピー",
   "chat.copyAnswer": "回答をコピー",
-  "chat.deleted": "チャットを削除しました",
+  "chat.deleteConfirm": "このチャットを削除しますか？",
   "chat.empty": "TinyStrataに話しかける",
   "chat.emptyModel": "{model} はこの PC で動いています。外部には何も送られません。",
   "chat.home": "ホーム",

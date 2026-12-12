@@ -12,7 +12,7 @@
   "chat.clearedToast": "La dernière a été effacée.",
   "chat.copy": "Copier",
   "chat.copyAnswer": "Copier la réponse",
-  "chat.deleted": "Conversation supprimée",
+  "chat.deleteConfirm": "Supprimer cette conversation ?",
   "chat.empty": "Parlez à TinyStrata",
   "chat.emptyModel": "{model} tourne sur ce PC. Rien n’en sort.",
   "chat.home": "Accueil",
