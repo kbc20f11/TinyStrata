@@ -934,6 +934,8 @@ function cloverGenerationText(eng) {
     : tr("about.causalGeneration", "Causal decoding");
 }
 function renderAbout(eng, hw, st) {
+  // Temporary display version. eng.version identifies the upstream Strata build.
+  const tinyStrataVersion = "v1.0.0.0";
   const kv = {int8: "INT8", k8v8: "INT8", q4_0: "Q4_0", fp16: "FP16", fp8: "FP8"}[eng.kv] || eng.kv;
   const mtpDrafts = Math.max(0, (eng.mtp_max ?? eng.spec ?? 0) - 1);
   const cacheBytes = eng.expert_cache_bytes ?? (eng.expert_cache_mib || 0) * 1048576;
@@ -941,7 +943,7 @@ function renderAbout(eng, hw, st) {
   const uma = umaMemory(eng, st);
   facts($("facts-engine"), [
     [tr("about.model", "Model"), model],
-    [tr("about.engine", "Engine"), eng.version ? `v${eng.version}` : tr("about.fromSource", "built from source")],
+    [tr("about.engine", "Engine"), tinyStrataVersion],
     [tr("about.context", "Context"), eng.max_context ? tr("common.tokenCount", "{n} tokens", {n: fmt(eng.max_context)}) : null],
     [tr("about.generationMode", "Generation mode"), cloverGenerationText(eng)],
     [tr("about.kvCache", "KV cache"), kv ? `${kv} · ${uma ? tr("about.umaKv", "shared system RAM") : eng.kv_resident ? tr("about.streamedKv", "{n} positions per layer in VRAM; the rest in RAM", {n: fmt(eng.kv_resident)}) : tr("about.residentKv", "all in VRAM")}` : null],
