@@ -54,6 +54,11 @@ class StartupStatus:
         command.extend(("--port", str(self.port), "--api-port", str(self.api_port), "--no-browser", "--startup-retry"))
         return command
 
+    def _desktop_retry(self, state):
+        return (state["phase"] == "failed" and state.get("retry") == {"mode": "desktop"}
+                and type(state.get("pid")) is int and state["pid"] > 0
+                and not self._launcher_missing(state["pid"]))
+
     def status(self):
         with self._retry_lock:
             state = self._load()
@@ -68,7 +73,7 @@ class StartupStatus:
                 return {"phase": "failed", "retry": False}
             state = latest
         phase = state["phase"]
-        value = {"phase": phase, "retry": self._retry_command(state) is not None}
+        value = {"phase": phase, "retry": self._desktop_retry(state) or self._retry_command(state) is not None}
         if phase in ("starting", "loading"):
             deadline = state.get("deadline")
             if isinstance(deadline, (float, int)) and time.time() > deadline:
@@ -96,7 +101,17 @@ class StartupStatus:
         with self._retry_lock:
             if self._retry_process is not None and self._retry_process.poll() is None:
                 return True
-            command = self._retry_command(self._load())
+            state = self._load()
+            if self._desktop_retry(state):
+                # The window's original worker still owns the job and launch
+                # lock. Ask it to retry instead of spawning a second launcher.
+                path = self.data_dir / "startup.json"
+                temporary = path.with_name(f"startup.{os.getpid()}.tmp")
+                state.update(phase="starting", retry_requested=True)
+                temporary.write_text(json.dumps(state), encoding="utf-8")
+                temporary.replace(path)
+                return True
+            command = self._retry_command(state)
             if command is None:
                 return False
             self._retry_process = subprocess.Popen(

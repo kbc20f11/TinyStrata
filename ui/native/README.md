@@ -1,38 +1,21 @@
-# Windows native chat
+# TinyStrata for Windows with WebView2
 
-This optional client uses Win32 controls and RichEdit. The window owns an embedded Python child that runs the existing TinyStrata service over private pipes. It opens no browser, WebView or HTTP listener. The regular installer provides the GPU runtime.
+The optional desktop window displays the installed TinyStrata web UI, including its startup page, chats, tools, attachments, model management, and monitoring. The desktop uses the same local API, model files, profiles, and SQLite chat history as the browser shortcut. WebView2 stores its own per-origin preferences and recovery data under `TinyStrata-work/webview2`. It does not import the browser's local storage, cookies or API key.
 
 ## Developer build
 
-Run the following from the repository root with MSVC x64 and the Windows SDK installed.
+Use MSVC x64, the Windows SDK and a current Microsoft Edge WebView2 Evergreen Runtime. The first build downloads the pinned WebView2 SDK from NuGet and checks its SHA-256. The loader is linked statically.
 
 ```powershell
 .\scripts\build-native-ui.ps1 -OutputDirectory .\build\desktop -Test
 ```
 
-Use a Windows UI installation built from this revision, including `serve/server.py` with local session support. Stop it from the Start menu before switching clients. Place the build output and the Python entry point as shown below. The regular browser ZIP excludes these files.
+Use a Windows UI installation built from the same revision. Place `build/desktop/TinyStrataNative.exe` beside the installation's `python`, `TinyStrata` and `TinyStrata-work` directories. The UI package includes the desktop launch script. The host executable is a separate developer build. When replacing the old RichEdit prototype, update the executable and UI files together.
 
-```text
-<install root>/
-    TinyStrataNative.exe             (from build/desktop)
-    python/python.exe               (installed)
-    TinyStrata/
-        portable_ui.py              (installed)
-        serve/                      (installed)
-        ui/native/desktop.py        (from this directory)
-    TinyStrata-work/runtime/         (installed profiles and models)
-```
+## Running the desktop
 
-## Models and chat
+Stop a running browser session for this installation from the Start menu before launching `TinyStrataNative.exe`. A second launch focuses the existing window. The desktop chooses free loopback ports and verifies its UI and API listeners. Clicking an external web link opens the system browser. Host objects and WebView2 messaging are disabled.
 
-Launch `TinyStrataNative.exe`. Select **Models** to see descriptions and sizes, download a model, or resume an interrupted transfer. On an empty installation the first successful download loads automatically. Once a model is available, other downloads can continue during chat. You can close the panel with Escape. Downloads use the same managed files as the browser client. Deleting an inactive model also affects that client. Switch to a different model before deleting the selected one.
+Use the header's unload control to free GPU memory while keeping the chat open. Closing the window disconnects an active reply and unloads its own model and image encoder. The window's private Windows job also terminates its process tree on startup cancellation, a crash or a shutdown timeout. It never uses a saved PID to unload another API. An external client connected to this desktop's API will lose its connection when the window closes.
 
-Select a model from the top left or use the Models panel. The last successful selection is saved in `TinyStrata-work/native-model.txt`. **Unload model** frees the GPU while keeping this window and its conversation open. **Reload** lets you continue.
-
-Press Enter to send and Shift+Enter for a new line. Stop interrupts the current response. Only completed turns are included in subsequent requests. The client currently supports text chat, with no attachments, tools or saved conversations.
-
-## Process lifetime
-
-Close the window to cancel generation and shut down its model and image encoder. An in-progress model load may need to finish first. A private Windows job guards against orphaned children if the client crashes or shutdown hangs. The client does not attach to a running API or stop other installations. Diagnostic messages go to `TinyStrata-work/runtime/native.stderr.log`.
-
-Run `python -m unittest discover -s tests -p test_native_desktop.py` for service and pipe tests. The build script's `-Test` also exercises process cleanup with stand-in children. For GPU verification, check the engine and encoder PIDs and available GPU memory before launch and after closing while idle, loading and generating. Compare private bytes of the client and service separately from the model processes.
+Diagnostics are in `TinyStrata-work/runtime/native.stderr.log` and the existing UI log directory. Run `python -m unittest discover -s tests -p test_native_desktop.py` for the launcher tests. The build's `-Test` switch exercises process cleanup with stand-in children. On hardware, verify the engine and encoder PIDs and GPU memory after closing while idle, loading and generating. For memory comparisons, include the host, its WebView2 processes and the Python services. Report model processes separately.

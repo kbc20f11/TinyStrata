@@ -181,6 +181,20 @@ def port_occupied(port):
             raise RuntimeError(f"Cannot inspect local port {port}: {error}") from error
 
 
+def owns_listener(child, port):
+    """Only the desktop uses this check, with its installed Python and psutil."""
+    import psutil
+
+    if child is None or child.poll() is not None:
+        return False
+    try:
+        sockets = psutil.Process(child.pid).net_connections(kind="tcp4")
+        return child.poll() is None and any(
+            s.status == psutil.CONN_LISTEN and s.laddr == ("127.0.0.1", port) for s in sockets)
+    except psutil.Error:
+        return False
+
+
 def request_json(port, path, *, method="GET", timeout=2, headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -347,6 +361,9 @@ def stop_owned_ui(pid, command, started, port, launcher_pid=None):
 
 class Launcher:
     creates_api_config = False
+    # Optional window owner. A browser launch can reuse a service and continue
+    # waiting after the original tab closes. A desktop window owns its children.
+    window_closed = None
 
     def __init__(self, args, source, work):
         self.source, self.work = source, work
@@ -527,6 +544,8 @@ class Launcher:
         deadline = time.monotonic() + API_STARTUP_WAIT
         expected_model, _ = PROFILES[self.family]
         if port_occupied(self.api_port):
+            if self.window_closed is not None:
+                raise RuntimeError(f"API port {self.api_port} was taken during startup")
             try:
                 health = request_json(self.api_port, "/health")
             except Exception as error:
@@ -563,6 +582,8 @@ class Launcher:
             if not self.creates_api_config and not config.is_file():
                 raise RuntimeError(f"Installed model configuration was not found: {config}. Run the installer first")
             self.prepare_api(config)
+            if self.window_closed is not None and self.window_closed.is_set():
+                raise InterruptedError("The desktop was closed")
             startup_phase = "starting"
             if self._startup_deadline is not None:
                 prepared = read_json(config)
@@ -580,10 +601,14 @@ class Launcher:
                 self.save_api_process(process, config)
         long_wait_logged = False
         while self._startup_deadline is not None or time.monotonic() < deadline:
+            if self.window_closed is not None and self.window_closed.is_set():
+                raise InterruptedError("The desktop was closed")
             try:
                 health = request_json(self.api_port, "/health")
                 if not self.selected_api_identity(health):
                     raise RuntimeError(f"API port {self.api_port} now belongs to another application; it was left unchanged")
+                if self.window_closed is not None and not owns_listener(process, self.api_port):
+                    raise RuntimeError("The API listener did not match the started process")
                 if health["model"] != expected_model:
                     expected_model = health["model"]
                     self.log(f"Following the API's model selection: {expected_model}")
@@ -644,7 +669,8 @@ class Launcher:
         if not self.startup_api_running():
             self._startup_api_identity = None
 
-    def start(self, args, *, mode):
+    def start(self, args, *, mode, open_ui=None):
+        open_ui = open_ui or webbrowser.open
         no_start = getattr(args, "no_api_start", False)
         retry = {"mode": mode}
         if mode == "source":
@@ -654,13 +680,14 @@ class Launcher:
 
         startup_retry = args.startup_retry
         self.existing_ui()  # Refuse a foreign browser port before starting a model.
-        self.recover_startup_api()
+        if self.window_closed is None:
+            self.recover_startup_api()
         if not startup_retry and (args.no_browser or no_start or port_occupied(self.api_port)):
             self.ensure_api(no_start)
             self.save_settings()
             self.ensure_ui()
             if not args.no_browser:
-                webbrowser.open(self.url)
+                open_ui(self.url)
         else:
             self._startup_deadline = time.time() + API_STARTUP_WAIT
             self.publish_startup("starting")
@@ -669,15 +696,17 @@ class Launcher:
                 self._startup_reason = "ui"
                 self.ensure_ui()
                 if not args.no_browser:
-                    opened = webbrowser.open(f"{self.url}/startup")
+                    opened = open_ui(f"{self.url}/startup")
                     if opened:
-                        self.log(f"Opened startup page in browser: {self.url}/startup")
+                        self.log(f"Opened startup page: {self.url}/startup")
                 self._startup_reason = "api"
                 self.ensure_api(no_start)
                 self._startup_reason = "settings"
                 self.save_settings()
                 self.publish_startup("ready")
             except Exception as error:
+                if self.window_closed is not None and self.window_closed.is_set():
+                    return 0
                 can_retry = not self.startup_api_running()
                 self.publish_startup("failed", retry=retry if can_retry else None)
                 if not opened:
@@ -723,6 +752,11 @@ class Launcher:
     def ensure_ui(self):
         health = self.existing_ui()
         if health is not None:
+            if self.window_closed is not None:
+                if (getattr(self, "ui_process", None) is not None and health.get("pid") == self.ui_process.pid
+                        and self.ui_process.poll() is None and self.current_ui(health)):
+                    return
+                raise RuntimeError(f"UI port {self.port} was taken during startup")
             if self.current_ui(health):
                 self.log(f"Reusing the UI server: PID {health.get('pid')}")
                 return

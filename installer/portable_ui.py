@@ -28,6 +28,13 @@ def installed_backend():
     return "cuda"
 
 
+def api_headers(config):
+    key = read_json(Path(config)).get("api_key", "")
+    keys = key if isinstance(key, list) else key.split(",")
+    first_key = next((part.strip() for part in keys if part.strip()), "")
+    return {"Authorization": f"Bearer {first_key.encode().decode('latin-1')}"} if first_key else None
+
+
 class PortableLauncher(Launcher):
     creates_api_config = True
 
@@ -102,10 +109,7 @@ class PortableLauncher(Launcher):
                     health = request_json(self.api_port, "/health")
                     if health.get("status") == "switching":
                         raise RuntimeError("Wait for the model switch to finish, then close TinyStrata again.")
-                    key = read_json(Path(state["config"])).get("api_key", "")
-                    keys = key if isinstance(key, list) else key.split(",")
-                    first_key = next((part.strip() for part in keys if part.strip()), "")
-                    headers = {"Authorization": f"Bearer {first_key.encode().decode('latin-1')}"} if first_key else None
+                    headers = api_headers(state["config"])
                     download = request_json(self.api_port, "/v1/model/download", headers=headers)
                     if download.get("state") in ("downloading", "verifying", "loading"):
                         raise RuntimeError("Wait for the model download to finish, then close TinyStrata again.")

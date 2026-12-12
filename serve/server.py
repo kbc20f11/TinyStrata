@@ -8347,8 +8347,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
     return owned_download
 
 
-def main(argv=None, *, local_session=None) -> int:
-    """Start the API, or lend its private Service to a local client without opening a socket."""
+def main() -> int:
     from serve.stdio import configure_utf8_stdio
 
     configure_utf8_stdio()
@@ -8392,8 +8391,7 @@ def main(argv=None, *, local_session=None) -> int:
                     help="data-parallel replicas (opt-in): cut the \"gpu\" list into N equal groups and run one engine on "
                          "each, requests spread over them (also \"replicas\" in the config: a number, or "
                          "[{\"gpus\": [0, 1]}, {\"gpus\": [2, 3]}])")
-    cli = sys.argv[1:] if argv is None else argv
-    a = ap.parse_args(cli)
+    a = ap.parse_args()
     from serve.install_guard import assert_installation_ready
     try:
         assert_installation_ready(a.config)
@@ -8493,11 +8491,10 @@ def main(argv=None, *, local_session=None) -> int:
         except ValueError as error:
             ap.error(str(error))
     a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can
-    if local_session is None:
-        try:                                            # before the minutes of loading: is the port free?
-            Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
-        except OSError as e:
-            ap.error(listen_problem(a.host, a.port, e))
+    try:                                                # before the minutes of loading: is the port free?
+        Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
+    except OSError as e:
+        ap.error(listen_problem(a.host, a.port, e))
     if a.engine == "strata" and (a.replicas is not None or len(gpu_list(cfg)) > 1):
         ap.error("TinyStrata currently supports one GPU and one resident engine")
     if cfg.get("tokenizer"):
@@ -8508,7 +8505,7 @@ def main(argv=None, *, local_session=None) -> int:
         ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run run.py --model MODEL.gguf")
     if (tpath / "vocab.json").exists():
         tok = model_tokenizer(tpath)
-    hub = hub_from_config(cfg, a.mcp_config) if local_session is None else None
+    hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
     if runtime_config_changed or settings_migrated:
         from serve.model_setup import save_settings
         # Publish one validated final configuration, preserving the original
@@ -8635,9 +8632,8 @@ def main(argv=None, *, local_session=None) -> int:
         raise SystemExit(f"[strata] config {e}")
     if svc.aliases:
         print(f"[strata] model aliases: {', '.join(svc.aliases)}", flush=True)
-    if ("STRATA_API_KEY" in os.environ and not os.environ["STRATA_API_KEY"].strip()) or any(
-            x == "--api-key" and i + 1 < len(cli) and not cli[i + 1].strip() or x.strip() == "--api-key="
-            for i, x in enumerate(cli)):
+    if ("STRATA_API_KEY" in os.environ and not os.environ["STRATA_API_KEY"].strip()) or             any(x == "--api-key" and i + 1 < len(sys.argv) and not sys.argv[i + 1].strip() or x.strip() == "--api-key="
+                for i, x in enumerate(sys.argv)):
         # #213: an empty key would switch authentication off without a word
         print("[strata] an API key was given but it is empty: set a key, or leave --api-key / STRATA_API_KEY out",
               file=sys.stderr)
@@ -8742,22 +8738,8 @@ def main(argv=None, *, local_session=None) -> int:
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
     if a.engine == "strata" and a.config:
-        # The HTTP bootstrap downloader auto-activates the initial model.
-        # A desktop session prepares every download through ModelSwitcher and
-        # controls loading explicitly, including after the user released VRAM.
-        if local_session is None:
-            configure_model_downloads(svc, cfg, a.config)
+        configure_model_downloads(svc, cfg, a.config)
         svc.models = ModelSwitcher(svc, cfg, a.config, sys.modules[__name__])
-    if local_session is not None:
-        # A model switch can release the initial tokenizer while the window is open.
-        del engine, vision, tok
-        try:
-            svc.start_idle_unload()
-            svc.start_vision_idle()
-            local_session(svc)
-        finally:
-            _shutdown_service(svc)
-        return 0
     httpd = serve(svc, host=a.host, port=a.port)
     svc.start_idle_unload()
     svc.start_vision_idle()
@@ -8795,33 +8777,28 @@ def main(argv=None, *, local_session=None) -> int:
             time.sleep(1)                               # Windows never delivers Ctrl+C to an untimed Event.wait()
     except KeyboardInterrupt:
         print("\n[strata] stopping (Ctrl+C again to end the engine at once) ...", flush=True)
-        _shutdown_service(svc, httpd, hub)
-    return 0
-
-
-def _shutdown_service(svc, httpd=None, hub=None):
-    with svc.install_lock:
-        svc.stopping.set()
-    closers = [httpd.shutdown if httpd is not None else None,
-               svc.models.close if svc.models is not None else
-               svc.downloads.close if svc.downloads is not None else None,
-               lambda: svc.engine.close() if hasattr(svc.engine, "close") else None,
-               lambda: svc.vision.shutdown() if svc.vision is not None else None,
-               hub.close if hub is not None else None]
-    for close in filter(None, closers):
+        with svc.install_lock:
+            svc.stopping.set()
+        closers = [httpd.shutdown, svc.models.close if svc.models is not None else
+                   svc.downloads.close if svc.downloads is not None else None,
+                   lambda: svc.engine.close() if hasattr(svc.engine, "close") else None,
+                   lambda: svc.vision.shutdown() if svc.vision is not None else None,
+                   hub.close if hub is not None else None]
+        for close in filter(None, closers):
+            try:
+                close()
+            except EngineStuck as e:
+                print(f"[strata] shutdown: {e}", flush=True)
+            except KeyboardInterrupt:                   # a second Ctrl+C: don't wait for the engine to free its memory
+                if getattr(svc.engine, "proc", None):
+                    svc.engine.proc.kill()
         try:
-            close()
-        except EngineStuck as e:
-            print(f"[strata] shutdown: {e}", flush=True)
-        except KeyboardInterrupt:                   # a second Ctrl+C: don't wait for the engine to free its memory
-            if getattr(svc.engine, "proc", None):
-                svc.engine.proc.kill()
-    try:
-        from serve import cache_drop
-        cache_drop.drop_after_exit(svc.engine)       # opt-in (STRATA_DROP_CACHE_ON_EXIT=1), default unchanged
-    except Exception as e:  # noqa: BLE001 - never block the exit
-        print(f"[strata] could not release the model files' cache: {e}", flush=True)
-    print("[strata] stopped", flush=True)
+            from serve import cache_drop
+            cache_drop.drop_after_exit(svc.engine)       # opt-in (STRATA_DROP_CACHE_ON_EXIT=1), default unchanged
+        except Exception as e:  # noqa: BLE001 - never block the exit
+            print(f"[strata] could not release the model files' cache: {e}", flush=True)
+        print("[strata] stopped", flush=True)
+    return 0
 
 
 if __name__ == "__main__":

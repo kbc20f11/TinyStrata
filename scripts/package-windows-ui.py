@@ -22,7 +22,7 @@ PRIMP_VERSION = "2.0.2"
 # The published wheel omits the MIT notice. Copy its upstream notice from v2.0.2
 # (deedy5/primp at 5501d23b6b54d3c4eeb8a9fda58c1a98856e9236).
 PRIMP_LICENSE = "third_party/licenses/primp-MIT.txt"
-REQUIRED_UI = ("ui/server.py", "ui/startup.py", "ui/web/index.html", "ui/web/startup.html",
+REQUIRED_UI = ("ui/server.py", "ui/startup.py", "ui/native/desktop.py", "ui/web/index.html", "ui/web/startup.html",
                "ui/web/startup.css", "ui/web/startup.js", "ui/requirements.txt")
 REQUIRED_ARCHIVE = {
     "TinyStrata/portable_ui.py",
@@ -35,8 +35,10 @@ REQUIRED_ARCHIVE = {
 
 def ui_files() -> list[str]:
     files = subprocess.check_output(["git", "ls-files", "-z", "--", "ui/"], cwd=base.ROOT).decode("utf-8")
-    # The optional Win32 client is built separately from the browser package.
-    paths = [path for path in files.split("\0") if path and not path.startswith("ui/native/")]
+    # Keep the WebView2 launch script across UI upgrades. The optional host
+    # executable is built separately and shares this exact web application.
+    paths = [path for path in files.split("\0") if path and
+             (not path.startswith("ui/native/") or path == "ui/native/desktop.py")]
     for path in (*REQUIRED_UI, LAUNCHER, PRIMP_LICENSE):
         if not (base.ROOT / path).is_file() or (path in REQUIRED_UI and path not in paths):
             raise ValueError(f"Missing UI source file: {path}")
