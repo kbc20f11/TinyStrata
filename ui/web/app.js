@@ -3620,10 +3620,14 @@ function syncSamplingInputs(s = settings, reset = false) {
 }
 function renderLocalToolStatus() {
   $("s-web-search").checked = !!settings.webSearch;
-  $("search-key-field").hidden = $("s-search-provider").value !== "brave" &&
-    !globalTools?.has_brave_key && !$("s-search-key").value;
-  if (globalTools) $("search-key-status").textContent = globalTools.has_brave_key
-    ? tr("localTools.keySaved", "A key is saved. Leave the field empty to keep it.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
+  const key = $("s-search-key"), saved = !!globalTools?.has_brave_key;
+  const removing = saved && $("s-search-clear").checked;
+  $("search-key-field").hidden = $("s-search-provider").value !== "brave" && !saved && !key.value;
+  // The server exposes only the presence of a key. Never send the mask as a replacement.
+  key.dataset.saved = String(saved);
+  key.placeholder = removing ? "" : saved ? "●●●●●●●●●●" : tr("localTools.keyPlaceholder", "Enter an API key");
+  $("search-key-status").textContent = removing || !globalTools ? "" : saved
+    ? tr("localTools.keySaved", "API key saved.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
   $("search-rate-note").textContent = $("s-search-provider").value === "brave"
     ? tr("localTools.braveRate", "Default: 1 concurrent search, at least 1.1 seconds between starts. Rate-limit headers are respected.")
     : tr("localTools.ddgsRate", "Default: 1 concurrent search, at least 2 seconds between starts. Repeated queries are cached for 5 minutes.");
@@ -3657,8 +3661,6 @@ async function loadGlobalTools(drawer = false) {
     if (drawer) {
       $("s-search-provider").value = globalTools.provider;
       $("s-search-concurrency").value = globalTools.max_concurrency;
-      $("search-key-status").textContent = globalTools.has_brave_key
-        ? tr("localTools.keySaved", "A key is saved. Leave the field empty to keep it.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
       $("s-search-clear").disabled = !globalTools.has_brave_key;
       $("tools-settings-status").textContent = "";
       $("search-provider-fields").disabled = false;
@@ -3686,6 +3688,7 @@ async function saveGlobalTools() {
   renderLocalToolStatus();
 }
 $("s-search-provider").onchange = renderLocalToolStatus;
+$("s-search-clear").onchange = renderLocalToolStatus;
 // "Use for other apps too": the server keeps these settings as every client's defaults (GET/POST /settings)
 let sharedOn = false, sharedSaving = false, sharedLoading = false, sharedEpoch = 0;
 async function loadShared() {

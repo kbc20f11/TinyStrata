@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="web/local-tools.css?v=20261206.1">
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261206.11">
 <link rel="stylesheet" href="web/model-library.css?v=20261212.1">
-<link rel="stylesheet" href="web/settings.css?v=20261212.1">
+<link rel="stylesheet" href="web/settings.css?v=20261212.2">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
   // malformed storage falls back to the operating system.
@@ -348,7 +348,7 @@
           <div class="st-field"><label class="st-label" for="s-search-provider" data-i18n="localTools.provider">Search provider</label>
             <select class="st-input" id="s-search-provider"><option value="ddgs" data-i18n="localTools.ddgs">DDGS — no API key</option><option value="brave">Brave LLM Context</option></select></div>
           <div class="st-field" id="search-key-field" hidden><label class="st-label" for="s-search-key" data-i18n="localTools.braveKey">Brave Search API key</label>
-            <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" placeholder="Enter a new key; leave empty to keep the saved key" data-i18n-placeholder="localTools.keyPlaceholder">
+            <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="search-key-status">
             <span class="muted small" id="search-key-status"></span>
             <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span data-i18n="localTools.removeKey">Delete the saved key when applying</span></label></div>
           <div class="st-field"><label class="st-label" for="s-search-concurrency" data-i18n="localTools.concurrency">Concurrent searches</label>
@@ -500,6 +500,6 @@
 <script src="web/model-library.js?v=20261206.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261212.1"></script>
-<script src="web/app.js?v=20261212.3"></script>
+<script src="web/app.js?v=20261212.4"></script>
 </body>
 </html>

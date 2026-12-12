@@ -84,7 +84,46 @@ function checkFinalRequest(result){
   assert.deepEqual(counts.at(-1).messages,final.messages,'the token count sees the same final request');checks++;
   ok(saved.every(value=>!value.includes(api.wrapUpMessage))&&!message.error,'the answer instruction stays out of saved chats');
 }
+async function checkSavedSearchKey() {
+  const fields = new Map(), writes = [];
+  const $ = id => {
+    if (!fields.has(id)) fields.set(id, {dataset:{}, value:'', checked:false});
+    return fields.get(id);
+  };
+  const ctx = { $, settings:{webSearch:true}, checked:id=>$(id).checked, tr:(key,text)=>text,
+    headers:()=>({}), globalTools:{provider:'brave', has_brave_key:true, max_concurrency:1, revision:1},
+    StrataLocalTools:{json:async(path,{body})=>{
+      writes.push(body);
+      return {provider:body.provider, max_concurrency:body.max_concurrency, revision:body.revision+1,
+              has_brave_key:body.brave_api_key !== ''};
+    }} };
+  vm.runInNewContext(production('renderLocalToolStatus') + production('saveGlobalTools'), ctx);
+  const key = $('s-search-key'), remove = $('s-search-clear');
+  $('s-search-provider').value = 'brave';
+  $('s-search-concurrency').value = '1';
+  ctx.renderLocalToolStatus();
+  ok(key.placeholder === '●'.repeat(10) && key.value === '', 'a saved key has a fixed visual mask only');
+  await ctx.saveGlobalTools();
+  ok(!writes.length, 'applying an unchanged mask does not write settings');
+  $('s-search-concurrency').value = '2';
+  await ctx.saveGlobalTools();
+  ok(!('brave_api_key' in writes[0]), 'an unrelated edit preserves the existing credential');
+  key.value = 'replacement';
+  await ctx.saveGlobalTools();
+  ok(writes[1].brave_api_key === 'replacement' && key.value === '', 'a replacement is cleared after saving');
+  $('s-search-provider').value = 'ddgs';
+  remove.checked = true;
+  ctx.renderLocalToolStatus();
+  ok(!key.placeholder, 'pending deletion hides the mask');
+  remove.checked = false;
+  ctx.renderLocalToolStatus();
+  ok(key.placeholder === '●'.repeat(10), 'cancelling deletion restores the mask');
+  remove.checked = true;
+  await ctx.saveGlobalTools();
+  ok(writes[2].brave_api_key === '' && !key.placeholder.includes('●'), 'explicit deletion removes the saved state');
+}
 async function main(){
+ await checkSavedSearchKey();
  let f=fixture(),a=f.api;
  ok(a.definitions({}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','clock, calculator and Python work with search off');
  ok(a.definitions({codeExecution:false}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','retired saved code-off preference does not disable Python');
