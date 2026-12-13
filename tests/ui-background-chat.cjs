@@ -61,7 +61,83 @@ function deletionFixture() {
   return {...f, dialog, confirm: ctx.$("chat-delete-confirm"), cancel: ctx.$("chat-delete-cancel"), name: ctx.$("chat-delete-name")};
 }
 
+async function proofreadChat({query = "担当と期限を日本語でまとめて", text = "担当は generally 田中さんです。",
+                              enabled = true, backend = "cuda", installed = true, interrupted = false,
+                              cancelled = false, reason = "stop", fail = false, tool = false,
+                              malformed = false, warmupFailed = false} = {}) {
+  const {ctx, A, B, writes} = fixture();
+  const model = "qwen4-35b-a3b", calls = [], other = plain(B);
+  A.messages[0].text = query;
+  A.messages[0].files = [{name: "資料.txt", text: "田中さんが担当。"}];
+  const packet = (delta, finish_reason = null) => ({choices: [{delta, finish_reason}]});
+  const parts = [packet({reasoning_content: "private thoughts"})];
+  if (tool) parts.push(packet({content: "検索します。"}), {strata_mcp: {event: "call", id: "t", arguments: {search: "hidden"}}},
+                      {strata_mcp: {event: "result", id: "t", ok: true, text: "not an answer"}});
+  parts.push(packet({content: text.slice(0, 2)}), packet({content: text.slice(2)}, reason));
+  const stream = (malformed ? "data: {broken\n\n" : "") +
+    parts.map(body => "data: " + JSON.stringify(body) + "\n\n").join("") + (interrupted ? "" : "data: [DONE]\n\n");
+  let request;
+  Object.assign(ctx, {
+    AbortSignal, health: {model, backend}, modelCatalog: [{id:model, installed:true, management:{proofread_installed:installed}}],
+    settings: {temperature: .73, top_p: .94, top_k: 18, proofread: enabled},
+    proofreadQueue: Promise.resolve(), proofreadWanted: true, proofreadFailed: warmupFailed, mcpInfo: {tools: 0}, globalTools: null,
+    renderChat() {}, startTerminalClock: () => () => {}, paintLive() {}, terminalBeginRound() {}, terminalFinalStats: s => s,
+    apiMessageSerializer: () => rows => rows.map(m => ({role:m.role,content:m.text})), thinkingPayload: () => ({}),
+    samplingUntouched: () => false, headers: () => ({}), requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    terminalNumber: Number.isFinite, fmt: String, scrollDown() {}, settlePending() {}, prepareContext: async body => body,
+    StrataLocalTools: {MAX_ROUNDS: 2, session: () => ({}), definitions: () => [], combined: () => ({}), mergeCalls: () => []},
+    fetch: async (_url, options) => {
+      request = JSON.parse(options.body); let done = false;
+      return {ok: true, body: {getReader: () => ({read: async () => {
+        if (done) return {done: true};
+        done = true;
+        return {done: false, value: Buffer.from(stream)};
+      }})}};
+    },
+    modelControl: async (url, options) => {
+      equal(url, "v1/proofread", "the final answer uses the dedicated endpoint");
+      calls.push(JSON.parse(options.body));
+      if (fail) throw Error("unavailable");
+      if (cancelled) ctx.busy.controller.abort();
+      return {changed: true, status: "changed", text: calls[0].text.replace(" generally ", "")};
+    }
+  });
+  for (const fn of ["modelIsSelectable", "hasProofreadOption", "proofreadRow", "proofreadCompletedAnswer", "onTool", "generateReply", "sharedDefaults"])
+    vm.runInContext(production(fn), ctx);
+  await ctx.generateReply(A);
+  equal(plain(B), other, "a cleanup in A does not touch the visible conversation B");
+  equal(ctx.busy, null, "the slot is released after cleanup");
+  equal(plain(ctx.sharedDefaults(ctx.settings)), {temperature: .73, top_p: .94, top_k: 18}, "UI cleanup does not override shared API settings");
+  const answer = A.messages.at(-1);
+  equal(writes.at(-1).messages.at(-1).text, answer.text, "history has the final displayed text");
+  equal(answer.reasoning, "private thoughts", "the thought trace is not edited");
+  ok(!answer.error && !answer.stopped, "even a failed proofreader leaves a normal answer");
+  return {request, answer, calls, failed:ctx.proofreadFailed};
+}
+
 async function main() {
+  {
+    const q = await proofreadChat({tool: true});
+    equal(q.request.temperature, .1, "only the chat request temporarily overrides the temperature");
+    equal(q.calls, [{model: "qwen4-35b-a3b", query: "担当と期限を日本語でまとめて", text: "\n\n担当は generally 田中さんです。",
+                      sources: ["資料.txt", "田中さんが担当。"]}], "only final prose and protected source data are sent once");
+    equal(q.answer.text, "検索します。\n\n担当は田中さんです。", "prefix retained around tools");
+    equal(q.answer.tools[0].at, "検索します。".length, "stable tool anchor");
+    const cold = await proofreadChat({warmupFailed: true});
+    equal(cold.calls.length, 1, "transient warmup failure still allows one explicit request");
+    ok(!cold.failed && cold.answer.text === "担当は田中さんです。", "successful cold reply clears the load failure");
+    for (const scenario of [{enabled:false}, {backend:"sycl"}, {installed:false}, {installed:null}]) {
+      const result = await proofreadChat(scenario);
+      equal(result.calls.length, 0, "disabled or unsupported chat omits proofreading");
+      equal(result.request.temperature, .73, "saved temperature restored");
+    }
+    for (const scenario of [{interrupted:true}, {malformed:true}, {reason:"length"}, {reason:"tool_calls"}, {query:"日本語を英語に翻訳して"},
+                             {query:"英語 で回答して"}, {query:"英語の文章に変換して"},
+                             {query:"英語で答えて"}, {query:"JSONでお願い"}, {text:'{"value":"一般的な例です"}'}, {text:"Pure English."}])
+      equal((await proofreadChat(scenario)).calls.length, 0, "ineligible answers do not start a cleanup");
+    for (const scenario of [{cancelled:true}, {fail:true}])
+      equal((await proofreadChat(scenario)).answer.text, "担当は generally 田中さんです。", "cancel or failure retains the original");
+  }
   {
     const {ctx, A, B, values, writes} = fixture();
     const before = JSON.stringify(B);

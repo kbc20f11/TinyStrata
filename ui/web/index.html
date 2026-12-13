@@ -11,9 +11,9 @@
 <link rel="stylesheet" href="web/app.css?v=20261213.2">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261213.2">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
-<link rel="stylesheet" href="web/local-tools.css?v=20261206.1">
+<link rel="stylesheet" href="web/local-tools.css?v=20261213.3">
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261206.11">
-<link rel="stylesheet" href="web/model-library.css?v=20261212.1">
+<link rel="stylesheet" href="web/model-library.css?v=20261213.3">
 <link rel="stylesheet" href="web/settings.css?v=20261212.3">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
@@ -103,6 +103,9 @@
               </label>
               <label class="composer-tool-check" title="必要に応じてモデルがウェブ検索を行います。検索語句は選択した検索サービスに送信されます。">
                 <input id="s-web-search" type="checkbox"><span>ウェブ検索</span>
+              </label>
+              <label class="composer-tool-check" id="s-proofread-toggle" hidden>
+                <input id="s-proofread" type="checkbox" checked><span>外国語の混入を除去</span>
               </label>
             </div>
             <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="チャット設定" aria-label="チャット設定">
@@ -394,6 +397,7 @@
       <label class="st-label" for="s-temp"><span>温度</span> <output id="o-temp"></output></label>
       <input class="st-slider" type="range" id="s-temp" min="0" max="1.5" step="0.05">
       <span class="muted small">0 = 常に最も確率の高い単語 (正確で再現可能)</span>
+      <span class="muted small" id="proofread-temperature" hidden>「外国語の混入を除去」がオンの間、このチャットでは温度0.1を使います。オフにすると上の設定に戻ります。</span>
     </div>
     <div class="st-field">
       <label class="st-label" for="s-topp">Top-p <output id="o-topp"></output></label>
@@ -484,7 +488,7 @@
 <script src="web/resource-actions.js?v=20261206.9"></script>
 <script src="web/model-library.js?v=20261213.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
-<script src="web/model-preferences.js?v=20261213.2"></script>
-<script src="web/app.js?v=20261213.2"></script>
+<script src="web/model-preferences.js?v=20261213.3"></script>
+<script src="web/app.js?v=20261213.3"></script>
 </body>
 </html>

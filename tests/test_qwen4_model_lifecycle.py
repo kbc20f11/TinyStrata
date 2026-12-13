@@ -12,9 +12,20 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from serve import model_download as download, model_library as library, model_setup as setup, qwen4_runtime as qwen4, server, tinyconfig
+from serve import model_download as download, model_library as library, model_setup as setup, proofread_model
+from serve import qwen4_runtime as qwen4, server, tinyconfig
 from serve.model_switch import ModelSwitcher
 from tests.test_model_download_ranges import RangeSource
+
+
+class ProofreaderPlatformTests(unittest.TestCase):
+    def test_companion_is_windows_x64_cuda_and_hip_only(self):
+        for system, machine, backends in (("win32", "AMD64", {"cuda", "hip"}),
+                                         ("win32", "arm64", set()), ("linux", "x86_64", set())):
+            with self.subTest(system=system, machine=machine), patch.object(proofread_model.sys, "platform", system), \
+                    patch.object(proofread_model.platform, "machine", return_value=machine):
+                enabled = {name for name in ("cuda", "hip", "sycl", None) if proofread_model.supported(name)}
+                self.assertEqual(enabled, backends)
 
 
 def tokenizer_gguf():
@@ -51,6 +62,11 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.model_id = "qwen4-35b-a3b"
         self.shard1 = self.source(tokenizer_gguf())
         self.shard2 = self.source(b"Engram rows " * 2048)
+        self.companion = self.source(b"CPU proofreader " * 2048)
+        self.cpu = self.manifest(proofread_model.MODEL, self.companion)
+        self.enterContext(patch.object(proofread_model, "MODEL", self.cpu))
+        self.enterContext(patch.object(proofread_model, "supported", side_effect=lambda b: b in ("cuda", "hip")))
+        self.cpu_path = proofread_model.model_path(self.config_path)
 
         self.first = self.manifest(download.FIXED_QWEN4_MODEL, self.shard1)
         self.engram = self.manifest(download.FIXED_QWEN4_ENGRAM, self.shard2)
@@ -164,7 +180,7 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertTrue(self.model_path.is_file())
         self.assertFalse(self.ready())
         self.assertFalse(self.inventory().management["complete"])
-        self.assertEqual(self.inventory().management["download_bytes"], self.first.size + self.engram.size)
+        self.assertEqual(self.inventory().management["download_bytes"], self.first.size + self.engram.size + self.cpu.size)
         self.manager.cancel()
         self.shard2.release.set()
         self.run_transfer("cancelled", start=False)
@@ -175,7 +191,9 @@ class Qwen4LifecycleTests(unittest.TestCase):
         result = self.run_transfer()
         self.assertTrue(self.ready())
         self.assertEqual([asset["model"]["filename"] for asset in result["assets"]],
-                         [self.first.filename, self.engram.filename])
+                         [self.first.filename, self.engram.filename, self.cpu.filename])
+        self.assertEqual(self.companion.requests, [None])
+        self.assertTrue(proofread_model.model_ready(self.config_path))
         self.assertEqual(self.shard1.requests, [None])
         self.assertEqual(self.shard2.requests,
                          [f"bytes={prefix}-"] + ([f"bytes={resume_at}-"] if resume_at < self.engram.size else []))
@@ -191,6 +209,7 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertTrue(unrelated.is_file())
         self.assertFalse(self.model_path.exists())
         self.assertFalse(self.engram_path.exists())
+        self.assertFalse(self.cpu_path.exists())
         self.assertFalse((self.pack / setup.QWEN4_PACK_MANIFEST).exists())
         self.assertFalse((self.draft / setup.QWEN4_MTP_MANIFEST).exists())
         self.assertFalse((self.draft / qwen4.MTP_SHORTLIST).exists())
@@ -214,6 +233,89 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertTrue(self.ready())
         self.assertEqual(self.shard1.requests, [None])
         self.assertEqual(self.shard2.requests, [None, None])
+
+    def test_active_qwen4_adds_only_cpu_weights_and_retries_without_a_model_reload(self):
+        self.run_transfer()
+        self.cpu_path.unlink()
+        self.profile.config["backend"] = "hip"
+        before = self.inventory().management
+        self.assertTrue(before["complete"])
+        self.assertTrue(before["can_download"])
+        self.assertFalse(before["proofread_installed"])
+        self.assertEqual(before["proofread_bytes"], self.cpu.size)
+        tok = server.ByteTokenizer()
+        engine = server.MockEngine(tok, "already loaded")
+        template = server.ChatTemplate(Path(setup.ROOT) / "serve/chat_template.jinja")
+        svc = server.Service(engine, tok, template, model_name=self.model_id, generation_defaults=self.profile.config)
+        startup = server.configure_model_downloads(svc, self.profile.config, self.config_path)
+        self.assertIsInstance(startup, proofread_model.ProofreadDownloader)
+        profiles = SimpleNamespace(current_id=self.model_id, get=lambda _: self.profile, resolve=lambda name: name)
+        with patch("serve.model_switch.ModelProfiles", return_value=profiles):
+            control = ModelSwitcher(svc, self.profile.config, self.config_path, server)
+        self.addCleanup(control.close)
+        self.manager = startup
+        # A checksum failure must leave Qwen usable and expose retry rather
+        # than activate or re-prepare the language model.
+        original = self.companion.payload
+        self.companion.payload = b"?" * len(original)
+        with patch.object(setup, "prepare_qwen4_artifacts", side_effect=AssertionError("repack")), \
+                patch.object(svc, "unload", side_effect=AssertionError("reload")):
+            preflight = control.download(self.model_id)
+            self.assertTrue(preflight["proofread_only"])
+            self.assertEqual(preflight["total_bytes"], self.cpu.size)
+            control.download(self.model_id, start=True)
+            self.assertIn("SHA-256", self.run_transfer("error", start=False)["error"])
+            self.assertTrue(self.ready())
+            self.assertTrue(self.inventory().management["can_download"])
+            self.companion.payload = original
+            control.download(self.model_id, start=True)
+            self.run_transfer(start=False)
+            self.assertEqual(control.download(self.model_id)["state"], "ready")
+        after = self.inventory().management
+        self.assertEqual(after["disk_bytes"], before["disk_bytes"] + self.cpu.size)
+        self.assertTrue(after["proofread_installed"])
+        self.assertFalse(after["can_download"])
+        self.assertIs(svc.engine, engine)
+        self.assertEqual(self.shard1.requests, [None])
+        self.assertEqual(self.shard2.requests, [None])
+
+    def test_existing_installation_reuses_addon_and_detects_same_size_damage(self):
+        self.cpu_path.write_bytes(self.companion.payload)
+        self.run_transfer()
+        self.assertEqual(self.companion.requests, [])
+        self.assertTrue(proofread_model.model_ready(self.config_path))
+        with patch.object(Path, "open", side_effect=AssertionError("duplicate hash")):
+            self.assertTrue(proofread_model.model_ready(self.config_path))
+        original = self.cpu_path.stat()
+        self.cpu_path.write_bytes(b"?" * self.cpu.size)
+        os.utime(self.cpu_path, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
+        self.assertFalse(proofread_model.model_ready(self.config_path))
+        management = self.inventory().management
+        self.assertTrue(management["complete"])
+        self.assertTrue(management["can_download"])
+        self.assertFalse(management["proofread_installed"])
+        self.manager = self.switcher._downloader(self.model_id, management=management)
+        self.addCleanup(self.manager.close)
+        self.assertIsInstance(self.manager, proofread_model.ProofreadDownloader)
+        self.run_transfer()
+        self.assertTrue(proofread_model.model_ready(self.config_path))
+        self.assertEqual(self.companion.requests, [None])
+
+    def test_proofread_partial_cannot_write_through_a_hardlink(self):
+        self.run_transfer()
+        self.cpu_path.unlink()
+        outside = self.root / "unrelated.txt"
+        outside.write_bytes(b"do not overwrite")
+        partial = self.cpu_path.with_suffix(".gguf.part")
+        partial.hardlink_to(outside)
+        self.manager = self.switcher._downloader(self.model_id, management=self.inventory().management)
+        self.addCleanup(self.manager.close)
+        result = self.run_transfer("error")
+        self.assertIn("hardlinked", result["error"])
+        self.assertEqual(outside.read_bytes(), b"do not overwrite")
+        library.delete_files(self.inventory())
+        self.assertFalse(partial.exists())
+        self.assertTrue(outside.exists())
 
     def test_pack_schema_update_reuses_both_verified_shards(self):
         self.run_transfer()
@@ -260,6 +362,9 @@ class Qwen4LifecycleTests(unittest.TestCase):
         plan = library.inventory(profile, (profile,))
         self.assertIn(trunk / setup.QWEN4_SYCL_TRUNK, [entry.path for entry in plan.files])
         self.assertNotIn(self.pack / 'dense.bin', [entry.path for entry in plan.files])
+        self.assertNotIn("proofread_installed", plan.management)
+        self.assertNotIn(self.cpu_path, [entry.path for entry in plan.files])
+        self.assertEqual(plan.management["download_bytes"], self.first.size + self.engram.size)
         (trunk / setup.QWEN4_SYCL_TRUNK).unlink()
         self.assertFalse(setup.qwen4_artifacts_ready(config, self.config_path))
 
@@ -330,7 +435,7 @@ class Qwen4LifecycleTests(unittest.TestCase):
         self.assertFalse(setup.qwen4_can_prepare_from_disk(self.profile.config, self.config_path))
         self.assertFalse(self.inventory().management["complete"])
         self.assertEqual(self.inventory().management["download_bytes"],
-                         self.first.size + self.engram.size + projector.size)
+                         self.first.size + self.engram.size + projector.size + self.cpu.size)
         with patch.object(tinyconfig, "check_vision_options", return_value="gpu"):
             self.profile.config = setup.prepare_installed_model(self.profile.config, self.config_path, self.model_path)
             self.assertFalse(self.ready())

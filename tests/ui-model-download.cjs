@@ -300,7 +300,56 @@ async function transferPermissionRefreshRegressions(){
  ok(reads===6&&!rows.get(IDS[1]).remove.disabled&&!rows.get(IDS[2]).download.disabled,'terminal download errors refresh and release unrelated file controls');
  ok(flow.stage==='error'&&!f.element('input').disabled&&f.ctx.health.model===IDS[0],'download error stays visible without disabling the complete active model');
 }
+async function proofreadControls(){
+ const f=fixture(),{ctx,element,t,backend}=f;
+ const row={id:QWEN4,active:true,installed:true,management:{complete:true,can_download:true,
+   proofread_installed:false,proofread_bytes:3349516256}};
+ t.setCatalog([row]);Object.assign(ctx.health,{model:QWEN4,backend:'cuda',loaded:true});ctx.activateModelSettings();
+ const input=element('s-proofread'),label=element('s-proofread-toggle');
+ backend.jobs[QWEN4]={model_id:QWEN4,state:'idle',proofread_only:true,total_bytes:row.management.proofread_bytes};
+ t.controls();t.library();
+ const buttons=element('model-library-list')._modelRows.get(QWEN4);
+ ok(!input.checked&&!label.hidden&&!input.disabled&&!t.ready(),'a missing companion does not block an installed Qwen4');
+ ok(!buttons.download.hidden&&!buttons.download.disabled&&buttons.download.textContent==='清書用を追加','only the companion is offered');
+ input.checked=true;input.onchange();await drain();
+ ok(!input.checked&&element('model-download-dialog').open&&element('model-download-description').textContent.includes('3.35\u00a0GB'),
+    'the checkbox requests companion-only confirmation without causing a model switch');
+ ok(!f.calls.some(c=>c.method==='POST'),'no transfer until explicitly confirmed');
+ const flow=t.flows.get(QWEN4);await t.start(flow);
+ ok(posts(f,'v1/model/download').length===1&&!posts(f,'v1/model/switch').length,'reuse ordinary model download with no model switch');
+ const controls=[];let release;
+ const route=ctx.modelControl;
+ ctx.modelControl=async(path,options)=>{
+   if(!path.startsWith('v1/proofread/'))return route(path,options);
+   controls.push(path);
+   ok(JSON.parse(options.body).model===QWEN4,'proofreader control is scoped to Qwen4');
+   if(controls.length===1)await new Promise(resolve=>{release=resolve;});
+   return {status:'ready'};
+ };
+ row.management.proofread_installed=true;row.management.can_download=false;
+ await t.status(flow,{...backend.jobs[QWEN4],state:'ready'});t.dismiss();await drain();
+ ok(input.checked&&!label.hidden&&buttons.download.hidden,'the installed proofreader is on by default');
+ for(let i=0;i<20;i++)t.controls();
+ input.checked=false;input.onchange();await drain();
+ ok(controls.join()==='v1/proofread/load','health polling and rapid toggle do not duplicate or overtake an in-flight load');
+ release();await drain();
+ ok(controls.at(-1)==='v1/proofread/unload'&&!input.checked&&element('proofread-temperature').hidden,
+    'disabling unloads an in-flight CPU model and removes the temperature override');
+ ok(f.storage.sampling.modelPreferences[QWEN4].proofread===false&&!Object.hasOwn(f.storage.sampling,'proofread'),'only the Qwen4 preference is saved');
+ input.checked=true;input.onchange();await drain();
+ ok(controls.at(-1)==='v1/proofread/load'&&!element('proofread-temperature').hidden,'re-enabling warms the assistant');
+ for(const state of ['unloaded','unloaded','idle','idle']){ctx.lastMetrics.live.state=state;t.controls();await drain();}
+ ok(controls.join()==='v1/proofread/load,v1/proofread/unload,v1/proofread/load,v1/proofread/unload,v1/proofread/load',
+    'each unload and reload edge triggers one control request');
+ ctx.health.model=IDS[0];t.controls();await drain();
+ ok(label.hidden&&controls.at(-1)==='v1/proofread/unload','switching away from Qwen4 releases CPU memory');
+ ctx.health.model=QWEN4;ctx.health.backend='sycl';t.controls();await drain();
+ ok(label.hidden&&controls.length===6,'Intel never warms the helper, even with stale catalog data');
+ ctx.health.backend='cuda';delete row.management.proofread_installed;t.controls();await drain();
+ ok(label.hidden&&controls.length===6,'no helper on builds that do not advertise it');
+}
 (async()=>{
+ await proofreadControls();
  const html=fs.readFileSync(path.join(webDirectory,'index.html'),'utf8');
  ok(html.includes('id="tab-btn-models"')&&html.includes('id="view-models"'),'Models has an explicit tab and panel');
  ok(!html.includes('<option value="tiel-coder-35b-a3b">'),'composer no longer embeds uninstalled model options');

@@ -73,6 +73,8 @@
 !/tests/test_package_windows_api.py
 !/tests/test_qwen4_managed.py
 !/tests/test_qwen4_model_lifecycle.py
+!/tests/test_proofread.py
+!/tests/test_proofread_text.py
 !/tests/test_model_addition_evidence.py
 !/tests/intel-memory-policy.cpp
 !/tests/intel-speculative-distribution.cpp

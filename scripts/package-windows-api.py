@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -19,6 +20,9 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_proofread_spec = importlib.util.spec_from_file_location("proofread_runtime", ROOT / "serve" / "proofread_runtime.py")
+proofreader = importlib.util.module_from_spec(_proofread_spec)
+_proofread_spec.loader.exec_module(proofreader)
 PYTHON_VERSION = "3.12.10"
 PYTHON_EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
@@ -139,7 +143,7 @@ def verify_native_receipt(receipt_bytes: bytes, binaries: Path, revision: str) -
 
 def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,
                   embedded_python: Path | None, require_verified_native: bool,
-                  cuda_licenses: Path | None) -> None:
+                  cuda_licenses: Path | None, proofread_archive: Path | None = None) -> None:
     native = required_files([build_dir], NATIVE_FILES)
     cuda = required_files([cuda_bin / "x64", cuda_bin], CUDA_DLLS)
     crt = redistributable_crt(vc_redist)
@@ -174,7 +178,15 @@ def stage_package(target: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path
         (source / native_receipt.name).write_bytes(receipt_bytes)
     for path in cuda:
         shutil.copy2(path, runtime)
+    proofreader.stage(source / proofreader.DIRECTORY, proofread_archive)
     prepare_python(target / "python", embedded_python, qwen4=True)
+
+
+def verify_proofreader(root: Path) -> None:
+    source = root / "TinyStrata"
+    for command in ([root / "python" / "python.exe", "-B", source / "serve" / "proofread_runtime.py"],
+                    [source / proofreader.DIRECTORY / "llama-server.exe", "--version"]):
+        subprocess.run(command, cwd=source, check=True, stdin=subprocess.DEVNULL, timeout=20)
 
 
 def smoke_archive(archive: Path) -> None:
@@ -185,6 +197,7 @@ def smoke_archive(archive: Path) -> None:
         root = Path(directory) / "日本語 の展開先"
         with zipfile.ZipFile(archive) as package:
             package.extractall(root)
+        verify_proofreader(root)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -241,10 +254,11 @@ def smoke_archive(archive: Path) -> None:
 
 def package(output: Path, build_dir: Path, cuda_bin: Path, vc_redist: Path,
             embedded_python: Path | None = None, smoke: bool = False,
-            require_verified_native: bool = False, cuda_licenses: Path | None = None) -> None:
+            require_verified_native: bool = False, cuda_licenses: Path | None = None,
+            proofread_archive: Path | None = None) -> None:
     def stage(root):
         stage_package(root, build_dir, cuda_bin, vc_redist, embedded_python,
-                      require_verified_native, cuda_licenses)
+                      require_verified_native, cuda_licenses, proofread_archive)
 
     write_package(output, stage, smoke_archive if smoke else None)
 
@@ -280,6 +294,7 @@ def main() -> None:
                         help="VC redistributable root or directory of app-local DLLs (defaults to VCToolsRedistDir)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embedded-python", type=Path, help="already downloaded official Python ZIP")
+    parser.add_argument("--proofread-archive", type=Path, help="local copy of the pinned Windows llama.cpp CPU ZIP")
     parser.add_argument("--smoke", action="store_true", help="verify a clean extraction by starting the real API")
     parser.add_argument("--require-verified-native", action="store_true",
                         help="require the matching CUDA build receipt and bundled notices for release candidates")
@@ -288,7 +303,8 @@ def main() -> None:
         parser.error("Provide --vc-redist or run from a Visual Studio Developer environment")
     try:
         package(args.output, args.build_dir, args.cuda_bin, args.vc_redist, args.embedded_python,
-                smoke=args.smoke, require_verified_native=args.require_verified_native, cuda_licenses=args.cuda_licenses)
+                smoke=args.smoke, require_verified_native=args.require_verified_native, cuda_licenses=args.cuda_licenses,
+                proofread_archive=args.proofread_archive)
     except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Windows API packaging failed: {error}\n")
     print(f"Windows API package: {args.output.resolve()}")

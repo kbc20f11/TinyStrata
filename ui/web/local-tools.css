@@ -49,3 +49,41 @@ html[data-theme] .st-code .st-code__run:hover:not(:disabled),html[data-theme] .s
 .st-code__execution-empty,.st-code__execution-warning{font-size:var(--st-fs-sm);color:var(--st-ink-muted)}
 @media(max-width:760px){.composer-tools{gap:0;margin-inline:0}.composer-tool-check{gap:5px;padding-inline:5px;font-size:11px}.st-code__run{min-width:60px}}
 @media(forced-colors:active){.composer-tool-check input{appearance:auto}.composer-tool-check input::before{display:none}}
+
+/* Use the actual chat width: the sidebar and zoom both change the room left for controls. */
+.st-composer:has(#s-proofread-toggle:not([hidden])) { container: qwen-composer / inline-size; }
+@container qwen-composer (min-width: 0px) {
+  .st-composer__bar { display: grid; grid-template-columns: auto auto auto auto auto 1fr auto auto auto; }
+  .st-composer__bar .spacer { display: none; }
+  #attach-btn { grid-area: 1/1; }
+  #new-btn { grid-area: 1/2; }
+  #export-btn { grid-area: 1/3; }
+  .composer-tools { grid-area: 1/4; }
+  #sampling-btn { grid-area: 1/5; }
+  .composer-controls { grid-area: 1/6; width: min(100%, 260px); }
+  .composer-hint { grid-area: 1/7; }
+  #stop-btn { grid-area: 1/8; }
+  #send-btn { grid-area: 1/9; }
+  .st-composer__bar:has(#stop-btn:not([hidden]), #new-btn:not([hidden])) .composer-hint { display: none; }
+}
+@container qwen-composer (max-width: 960px) {
+  .composer-hint { display: none; }
+}
+@container qwen-composer (max-width: 845px) {
+  .composer-tools { grid-area: 1/1/2/-1; margin-inline: 0; }
+  .composer-tool-check { min-height: 32px; }
+  #attach-btn, #new-btn, #export-btn, #sampling-btn, .composer-controls, #stop-btn, #send-btn { grid-row: 2; }
+}
+@container qwen-composer (max-width: 585px) {
+  .chat-settings-label { display: none; }
+  .chat-settings-short { display: inline; }
+}
+@container qwen-composer (max-width: 535px) {
+  #sampling-btn { grid-column: 5/-1; justify-self: end; }
+  .composer-controls { grid-area: 3/1/4/8; width: 100%; max-width: none; }
+  #stop-btn, #send-btn { grid-row: 3; }
+}
+@container qwen-composer (max-width: 360px) {
+  #stop-btn { padding-inline: 8px; }
+  #stop-btn svg { display: none; }
+}

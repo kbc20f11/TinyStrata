@@ -24,6 +24,30 @@ gpu_packager = importlib.util.module_from_spec(GPU_SPEC)
 GPU_SPEC.loader.exec_module(gpu_packager)
 
 
+def cpu_fixture(test, runtime, root):
+    archive = root / "cpu.zip"
+    digest = hashlib.sha256()
+    with zipfile.ZipFile(archive, "w") as binary:
+        for name in runtime.FILES:
+            payload = name.encode()
+            binary.writestr(name, payload)
+            digest.update(hashlib.sha256(payload).digest())
+        for other in ("llama-cli.exe", "ggml-rpc.dll", "../unexpected.exe", "weights.gguf"):
+            binary.writestr(other, b"excluded")
+    test.enterContext(mock.patch.object(runtime, "ZIP_SIZE", archive.stat().st_size))
+    test.enterContext(mock.patch.object(runtime, "ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()))
+    test.enterContext(mock.patch.object(runtime, "FILES_SHA256", digest.hexdigest()))
+    return archive
+
+
+def assert_cpu_files(test, names):
+    prefix = "TinyStrata/proofread-cpu/"
+    test.assertIn("TinyStrata/serve/proofread_runtime.py", names)
+    test.assertEqual({name[len(prefix):] for name in names if name.startswith(prefix)},
+                     {*packager.proofreader.FILES, "NOTICE.txt"})
+    test.assertNotIn("TinyStrata/unexpected.exe", names)
+
+
 class WindowsSetupTest(unittest.TestCase):
     def test_both_editions_use_only_japanese(self):
         setup = (SCRIPT.parents[1] / "installer" / "TinyStrataSetup.iss").read_text(encoding="utf-8-sig")
@@ -34,6 +58,29 @@ class WindowsSetupTest(unittest.TestCase):
 
 
 class PortableIntelProfilesTest(unittest.TestCase):
+    def test_intel_qwen4_does_not_download_bundle_or_require_cpu_server(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native = root / "native"
+            (native / "intel-stages").mkdir(parents=True)
+            (native / "intel-build.json").write_text(json.dumps({
+                "backend": "sycl", "api_revision": "a" * 40,
+                "profiles": {QWEN4_PROFILE: {"stage": "intel-stages/b390-qwen4"}},
+            }), encoding="utf-8")
+            output = root / "intel.zip"
+            base = gpu_packager.base
+            with (mock.patch.object(base, "source_version", return_value={"revision": "a" * 40}),
+                  mock.patch.object(base, "prepare_python"),
+                  mock.patch.object(base.proofreader, "stage") as cpu,
+                  mock.patch.object(base, "verify_proofreader") as verify,
+                  mock.patch.object(gpu_packager.subprocess, "run")):
+                base.write_package(output, lambda target: gpu_packager.stage(target, native, "sycl", None),
+                                   gpu_packager.verify_archive)
+                cpu.assert_not_called()
+                verify.assert_not_called()
+            with zipfile.ZipFile(output) as archive:
+                self.assertFalse(any("/proofread-cpu/" in name for name in archive.namelist()))
+
     def test_qwen4_requires_a_dedicated_receipt_entry(self):
         old = {profile: {} for profile in MODEL_PROFILES.values() if profile != QWEN4_PROFILE}
         self.assertNotIn("qwen4", portable_intel.available_families(Path(), {"profiles": old}))
@@ -91,13 +138,14 @@ class ApiPackageTest(unittest.TestCase):
             archive.writestr("python312.zip", "fixture")
             archive.writestr("python312._pth", "old path")
         self.digest = hashlib.sha256(self.embedded.read_bytes()).hexdigest()
+        self.cpu = cpu_fixture(self, packager.proofreader, self.root)
 
     def build(self, smoke=False, verified=True):
         with (mock.patch.object(packager, "PYTHON_EMBED_SHA256", self.digest),
               mock.patch.object(packager, "source_version", return_value=self.version),
               mock.patch.object(packager.subprocess, "run") as pip):
             packager.package(self.output, self.bin, self.cuda, self.crt, self.embedded,
-                             smoke=smoke, require_verified_native=verified)
+                             smoke=smoke, require_verified_native=verified, proofread_archive=self.cpu)
         return pip
 
     def test_packages_api_and_all_native_engines_in_avito_layout(self):
@@ -116,6 +164,7 @@ class ApiPackageTest(unittest.TestCase):
             for filename in packager.QWEN4_TOOLS:
                 self.assertIn(f"TinyStrata-work/build/qwen4-tools/{filename}", names)
             self.assertIn("TinyStrata/serve/server.py", names)
+            assert_cpu_files(self, names)
             self.assertIn("TinyStrata/cuda-build.json", names)
             self.assertIn("TinyStrata/licenses/TinyStrata/ggml/LICENSE", names)
             self.assertIn("TinyStrata/licenses/NVIDIA/libcublas/LICENSE", names)
@@ -124,6 +173,28 @@ class ApiPackageTest(unittest.TestCase):
             self.assertEqual(json.loads(archive.read("TinyStrata/VERSION.json")), self.version)
             self.assertFalse(any(name.endswith((".gguf", ".pyc")) or "/.tinystrata/" in name
                                  or "/ui/" in name or name.endswith("unused.exe") for name in names))
+
+    def test_wrong_cpu_archive_fails_before_publishing(self):
+        self.cpu.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_cpu_server_is_verified_locally_and_extra_or_changed_libraries_rejected(self):
+        proof = packager.proofreader
+        location = self.root / "日本語 のテスト"
+        with mock.patch("urllib.request.urlopen") as network:
+            proof.stage(location, self.cpu)
+            proof.stage(location)
+            self.assertTrue(proof.runtime_ready(location))
+            extra = location / "ggml-cuda.dll"
+            extra.touch()
+            self.assertFalse(proof.runtime_ready(location))
+            extra.unlink()
+            self.assertTrue(proof.runtime_ready(location))
+            (location / "llama.dll").write_bytes(b"changed")
+            self.assertFalse(proof.runtime_ready(location))
+            network.assert_not_called()
 
     def test_preserves_existing_zip_when_native_file_is_missing(self):
         self.output.parent.mkdir()
@@ -208,6 +279,7 @@ class HipApiPackageTest(unittest.TestCase):
         plan_file.write_text(json.dumps(self.plan), encoding="utf-8")
         self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN", self.plan))
         self.enterContext(mock.patch.object(gpu_packager, "HIP_PLAN_FILE", plan_file))
+        self.cpu = cpu_fixture(self, gpu_packager.base.proofreader, self.root)
 
     def stage(self, root):
         (self.native / "hip-build.json").write_text(json.dumps(self.report), encoding="utf-8")
@@ -219,13 +291,14 @@ class HipApiPackageTest(unittest.TestCase):
 
         with (mock.patch.object(gpu_packager.base, "source_version", return_value=self.version),
               mock.patch.object(gpu_packager.base, "prepare_python", side_effect=fake_python)):
-            gpu_packager.stage(root, self.native, "hip", None)
+            gpu_packager.stage(root, self.native, "hip", None, self.cpu)
 
     def test_packages_the_qwen4_receipt_packer_and_licenses(self):
         gpu_packager.base.write_package(self.output, self.stage)
         with zipfile.ZipFile(self.output) as archive:
             names = set(archive.namelist())
             self.assertIn("TinyStrata-work/build-hip/tinystrata-qwen4.exe", names)
+            assert_cpu_files(self, names)
             for name in self.plan["qwen4_tools"]:
                 self.assertIn(f"TinyStrata-work/build-hip/qwen4-tools/{name}", names)
             self.assertIn("TinyStrata/licenses/TinyStrata/strata-qwen4/LICENSE", names)
@@ -233,8 +306,10 @@ class HipApiPackageTest(unittest.TestCase):
             self.assertEqual(json.loads(archive.read("TinyStrata/hip-build.json")), self.report)
         with mock.patch.object(gpu_packager.subprocess, "run") as verify:
             gpu_packager.verify_archive(self.output)
-        self.assertEqual([Path(call.args[0][2]).name for call in verify.call_args_list],
-                         ["portable_api.py", "prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"])
+        self.assertEqual([Path(call.args[0][2 if "-B" in call.args[0] else 0]).name
+                          for call in verify.call_args_list],
+                         ["proofread_runtime.py", "llama-server.exe", "portable_api.py",
+                          "prepare_qwen4.py", "prepare_qwen4_mtp.py", "iq_pack.py"])
 
     def test_rejects_modified_qwen4_packer_and_keeps_the_previous_zip(self):
         self.output.write_bytes(b"previous good archive")

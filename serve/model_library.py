@@ -211,6 +211,15 @@ def inventory(profile, peers):
                 references.add(_key(directory / projector.filename))
                 break
     owned_artifacts = list(manifests)
+    if profile.arch == 'qwen4exp' and not intel:
+        from serve import proofread_model
+        if proofread_model.include_in_download(profile.config):
+            # The companion belongs to managed Qwen4. Its absence must not
+            # disqualify a working installation from the chat picker.
+            owned_artifacts.append(proofread_model.MODEL)
+            metadata['proofread_installed'] = proofread_model.model_installed(profile.path)
+            metadata['proofread_bytes'] = proofread_model.MODEL.size
+            metadata['download_bytes'] += proofread_model.MODEL.size
     if intel or profile.arch in ('inkling2_loop', 'qwen4exp'):
         # Optional managed assets remain owned after disabling their capability.
         projector = projector_for_arch(profile.arch, profile.id)
@@ -270,7 +279,7 @@ def inventory(profile, peers):
         metadata['reclaimable_bytes'] = sum(file.size for file in files.values() if not file.shared and file.links == 1)
         metadata['delete_reason'] = 'shared' if primary_shared else None if any(not file.shared for file in files.values()) else 'not_downloaded'
         metadata['can_delete'] = metadata['delete_reason'] is None
-        metadata['can_download'] = not metadata['complete']
+        metadata['can_download'] = not metadata['complete'] or metadata.get('proofread_installed') is False
     except (OSError, UnsafeModelPath):
         metadata['delete_reason'] = 'unsafe_path'
         metadata['can_delete'] = metadata['can_download'] = False

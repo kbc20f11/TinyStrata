@@ -38,7 +38,8 @@ def verify_hip(native: Path, receipt: dict, revision: str) -> None:
     base.verify_qwen4_tools(native / "bin" / "qwen4-tools", receipt.get("qwen4_tools"), HIP_PLAN, "HIP")
 
 
-def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) -> None:
+def stage(root: Path, native: Path, backend: str, embedded_python: Path | None,
+          proofread_archive: Path | None = None) -> None:
     source, version = base.stage_api_source(root)
     receipt_file = native / ("hip-build.json" if backend == "hip" else "intel-build.json")
     receipt = json.loads(receipt_file.read_text(encoding="utf-8-sig"))
@@ -67,6 +68,7 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None) 
         base.required_files([licenses], base.NATIVE_NOTICES)
         shutil.copytree(licenses, source / "licenses")
         shutil.copy2(HIP_PLAN_FILE, source / "hip-runtime-assets.json")
+        base.proofreader.stage(source / base.proofreader.DIRECTORY, proofread_archive)
     else:
         if receipt.get("backend") != "sycl" or receipt.get("api_revision") != version["revision"]:
             raise ValueError("Intel staging receipt does not match the API source revision")
@@ -86,6 +88,10 @@ def verify_archive(archive: Path) -> None:
             package.extractall(root)
         python = str(root / "python" / "python.exe")
         app = root / "TinyStrata"
+        if json.loads((app / "package-runtime.json").read_text(encoding="utf-8"))["backend"] == "hip":
+            base.verify_proofreader(root)
+        elif (app / base.proofreader.DIRECTORY).exists():
+            raise ValueError("The Intel runtime must not bundle a CPU proofreader")
         subprocess.run([python, "-B", str(app / "portable_api.py"), "--verify-package"], cwd=app, check=True)
         work = root / "TinyStrata-work"
         tools = work / "build-hip" / "qwen4-tools"
@@ -108,10 +114,11 @@ def main() -> None:
     parser.add_argument("--native-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embedded-python", type=Path)
+    parser.add_argument("--proofread-archive", type=Path, help="local copy of the pinned Windows llama.cpp CPU ZIP")
     args = parser.parse_args()
     try:
-        base.write_package(args.output, lambda root: stage(root, args.native_dir, args.backend, args.embedded_python),
-                           verify_archive)
+        base.write_package(args.output, lambda root: stage(
+            root, args.native_dir, args.backend, args.embedded_python, args.proofread_archive), verify_archive)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Windows API packaging failed: {error}\n")
     print(f"Windows API package: {args.output.resolve()}")

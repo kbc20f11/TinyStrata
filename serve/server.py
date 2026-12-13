@@ -3537,6 +3537,8 @@ class Service:
         self.api_key = ""                              # when set, /v1/* needs it (Bearer or x-api-key)
         self.downloads = None                         # fixed-model installer; never accepts a client URL or path
         self.models = None                            # resident model selection; HTTP/network settings stay fixed
+        self.proofreader = None                       # only the explicit proofread API uses this CPU worker
+        self._proofread_load = threading.Lock()
         self.model_available = not isinstance(engine, UnavailableEngine)
         self.stopping = threading.Event()
         self.install_lock = threading.Lock()
@@ -3921,18 +3923,22 @@ class Service:
             return "unsupported"
         if not self.fifo.acquire(blocking=False):
             return "busy"
+        # A warm-up must not pin a second worker while its parent model is stopping.
+        self._proofread_load.acquire()
         try:
             with self.status_lock:
                 if self.status.get("busy") or self.status.get("queued"):
                     return "busy"
             if idle_for is not None and time.time() - (self.last_request_at or self.started_at) < idle_for:
                 return "busy"
+            helper = getattr(self, "proofreader", None)
+            cpu_stuck = helper is not None and not helper.unload()
             engine, vision = self.engine, self.vision
             workers = getattr(engine, "engines", (engine,))
             engine_running = engine.alive() or any(owns_live_process(worker) for worker in workers)
             vision_running = (owns_live_process(vision) or
                               (hasattr(vision, "alive") and vision.alive()))
-            if not engine_running and not vision_running:
+            if not engine_running and not vision_running and not cpu_stuck:
                 return "not loaded"
             engine_error = None
             try:
@@ -3949,10 +3955,13 @@ class Service:
                 raise
             if engine_error is not None:
                 raise engine_error
+            if cpu_stuck:
+                raise EngineStuck("CPU 清書プロセスを終了できませんでした。再度アンロードしてください。")
             print(f"[strata] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''}; "
                   "the next request loads it again", flush=True)
             return "unloaded"
         finally:
+            self._proofread_load.release()
             self.fifo.release()
 
     def start_idle_unload(self):
@@ -6211,6 +6220,13 @@ def make_handler(svc: Service):
 
         def _get(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path == "/v1/proofread":
+                if self._authorized():
+                    if svc.proofreader is None:
+                        self._json(404, {"error": {"message": "proofreading is not configured"}})
+                    else:
+                        self._json(200, svc.proofreader.status())
+                return
             if path == "/v1/model/expert-placement":
                 if self._authorized():
                     if getattr(svc, "backend", None) == "sycl":
@@ -6419,6 +6435,29 @@ def make_handler(svc: Service):
                 req = json.loads(self._body() or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path in ("/v1/proofread", "/v1/proofread/load", "/v1/proofread/unload"):
+                    helper = svc.proofreader
+                    if helper is None:
+                        self._json(404, {"error": {"message": "proofreading is not configured"}})
+                        return
+                    if req.get("model") != qwen4.MODEL:
+                        raise ValueError("proofreading requires " + qwen4.MODEL)
+                    if path == "/v1/proofread/unload":
+                        if not helper.unload():
+                            raise EngineStuck("CPU 清書プロセスを終了できませんでした。")
+                        self._json(200, helper.status())
+                    else:
+                        if svc.models is not None:
+                            svc.models.check_model(req)
+                        if path == "/v1/proofread/load":
+                            with svc._proofread_load:
+                                state = helper.load() if svc.loaded() else helper.status()
+                            self._json(200, state)
+                        else:
+                            cancel = threading.Event()
+                            self._watch_client(cancel)
+                            self._json(200, helper.clean(req, cancel.is_set))
+                    return
                 if path == "/v1/model/expert-placement":
                     if not self._own_page("Expert の配置変更"):
                         return
@@ -7745,14 +7784,20 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
     from serve.intel_gemma_mtp import wants_assistant
     vision_assets = wants_vision_assets(cfg)
     if cfg.get("arch") == qwen4.ARCH:
+        from serve import proofread_model
         from serve.model_download import FixedQwen4BundleDownloader
         from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_asset_ready, qwen4_projector_ready, qwen4_trunk_ready
         projector_ready = qwen4_projector_asset_ready if cfg.get("vision_mode") == "no" else qwen4_projector_ready
-        svc.downloads = FixedQwen4BundleDownloader(directory,
+        complete = qwen4_artifacts_ready(cfg, config_path) and (not vision_assets or projector_ready(cfg, config_path))
+        proofread = proofread_model.include_in_download(cfg)
+        if complete and proofread and not proofread_model.model_installed(config_path):
+            # Adding the CPU weights must never restart an active Qwen engine.
+            svc.downloads = proofread_model.ProofreadDownloader(directory)
+        else:
+            svc.downloads = FixedQwen4BundleDownloader(directory, proofread=proofread,
                     on_ready=lambda model, engram, projector=None: activate(model, projector, engram=engram),
                     vision=vision_assets, split_trunk=cfg.get("backend") == "sycl" and not qwen4_trunk_ready(cfg, config_path),
                     existing_paths=(existing,) if existing is not None else ())
-        complete = qwen4_artifacts_ready(cfg, config_path) and (not vision_assets or projector_ready(cfg, config_path))
         svc.downloads.configure_managed_repair(directory, incomplete=not complete)
     elif cfg.get("backend") == "sycl" and cfg.get("arch") == "gemma4" and wants_assistant(cfg) and vision_assets:
         projector = (cfg.get("vision") or {}).get("mmproj") or cfg.get("vision_mmproj")
@@ -8159,6 +8204,8 @@ def main() -> int:
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
     if a.engine == "tinystrata" and a.config:
+        from serve.proofread import Proofreader
+        svc.proofreader = Proofreader(a.config, svc.backend or "cuda")
         configure_model_downloads(svc, cfg, a.config)
         svc.models = ModelSwitcher(svc, cfg, a.config, sys.modules[__name__])
     httpd = serve(svc, host=a.host, port=a.port)

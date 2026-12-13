@@ -568,6 +568,7 @@ $("unload-btn").onclick = async () => {
   } finally {
     modelOp = null;
     if (lastMetrics) render(lastMetrics); else modelButton({});
+    syncComposerControls();
   }
 };
 
@@ -1187,6 +1188,14 @@ let modelDeleteTarget = null, modelDeleting = null, modelDeleteError = "";
 function modelIsSelectable(row) {
   return row.installed === true && row.management?.complete !== false;
 }
+// The catalog advertises the optional CPU companion only on supported Windows builds.
+function hasProofreadOption(row) {
+  return row?.id === "qwen4-35b-a3b" && health.backend !== "sycl" &&
+    typeof row.management?.proofread_installed === "boolean";
+}
+function needsProofreadModel(row) {
+  return hasProofreadOption(row) && modelIsSelectable(row) && !row.management.proofread_installed;
+}
 function chatNeedsModel() {
   // A managed catalog reports installation status even when its models are unloaded.
   return modelCatalog.length > 0 &&
@@ -1343,10 +1352,11 @@ function renderModelLibrary() {
     row.progress.setAttribute("aria-label", `${name}: ${state}`);
     const bytes = item?.installed ? management?.disk_bytes : management?.download_bytes;
     modelLibraryText(row.size, Number.isFinite(bytes) && bytes > 0 ? downloadSize(bytes) : "–");
-    row.download.hidden = !!item?.installed && management?.complete !== false && !transferring;
+    const addProofreader = needsProofreadModel(item);
+    row.download.hidden = !!item?.installed && management?.complete !== false && !transferring && !addProofreader;
     row.download.disabled = !item || !!modelDeleting || (!transferring && management?.can_download !== true);
     modelLibraryText(row.download, transferring ? tr("models.progress", "Progress") : item?.installed && management?.complete === false ? tr("models.repair", "Repair")
-      : flow?.stage === "cancelled" ? tr("models.resume", "Resume") : tr("models.download", "Download"));
+      : flow?.stage === "cancelled" ? tr("models.resume", "Resume") : addProofreader ? tr("model.proofreadAdd", "清書用を追加") : tr("models.download", "Download"));
     row.cancel.hidden = !transferring || flow.job?.can_cancel !== true;
     row.cancel.disabled = !!flow?.requestBusy || !!flow?.cancelRequested;
     modelLibraryText(row.cancel, tr("cancel", "Cancel"));
@@ -1523,9 +1533,61 @@ function syncComposerControls() {
   $("s-images-toggle").hidden = !available;
   images.checked = imageTogglePending ?? (health.vision_enabled === true);
   images.disabled = !available || locked || !!modelDeleting;
+  syncProofreadControl(locked || !!modelDeleting);
   syncComposerInput();
   syncChatModelGate();
 }
+let proofreadWanted = false, proofreadFailed = false, proofreadQueue = Promise.resolve();
+function requestProofreadWarmup(wanted) {
+  if (wanted === proofreadWanted) return;
+  proofreadWanted = wanted;
+  proofreadFailed = false;
+  // The load endpoint starts a worker asynchronously. Serialize only the short
+  // control requests so that a late load can never overtake the user's unload.
+  proofreadQueue = proofreadQueue.then(async () => {
+    if (wanted && !proofreadWanted) return;
+    try {
+      const result = await modelControl(wanted ? "v1/proofread/load" : "v1/proofread/unload",
+        {method: "POST", body: JSON.stringify({model: "qwen4-35b-a3b"})});
+      if (wanted && proofreadWanted) proofreadFailed = ["failed", "unavailable"].includes(result.status);
+    } catch (_) {
+      if (wanted && proofreadWanted) proofreadFailed = true;
+    }
+  });
+}
+function proofreadRow() {
+  const row = modelCatalog.find((item) => item.id === health.model);
+  return hasProofreadOption(row) && modelIsSelectable(row) ? row : null;
+}
+function syncProofreadControl(locked) {
+  const row = proofreadRow(), label = $("s-proofread-toggle"), input = $("s-proofread");
+  const enabled = !!row?.management.proofread_installed && settings.proofread !== false;
+  const live = lastMetrics?.live?.state;
+  const loaded = live ? live !== "unloaded" : health.loaded === true;
+  const reloading = modelSwitching || resourceOperation === "vision" || resourceOperation === "placement";
+  requestProofreadWarmup(enabled && !reloading && !modelOp && loaded);
+  if (label.hidden !== !row) label.hidden = !row;
+  if (input.checked !== enabled) input.checked = enabled;
+  const disabled = !row || locked || (needsProofreadModel(row) && !row.management.can_download);
+  if (input.disabled !== disabled) input.disabled = disabled;
+  const title = needsProofreadModel(row) ? tr("model.proofreadMissing", "清書用モデルを追加します。")
+    : proofreadFailed ? tr("model.proofreadFailed", "清書用モデルを準備できませんでした。")
+    : tr("model.proofreadHint", "温度0.1で生成後、CPUで日本語の回答を整えます。");
+  if (label.title !== title) label.title = title;
+  $("proofread-temperature").hidden = !enabled;
+}
+$("s-proofread").onchange = () => {
+  const row = proofreadRow(), checked = $("s-proofread").checked;
+  if (!row || modelOperationBusy() || modelDeleting) { syncComposerControls(); return; }
+  if (needsProofreadModel(row)) {
+    syncComposerControls();
+    if (row.management.can_download) openModelDownload(row.id);
+    return;
+  }
+  settings = {...settings, proofread: checked};
+  if (!saveModelSettings()) toast("warn", tr("settings.saveFailed", "Could not save settings"));
+  syncComposerControls();
+};
 async function modelControl(path, options = {}) {
   const r = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(15000),
     ...options, headers: headers(options.body != null)});
@@ -1591,8 +1653,10 @@ function renderModelDownload() {
   renderModelLibrary();
   const flow = modelDownloads.get(modelDownloadDialogTarget);
   if (!flow) return;
-  const name = modelNames[flow.target] || flow.target;
   const state = flow.stage, job = flow.job || {};
+  const row = modelCatalog.find((item) => item.id === flow.target);
+  const companionOnly = job.proofread_only === true || (!flow.job && needsProofreadModel(row));
+  const name = companionOnly ? tr("model.proofreadName", "Qwen4の清書用モデル") : modelNames[flow.target] || flow.target;
   const title = {
     downloading: ["model.downloadTitleActive", "Downloading {model}"],
     verifying: ["model.downloadTitleVerifying", "Verifying {model} files"],
@@ -1603,13 +1667,16 @@ function renderModelDownload() {
     done: ["model.downloadTitleComplete", "{model} download complete"]
   }[state] || ["model.downloadTitle", "{model} download"];
   $("model-download-title").textContent = tr(...title, {model: name});
-  const description = state === "confirm" ? tr("model.downloadConfirm",
-    "Download {model}?", {model: name})
+  const description = state === "confirm" ? (companionOnly ? tr("model.proofreadConfirm", "Gemma 4 E2B（{size}）を追加しますか？",
+    {size: downloadSize(job.total_bytes || row.management.proofread_bytes).replace(" ", "\u00a0")})
+    : tr("model.downloadConfirm", "Download {model}?", {model: name}))
     : downloadIsActive(flow) && !flow.cancelRequested ? tr("model.downloadBackground",
       "The download continues in the background. Check progress under Models.") : "";
+  const bundled = state === "confirm" && !companionOnly && hasProofreadOption(row) && !row.management.proofread_installed;
   $("model-download-description").textContent = description +
-    (state === "confirm" && Number.isFinite(job.total_bytes) && job.total_bytes > 0
-      ? " " + tr("model.downloadSize", "Download size: {size}", {size: downloadSize(job.total_bytes)}) : "");
+    (bundled ? " " + tr("model.proofreadIncluded", "清書用モデル（{size}）も含まれます。", {size: downloadSize(row.management.proofread_bytes)}) : "") +
+    (state === "confirm" && !companionOnly && Number.isFinite(job.total_bytes) && job.total_bytes > 0
+      ? "\n" + tr("model.downloadSize", "Download size: {size}", {size: downloadSize(job.total_bytes)}) : "");
   $("model-download-description").hidden = !$("model-download-description").textContent;
   const status = {
     confirm: ["model.downloadChecking", "Checking status"],
@@ -1783,7 +1850,7 @@ async function cancelModelDownload(flow) {
 }
 async function openModelDownload(target, knownJob = null) {
   const previous = modelDownloads.get(target);
-  const incomplete = modelCatalog.some((row) => row.id === target && row.management?.complete === false);
+  const incomplete = modelCatalog.some((row) => row.id === target && (row.management?.complete === false || needsProofreadModel(row)));
   if (incomplete && previous && ["ready", "waiting", "done"].includes(previous.stage)) {
     clearTimeout(previous.timer);
     modelDownloads.delete(target);
@@ -1990,6 +2057,7 @@ const terminalWords = {
   "preparing": "Preparing the reply",
   "reading": "Reading the prompt",
   "thinking": "Thinking",
+  "proofreading": "日本語の回答を確認しています",
   "stopped": "Stopped",
   "interrupted": "Interrupted",
   "error": "Request failed",
@@ -2066,8 +2134,8 @@ function terminalFinalStats(stats, usage, timings) {
   if (timings && terminalNumber(timings.predicted_per_second)) {
     out.decodeRate = timings.predicted_per_second;
     out.rateSource = "native";
-  } else if (out.finalCount && terminalNumber(out.firstTokenMs) && out.elapsedMs - out.firstTokenMs > 250) {
-    out.decodeRate = out.generated / ((out.elapsedMs - out.firstTokenMs) / 1000);
+  } else if (out.finalCount && terminalNumber(out.firstTokenMs) && out.elapsedMs - out.firstTokenMs - (out.proofreadMs || 0) > 250) {
+    out.decodeRate = out.generated / ((out.elapsedMs - out.firstTokenMs - (out.proofreadMs || 0)) / 1000);
     out.rateSource = "client";
   }
   return out;
@@ -2154,6 +2222,8 @@ function renderTerminalStats(el, m, streaming) {
   phase._clockPrefix = null;
   if (active && m.compacting) {
     status = tr("context.compacting", "Summarizing earlier conversation…");
+  } else if (active && busy.outputPhase === "proofreading") {
+    status = terminalWord("proofreading");
   } else if (active && !terminalNumber(s.firstTokenMs) && !s.roundGenerating) {
     status = terminalWord(s.promptProgress ? "reading" : "preparing");
     const p = s.promptProgress;
@@ -3246,6 +3316,44 @@ async function send(payload, targetChat = chat) {
   }
   return generateReply(targetChat);
 }
+// Only the last prose segment may change. Tool argument/result blocks, their
+// existing offsets and the model's reasoning never enter the cleanup request.
+async function proofreadCompletedAnswer(owner) {
+  const {controller, msg: m, messages: rows} = owner;
+  const user = rows.at(-2);
+  if (owner.cut || controller.signal.aborted || rows.at(-1) !== m || user?.role !== "user" ||
+      (m.tools || []).some(t => t.state === "writing" || t.state === "running")) return;
+  const query = user.text || "", original = m.text;
+  const at = m.tools?.at(-1)?.at || 0, text = original.slice(at);
+  if (!query.trim() || !/[ぁ-ゖァ-ヺ]/u.test(text) || text.length > 131072 || query.length > 131072 ||
+      /JSON|YAML|XML|CSV|TSV/i.test(query) ||
+      /翻訳|英訳|和訳|訳して|訳せ|訳す|原文のまま|逐語|(?:英語|英文|中国語|韓国語|外国語|簡体字|繁体字|[ァ-ヺー]{1,32}語)\s*(?:に|で|へ|表記|版|併記|のみ|の(?:まま|文章|回答|返事|文書|表現|出力)|も|と日本語|を(?:併記|含め|使って|残))|\b(?:translate|translation|verbatim|in(?:to)?\s+(?:english|chinese|korean|french|german|spanish))\b/i.test(query) ||
+      /^\s*(?:[\[{"]|<tool_call>|<think>|\x60{3}(?:json|jsonl)\b)/i.test(text)) return;
+  const sources = rows.filter(row => row.role === "user").flatMap(row =>
+    (row.files || []).flatMap(file => [file.name, file.text]).filter(value => typeof value === "string" && value));
+  if (sources.length > 256 || sources.reduce((n, value) => n + value.length, 0) > 2000000) return;
+  // Keep a usable answer if the app closes while the CPU worker is running.
+  saveChat(owner.chat);
+  owner.outputPhase = "proofreading";
+  refreshTerminalStats();
+  const started = performance.now();
+  try {
+    // A message can trigger a lazy model load and finish before the next poll.
+    if (!proofreadWanted && proofreadRow()?.management.proofread_installed && settings.proofread !== false)
+      requestProofreadWarmup(true);
+    await proofreadQueue;
+    // Preloading is best effort. This endpoint also starts a cold worker.
+    if (controller.signal.aborted || !proofreadWanted) return;
+    const result = await modelControl("v1/proofread", {method: "POST",
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]),
+      body: JSON.stringify({model: m.model, text, query, sources})});
+    if (controller.signal.aborted || !proofreadWanted || busy !== owner || rows.at(-1) !== m || original !== m.text) return;
+    proofreadFailed = ["failed", "unavailable"].includes(result.status);
+    if (result.status === "changed" && result.changed === true && typeof result.text === "string" && result.text.trim())
+      m.text = original.slice(0, at) + result.text;
+  } catch (_) { /* An unavailable helper or a cancellation leaves the completed answer intact. */ }
+  finally { m.stats.proofreadMs = performance.now() - started; }
+}
 // an answer for the messages as they are: the last one is a user turn
 async function generateReply(targetChat = chat) {
   if (busy || modelSwitching || resourceOperation || activeModelNeedsDownload()) return;
@@ -3272,6 +3380,8 @@ async function generateReply(targetChat = chat) {
   paintLive();
 
   const model = health.model, serialize = apiMessageSerializer(model);
+  const proofread = model === "qwen4-35b-a3b" && owner.settings.proofread !== false &&
+    proofreadRow()?.management.proofread_installed === true;
   const body = {model, messages: serialize(owner.messages.filter((row) => row !== m)), stream: true, return_progress: true, return_live_stats: true,
                 ...thinkingPayload()};
   if (!samplingUntouched(settings)) {
@@ -3287,7 +3397,7 @@ async function generateReply(targetChat = chat) {
   let citationCatalog = null;
   const completedRounds = [];
   let firstAt = null, thinkStart = null, usage = null, timings = null, frame = 0;
-  let finishWithoutTools = false;
+  let finishWithoutTools = false, completedAnswer = false;
   const paint = () => { frame = 0; const target = currentElement(); if (target) { updateAssistant(target, m, true); scrollDown(); } };
   try {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
@@ -3311,11 +3421,14 @@ async function generateReply(targetChat = chat) {
     body.messages = prepared.messages;
     const calls = new Map();
     const roundBase = Math.max(0, ...(m.tools || []).map((tool) => tool.round || 0)) + 1;
-    let roundUsage = null, roundTimings = null, finishReason = null, streamComplete = false;
+    let roundUsage = null, roundTimings = null, finishReason = null, streamComplete = false, streamValid = true;
     const cumulative = StrataLocalTools.combined(completedRounds);
     terminalBeginRound(m.stats, round, cumulative.usage?.completion_tokens ?? cumulative.timings?.predicted_n ?? 0);
     busy.outputPhase = "preparing";
-    const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
+    // The low temperature belongs only to this UI turn. Never persist it as a
+    // model preference or publish it through the shared API defaults.
+    const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true),
+                                                   body: JSON.stringify(proofread ? {...body, temperature: 0.1} : body),
                                                    signal: controller.signal});
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
@@ -3337,7 +3450,7 @@ async function generateReply(targetChat = chat) {
         const data = line.slice(5).trim();
         if (data === "[DONE]") { streamComplete = true; continue; }
         let j;
-        try { j = JSON.parse(data); } catch (e) { continue; }
+        try { j = JSON.parse(data); } catch (e) { streamValid = false; continue; }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) roundUsage = j.usage;
         if (j.timings) roundTimings = j.timings;
@@ -3387,6 +3500,7 @@ async function generateReply(targetChat = chat) {
     ({usage, timings} = StrataLocalTools.combined(completedRounds));
     if (usage) m.stats.generated = usage.completion_tokens;
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    completedAnswer = streamComplete && streamValid && finishReason === "stop" && !calls.size;
     if (!streamComplete || finalRound) break;
     if (m.limit) {
       saveChat(owner.chat);
@@ -3423,6 +3537,7 @@ async function generateReply(targetChat = chat) {
     if (reason === "repeated_failure") m.localToolRepeatedFailure = true;
     finishWithoutTools = Boolean(reason);
    }
+   if (proofread && completedAnswer) await proofreadCompletedAnswer(owner);
   } catch (e) {
     controller.abort();                             // Also stop a stream rejected by local parser validation.
     if (e.name === "AbortError") m.stopped = true;

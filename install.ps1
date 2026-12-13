@@ -7,7 +7,7 @@ Run with: irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/
 Uses local sources when available, otherwise downloads them from GitHub.
 The API loads the selected model if it is already installed. Use -DownloadModel
 to install it as part of API-only setup.
-Other downloads use official Python, NVIDIA, AMD and Microsoft endpoints.
+Other downloads use official Python, NVIDIA, AMD, llama.cpp and Microsoft endpoints.
 The selected GPU driver must already be installed. AMD builds use the private
 pinned ROCm 10.2.0a20260930 SDK (HIP 7.17) by default; -HipDirectory selects a
 custom SDK. No persistent PATH or execution policy changes are made. Runtime
@@ -3161,6 +3161,15 @@ function Invoke-TinyStrataInstaller {
                 $python = Initialize-TinyStrataPython -WorkRoot $workRoot -SourceRoot $sourceRoot -CacheRoot $cacheRoot -Transaction $pythonTransaction -Qwen4
             }
             Write-Host "AMD HIP SDK: $hipRoot ($hipArchs); automatic KV selection."
+        }
+        # Source installs keep this separate from the fingerprinted source tree.
+        # The Windows ZIP already ships it. Never fetch weights during setup.
+        $proofreadInstaller = Join-Path $sourceRoot 'serve\proofread_runtime.py'
+        if ($qwen4Build -and $selectedBackend -in @('cuda','hip') -and (Test-Path -LiteralPath $proofreadInstaller -PathType Leaf)) {
+            & $python -I -B $proofreadInstaller --install
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning 'Qwen4 Japanese proofreading is unavailable. Chat will keep the original reply. Retry setup to install the CPU helper.'
+            }
         }
         if ($selectedBackend -eq 'sycl') {
             $intelHelper = Join-Path $sourceRoot 'cmake\install-intel-runtime.ps1'

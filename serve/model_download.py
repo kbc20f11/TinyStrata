@@ -800,10 +800,10 @@ class FixedModelBundleDownloader(FixedModelDownloader):
 
 
 class FixedQwen4BundleDownloader(FixedModelBundleDownloader):
-    """Verify the trunk and Engram, and the matching projector when enabled."""
+    """Verify both shards, optional projector and optional CPU proofreader."""
 
     def __init__(self, directory: Path, on_ready=None, existing_paths: Iterable[Path] = (), *,
-                 vision: bool = False, split_trunk: bool = False, **transfer_options):
+                 vision: bool = False, split_trunk: bool = False, proofread: bool = False, **transfer_options):
         transfer_options.setdefault("_reserve_bytes", QWEN4_PACK_RESERVE_BYTES +
                                     (FIXED_QWEN4_MODEL.size if split_trunk else 0))
         super().__init__(directory, on_ready=on_ready, existing_paths=existing_paths,
@@ -811,6 +811,12 @@ class FixedQwen4BundleDownloader(FixedModelBundleDownloader):
         self.vision = vision
         if vision:
             self._assets += (FixedModelDownloader(directory, _manifest=FIXED_QWEN4_PROJECTOR, **transfer_options),)
+        if proofread:
+            from serve.proofread_model import ProofreadDownloader
+            self._assets += (ProofreadDownloader(directory, **transfer_options),)
+            if on_ready is not None:
+                # This is an independent CPU model, never a Qwen projector or drafter.
+                self._bundle_ready = lambda *paths: on_ready(*paths[:-1])
 
 
 class FixedGemma4BundleDownloader(FixedModelBundleDownloader):

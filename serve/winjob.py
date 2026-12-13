@@ -87,11 +87,11 @@ else:
 CREATE_SUSPENDED = 0x00000004
 
 
-def start_contained(args, **kw):
+def start_contained(args, *, require_job=False, **kw):
     """Start a server-owned child inside its Windows job before it can spawn descendants.
 
     Assigning an already running MCP wrapper leaves its early children outside the job. Start suspended, assign,
-    then resume, retaining every caller flag and pipe. A refused assignment keeps the existing uncontained fallback;
+    then resume, retaining every caller flag and pipe. Unless require_job is set a refused assignment permits fallback;
     a failure to resume ends the child before propagating the error. Other platforms retain plain Popen behaviour.
     """
     if os.name != "nt":
@@ -100,7 +100,8 @@ def start_contained(args, **kw):
     proc = subprocess.Popen(args, **kw)
     real = isinstance(proc, _REAL_POPEN)
     try:
-        contain(proc)
+        if not contain(proc) and require_job:
+            raise OSError("Windows could not attach the worker to the server job")
         pid = getattr(proc, "pid", None)
         resumed = isinstance(pid, int) and pid > 0 and _resume(pid)
         if real and not resumed:

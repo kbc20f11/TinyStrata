@@ -994,6 +994,8 @@ class ModelSwitcher:
                     with self._lock:
                         downloads = old_downloads if vision is not None else self._downloader(target)
                     self._set_phase('unloading')
+                    if target != self.active_id and getattr(svc, 'proofreader', None) is not None:
+                        svc.proofreader.unload()
                     released = True  # Even a partial unload must restore the old process.
                     if hasattr(old_engine, 'unload'):
                         old_engine.unload()
@@ -1100,19 +1102,32 @@ class ModelSwitcher:
                     self._state, self._phase = 'ready', 'ready'
                     self._finished = time.time()
 
-    def _downloader(self, model):
+    def _downloader(self, model, *, management=None):
+        from serve import proofread_model
         from serve.model_download import (FixedGemma4BundleDownloader, FixedModelBundleDownloader, FixedModelDownloader,
                                           FixedQwen4BundleDownloader,
                                           manifest_for_arch, projector_for_arch)
         current = self._downloads.get(model)
-        if current is not None and not isinstance(current, FixedQwen4BundleDownloader):
+        qwen_jobs = (FixedQwen4BundleDownloader, proofread_model.ProofreadDownloader)
+        if current is not None and (not isinstance(current, qwen_jobs) or current.running):
             return current
         from serve.model_setup import model_path, prepare_qwen4_artifacts
         profile = self.profiles.get(model)
         cfg = profile.config
         vision_assets = wants_vision_assets(cfg)
+        addon = isinstance(current, proofread_model.ProofreadDownloader)
+        if addon and (management is None or management['complete']):
+            return current
+        if management and management['complete'] and management.get('proofread_installed') is False:
+            # Existing users add just the missing CPU weights. No Qwen hash
+            # pass, re-packing, switch or reload when the language model is ready.
+            if current is not None:
+                current.close()
+            manager = proofread_model.ProofreadDownloader(cfg['download_dir'])
+            self._downloads[model] = manager
+            return manager
         if current is not None:
-            if current.running or current.vision == vision_assets:
+            if not addon and current.vision == vision_assets:
                 return current
             current.close()
         self._validate_intel_runtime(model)
@@ -1139,6 +1154,7 @@ class ModelSwitcher:
         if profile.arch == 'qwen4exp':
             from serve.model_setup import qwen4_trunk_ready
             manager = FixedQwen4BundleDownloader(directory, on_ready=prepared_qwen4, vision=vision_assets,
+                                                proofread=proofread_model.include_in_download(cfg),
                                                 split_trunk=cfg.get('backend') == 'sycl' and not qwen4_trunk_ready(cfg, profile.path),
                                                 existing_paths=(existing,) if existing is not None else ())
         elif cfg.get('backend') == 'sycl' and profile.arch == 'gemma4' and wants_assistant(cfg) and vision_assets:
@@ -1193,6 +1209,7 @@ class ModelSwitcher:
         return manager
 
     def download(self, model=None, *, start=False, cancel=False):
+        from serve.model_download import FixedModelDownloader
         with self._lock:
             self._open()
             target = self.profiles.resolve(model) if model is not None else self.active_id
@@ -1204,16 +1221,18 @@ class ModelSwitcher:
                 # file job at a time without taking the inference FIFO.
                 if any(name != target and self._download_active(name) for name in self._downloads):
                     raise ModelControlError(409, 'another model download is running; wait for it first')
-            manager = self._downloader(target)
             profile = self.profiles.get(target)
-            if (self._intel or profile.arch == 'qwen4exp') and not manager.running:
-                from serve.model_download import FixedModelDownloader
+            management = None
+            if (self._intel or profile.arch == 'qwen4exp') and not self._download_active(target):
                 from serve.model_library import inventory
-                if isinstance(manager, FixedModelDownloader):
-                    management = inventory(profile, ()).management
-                    managed = management['source'] == 'managed' and management['delete_reason'] != 'unsafe_path'
-                    directory = profile.path.parent.resolve() / 'model-files' if managed else None
-                    manager.configure_managed_repair(directory, incomplete=managed and not management['complete'])
+                management = inventory(profile, ()).management
+                if start and not self._intel and management['delete_reason'] == 'unsafe_path':
+                    raise ModelControlError(400, 'model files contain an unsafe or unreadable path')
+            manager = self._downloader(target, management=management)
+            if management and isinstance(manager, FixedModelDownloader) and not manager.running:
+                managed = management['source'] == 'managed' and management['delete_reason'] != 'unsafe_path'
+                directory = profile.path.parent.resolve() / 'model-files' if managed else None
+                manager.configure_managed_repair(directory, incomplete=managed and management['can_download'])
             result = manager.cancel() if cancel else manager.start() if start else manager.status()
             return {**result, 'model_id': target, 'active': target == self.active_id}
 
@@ -1225,6 +1244,8 @@ class ModelSwitcher:
             worker = self._worker
         # Never join a download while holding the generation FIFO: its active
         # callback may itself be waiting to acquire that FIFO.
+        if getattr(self.svc, 'proofreader', None) is not None:
+            self.svc.proofreader.unload()
         for manager in managers:
             manager.close()
         if worker is not None and worker is not threading.current_thread():

@@ -53,6 +53,16 @@ function Get-PackageDefines {
             $package = Read-ZipMetadata $archive 'package-runtime.json'
             if ($package.schema -ne 1 -or $package.backend -ne $Backend) { throw "Expected a $Backend package." }
         }
+        # New installers must not silently reuse an older CUDA/HIP API ZIP
+        # with no local proofreader. Existing installed versions can upgrade.
+        if ($Backend -in @('cuda','hip')) {
+            foreach ($file in @('serve/proofread_runtime.py','proofread-cpu/llama-server.exe',
+                                'proofread-cpu/NOTICE.txt','proofread-cpu/LICENSE-LLVM-OpenMP')) {
+                if (-not $archive.GetEntry("TinyStrata/$file")) {
+                    throw "Rebuild the $Backend API ZIP with the Qwen4 CPU proofreader. Missing $file."
+                }
+            }
+        }
         if ($RequiredEngineCommit -and $Backend -in @('cuda','hip')) {
             $receipt = if ($Backend -eq 'hip') { Read-ZipMetadata $archive 'hip-build.json' } else { $package }
             $version = Read-ZipMetadata $archive 'VERSION.json'

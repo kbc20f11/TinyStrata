@@ -2,7 +2,7 @@
 // values as the fallback for models the user has not customized yet.
 (function (root) {
   "use strict";
-  const localKeys = ["temperature", "top_p", "top_k", "samplingMode", "thinkingBudget", "max", "seed"];
+  const localKeys = ["temperature", "top_p", "top_k", "samplingMode", "thinkingBudget", "max", "seed", "proofread"];
   function pick(source, keys) {
     return Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
   }

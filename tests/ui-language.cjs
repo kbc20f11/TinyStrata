@@ -22,7 +22,8 @@ async function checkMessages() {
   await ctx.loadJapaneseMessages();
   assert.equal(ctx.tr('chat.you', 'You'), 'あなた');
   assert.equal(ctx.tr('hist.hidden', null, {n:3}), '3 件のメッセージを非表示');
-  assert.equal(ctx.tr('model.downloadTitle', null, {model:'$&'}), '$& のダウンロード');
+  assert.equal(ctx.tr('model.downloadTitle', null, {model:'$&'}), '$&のダウンロード');
+  assert.match(ctx.tr('model.proofreadConfirm', null, {size:'3.35 GB'}), /Gemma 4 E2B（3\.35 GB）/);
   assert.equal(ctx.tr('does.not.exist', 'English'), '不明');
   for (const model of MODELS) {
     assert.match(ctx.tr(model.descriptionKey), /[ぁ-んァ-ン一-龠]/);
