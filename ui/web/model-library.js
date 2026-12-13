@@ -5,6 +5,8 @@
   const definitions = [
     ["qwen3.6-35b-a3b", "Qwen3.6 35B-A3B", "Qwen", "qwen",
       "一番汎用性が高い、TinyStrataのデフォルトモデル"],
+    ["qwen4-35b-a3b", "Qwen4 35B-A3B", "Qwen", "qwen4",
+      "現時点の最強モデル、高度な推論や長文の読み取りに", {icon: "qwen", catalogOnly: true}],
     ["gemma-4-26b-a4b-it", "Gemma 4 26B-A4B", "Google", "gemma",
       "温かみのある会話、自然な語の出力"],
     ["lfm2.5-24b-a2b", "LFM2.5 24B-A2B", "Liquid AI", "lfm",
@@ -15,8 +17,6 @@
       "プログラミングの質問に特化"],
     ["inkling-2-mini", "Inkling 2 Mini", "Thinking Machines Lab", "inkling",
       "ループ構造による性能向上"],
-    ["qwen4-35b-a3b", "Qwen4 35B-A3B", "Qwen", "qwen4",
-      "高度な推論や長文の読み取りに", {icon: "qwen", catalogOnly: true}],
   ];
   const iconSources = {qwen: "web/model-logos/qwen.png", gemma: "web/model-logos/gemma.svg",
     lfm: "web/model-logos/liquid.png", clover: "web/model-logos/diffuspace.jpg", tiel: "web/model-icons.svg",

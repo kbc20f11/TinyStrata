@@ -1345,7 +1345,7 @@ function modelLibraryRow(id) {
   row.download.onclick = () => openModelDownload(id);
   row.cancel.onclick = () => cancelModelDownload(modelDownloads.get(id));
   row.remove.onclick = () => openModelDelete(id);
-  list._modelRows.set(id, row); list.appendChild(el); return row;
+  list._modelRows.set(id, row); return row;
 }
 function renderModelLibrary() {
   const list = $("model-library-list");
@@ -1353,10 +1353,11 @@ function renderModelLibrary() {
   const metadata = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.MODELS : [];
   const catalogIds = new Set(modelCatalog.map((item) => item.id));
   const ids = [...new Set([...metadata.filter((item) => !item.catalogOnly || catalogIds.has(item.id)).map((item) => item.id), ...catalogIds])];
-  for (const id of ids) {
+  for (const [index, id] of ids.entries()) {
     const item = modelCatalog.find((value) => value.id === id), management = item?.management;
     const info = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.describe(id) : null;
     const row = modelLibraryRow(id), flow = modelDownloads.get(id);
+    if (list.children[index] !== row.el) list.insertBefore(row.el, list.children[index] || null);
     const active = libraryActiveModelId() === id, transferring = flow && downloadIsActive(flow);
     const name = info?.name || modelNames[id] || id;
     modelLibraryText(row.name, name);

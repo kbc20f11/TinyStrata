@@ -448,6 +448,8 @@ async function proofreadControls(){
   management:{source:'managed',complete:false,can_download:true,download_bytes:28735222048}});
  qwen4.t.library();qwen4.t.controls();
  const qwen4Row=qwen4Rows._modelRows.get(QWEN4);
+ assert.deepStrictEqual(qwen4Rows.children.map(row=>row.dataset.model),[IDS[0],QWEN4,...IDS.slice(1)]);
+ ok(qwen4Row.description.textContent==='現時点の最強モデル、高度な推論や長文の読み取りに','Qwen4 introduction');
  ok(qwen4Row.name.textContent==='Qwen4 35B-A3B'&&qwen4Row.image.getAttribute('src')==='web/model-logos/qwen.png'&&!qwen4Row.download.disabled,'Qwen4 has its own entry with the existing Qwen icon');
  ok(!qwen4.element('composer-model').options.some(option=>option.value===QWEN4),'Qwen4 cannot be picked until its managed files are complete');
  qwen4.t.install(QWEN4);qwen4.t.library();qwen4.t.controls();
