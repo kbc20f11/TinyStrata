@@ -249,17 +249,35 @@ class Contracts(unittest.TestCase):
     n['verify_connection_settings']('original','active',owner)
    self.assertNotIn(str(before),str(raised.exception));self.assertNotIn(str(after),str(raised.exception))
    owner.environ.assert_not_called()
+ def test_probe_never_sends_credentials_and_managed_calls_use_only_the_first_tinystrata_key(self):
+  for env,configured,expected in (
+      ({},None,None),({},' saved , backup ','saved'),({},[' saved,one ','backup'],'saved,one'),
+      ({'TINYSTRATA_API_KEY':' own , second '},'saved','own')):
+   with self.subTest(configured=configured),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'foreign',**env},clear=True),mock.patch.dict(n,read=lambda p:{'api_key':configured}),mock.patch.object(n['http'].client,'HTTPConnection') as cls:
+    c=cls.return_value
+    c.getresponse.return_value.status=200;c.getresponse.return_value.read.return_value=b'{}'
+    for path,profile in (('/local-ui-health',None),('/health',None),('/health','profile'),('/v1/models','profile'),('/load','profile')):
+     n['request'](19191,path,profile,'POST' if path=='/load' else 'GET')
+     header=c.request.call_args.args[3].get('Authorization')
+     self.assertEqual(header,'Bearer '+expected if expected and path in ('/v1/models','/load') else None)
+ def test_upstream_key_does_not_block_updates_or_silently_disable_old_authentication(self):
+  with mock.patch.dict(n,read=lambda p:{}),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'foreign'},clear=True):
+   owner=mock.Mock(environ=lambda:{'STRATA_API_KEY':'old'})
+   n['verify_connection_settings']('original','active',owner,False)
+   with self.assertRaisesRegex(RuntimeError,'requires authentication') as error:
+    n['verify_connection_settings']('original','active',owner,True)
+   self.assertNotIn('foreign',str(error.exception));self.assertNotIn('old',str(error.exception))
  def test_empty_profile_auth_and_equivalent_config_backed_environment_are_preserved(self):
   for before,after in (({}, {'api_key':''}),({'api_key':None},{'api_key':[]})):
-   with self.subTest(before=before,after=after),mock.patch.dict(n,read=lambda p:before if p=='original' else after),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'','STRATA_ALLOWED_HOSTS':''}):
+   with self.subTest(before=before,after=after),mock.patch.dict(n,read=lambda p:before if p=='original' else after),mock.patch.dict(n['os'].environ,{},clear=True):
     n['verify_connection_settings']('original','active',mock.Mock(environ=lambda:{}))
   cfg={'api_key':'same-secret','allowed_hosts':['safe.local']}
-  with mock.patch.dict(n,read=lambda p:cfg),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'','STRATA_ALLOWED_HOSTS':''}):
-   n['verify_connection_settings']('original','active',mock.Mock(environ=lambda:{'STRATA_API_KEY':'same-secret','STRATA_ALLOWED_HOSTS':'safe.local'}))
+  with mock.patch.dict(n,read=lambda p:cfg),mock.patch.dict(n['os'].environ,{},clear=True):
+   n['verify_connection_settings']('original','active',mock.Mock(environ=lambda:{'TINYSTRATA_API_KEY':'same-secret','STRATA_ALLOWED_HOSTS':'safe.local'}),True)
  def test_different_inherited_connection_settings_are_refused_without_secret_values(self):
   cfg={'api_key':'profile-secret','allowed_hosts':['safe.local']}
-  for environment in ({'STRATA_API_KEY':'inherited-secret'}, {'STRATA_ALLOWED_HOSTS':'extra.local'}):
-   with self.subTest(environment=environment),mock.patch.dict(n,read=lambda p:cfg),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'','STRATA_ALLOWED_HOSTS':''}),self.assertRaisesRegex(RuntimeError,'different inherited connection settings') as raised:
+  for environment in ({'TINYSTRATA_API_KEY':'inherited-secret'}, {'STRATA_ALLOWED_HOSTS':'extra.local'}):
+   with self.subTest(environment=environment),mock.patch.dict(n,read=lambda p:cfg),mock.patch.dict(n['os'].environ,{},clear=True),self.assertRaisesRegex(RuntimeError,'different inherited connection settings') as raised:
     n['verify_connection_settings']('original','active',mock.Mock(environ=lambda:environment))
    for value in environment.values():self.assertNotIn(value,str(raised.exception))
 unittest.main(argv=[sys.argv[0]])

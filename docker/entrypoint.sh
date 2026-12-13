@@ -7,6 +7,8 @@ cd /opt/tinystrata
 
 for arg in "$@"; do
   case "$arg" in -h|--help|--configure-only) exec python -B run.py "$@" ;; esac
+  # run.py persists the explicit key. Keep it authoritative for this launch.
+  case "$arg" in --api-key|--api-key=*) unset TINYSTRATA_API_KEY ;; esac
 done
 
 # Inside a container the API must listen on all interfaces; limit exposure where the port is published.

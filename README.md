@@ -502,6 +502,14 @@ Qwen3.6 は[公式の思考モード・一般用途の推奨値](https://hugging
 
 API は、デフォルトで `http://127.0.0.1:18080` で待ち受けます。別のポートを使うには、インストール先の TinyStrata フォルダで `run-api.bat --port 18081` を実行してください。
 
+### API キー
+
+この PC 内だけで使う場合、初期設定ではキーは不要です。本家 Strata の `STRATA_API_KEY` は TinyStrata の認証に使いません。TinyStrata でも認証が必要な場合は、専用の環境変数 `TINYSTRATA_API_KEY` または設定ファイルの `api_key` を指定して再起動してください。旧版で本家のキーだけを利用して LAN に公開していた場合は、更新前に専用キーを設定してください。意図せず認証が外れるおそれがある場合は起動や更新を中止します。
+
+キーの優先順は起動引数 `--api-key`、`TINYSTRATA_API_KEY`、保存済みの `api_key` です。`run.py` の `--api-key` は設定ファイルに保存されます。専用の環境変数は保存されません。UI を使う場合は「設定 → 接続」の API キー欄に同じキーを入力してください。外部クライアントは `Authorization: Bearer <キー>` または `x-api-key` ヘッダーで送信できます。
+
+### モデルの取得
+
 CUDA・HIP 版の Qwen と Clover では `run-api.bat --vision gpu` で GPU（新規構成の既定）、`--vision cpu` で CPU による画像処理を選べます。`--vision no` は画像を無効にし、`--vision-tokens N` は画像トークン数の上限（既定 4096）を指定します。選択は保存され、次回以降は省略しても維持されます。
 
 API はモデルファイルをインストールする前でも起動できます。Qwen を選択している場合、`POST /v1/model/download` に空の JSON ボディ（`{}`）を指定すると、固定の [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS 言語モデル](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf)（MTP の重みを含む 14.1 GB）と、その[ビジョンプロジェクタ](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf)（0.9 GB）、合計約 **15.0 GB** をダウンロードします。両方のファイルの SHA-256 チェックサムを検証し、トークナイザーを抽出して読み込みます。`GET /v1/model/download` で進捗を確認でき、中断したダウンロードは再開できます。ダウンロードを繰り返し要求した場合は、実行中のジョブを再利用します。`POST /v1/model/download/cancel` で転送や検証をキャンセルできます。ダウンロード完了は推論の準備完了を意味しません。ダウンロード状態が `ready` になり、`/health` が `loaded: true`（画像が有効なら `images: true` も）を返すまで待ってください。

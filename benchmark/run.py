@@ -164,7 +164,7 @@ def child_environment(environ=None):
     tuning = ('STRATA_', 'TINYSTRATA_', 'ROCBLAS_', 'HIPBLAS', 'TENSILE_',
               'CUDA_', 'HIP_', 'HSA_', 'ROCR_', 'AMD_', 'GPU_')
     return {k: v for k, v in source.items() if k in discovery or k.startswith('CUDA_PATH_V')
-            or not k.startswith(tuning)}
+            or not k.upper().startswith(tuning)}
 
 
 def model_sampling(model, cases):
@@ -232,8 +232,7 @@ def saved_config(original, model, folder, port, cases, *, copy_profiles=False):
     # Private loopback requests need no production authentication. The source
     # profile and every original key remain untouched.
     cfg.pop('api_key', None)
-    cfg['env'] = dict(cfg.get('env') or {})
-    cfg['env'].pop('STRATA_API_KEY', None)
+    cfg['env'] = config.without_api_keys(cfg.get('env') or {})
     prior = Path(cfg['env'].get('TINYSTRATA_Q36_EXPERT_PROFILE_DIR') or
                  (Path(original.get('log') or ROOT / 'engine.log').parent / 'expert-profiles'))
     private = Path(folder) / 'expert-profiles'
@@ -290,8 +289,8 @@ def intel_text_config(original, model, folder, port, cases):
             raise ValueError(f'Intel text profile requires {flag} {expected}')
     if any(flag in actual for flag in ('--profile', '--no-graph', '--verify-graph')):
         raise ValueError('Intel text benchmarking does not combine profiling or manual graph variants')
-    env = selected.get('env') or {}
-    if any(key.upper() not in ('ONEAPI_DEVICE_SELECTOR', 'UR_LOADER_PRELOAD_FILTER', 'STRATA_API_KEY') for key in env):
+    env = config.without_api_keys(selected.get('env') or {})
+    if any(key.upper() not in ('ONEAPI_DEVICE_SELECTOR', 'UR_LOADER_PRELOAD_FILTER') for key in env):
         raise ValueError('Intel text benchmarking does not combine saved tuning environment overrides')
     cfg = {key: copy.deepcopy(selected[key]) for key in
            ('exe', 'tokenizer', 'backend', 'lib_dirs', 'gpu', 'intel_profile', 'args') if key in selected}
@@ -311,7 +310,7 @@ def intel_text_config(original, model, folder, port, cases):
                log=str(Path(folder) / 'engine.log'), parallel=1, vision_mode='no',
                enable_thinking=True, max_tokens=32768,
                sampling=dict(tinyconfig.TIEL_SAMPLING) if model == 'tiel' else model_sampling(model, cases),
-               env={key: value for key, value in env.items() if key.upper() != 'STRATA_API_KEY'},
+               env=env,
                memory_policy_version=tinyconfig.MEMORY_POLICY_VERSION,
                chunk_policy_version=tinyconfig.CHUNK_POLICY_VERSION,
                generation_policy_version=tinyconfig.GENERATION_POLICY_VERSION)
@@ -562,6 +561,8 @@ def chunk_option(value):
 
 def engine_environment(value):
     key, separator, text = value.partition('=')
+    if key.upper() in config.API_KEY_VARIABLES:
+        raise argparse.ArgumentTypeError('API keys are not engine tuning options')
     if not separator or re.fullmatch(r'(?:STRATA_|TINYSTRATA_)[A-Z0-9_]+', key) is None or any(c in text for c in '\x00\r\n'):
         raise argparse.ArgumentTypeError('expected STRATA_*/TINYSTRATA_*=VALUE without newlines')
     return key, text

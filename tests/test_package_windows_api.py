@@ -3,7 +3,9 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -49,6 +51,36 @@ def assert_cpu_files(test, names):
 
 
 class WindowsSetupTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows installer probe")
+    def test_probe_uses_no_inherited_api_key_and_restores_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, TINYSTRATA_API_KEY="local-fixture", STRATA_API_KEY="upstream-fixture",
+                       TEST_PYTHON=sys.executable, TEST_STAGE=tmp)
+            script = r"""
+$ErrorActionPreference = 'Stop'
+$source = (Resolve-Path 'installer/install-runtime.ps1').Path
+$ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+$fn = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-ProbePython'
+}, $true)
+. ([scriptblock]::Create($fn.Extent.Text))
+$log = Join-Path $env:TEST_STAGE 'probe'
+$code = "import os; print('STRATA_API_KEY' not in os.environ and 'TINYSTRATA_API_KEY' not in os.environ)"
+$child = Start-ProbePython $env:TEST_PYTHON $env:TEST_STAGE @('-B', '-c', $code) $log
+try {
+    if (-not $child.WaitForExit(10000)) { throw 'Probe timed out' }
+    if ((Get-Content -LiteralPath "$log.out" -Encoding UTF8) -ne 'True') { throw 'Probe inherited credentials' }
+} finally {
+    if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
+    $child.Dispose()
+}
+if ($env:TINYSTRATA_API_KEY -cne 'local-fixture' -or $env:STRATA_API_KEY -cne 'upstream-fixture') {
+    throw 'Parent credentials changed'
+}
+"""
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                           cwd=SCRIPT.parents[1], env=env, check=True, timeout=30)
+
     def test_both_editions_use_only_japanese(self):
         setup = (SCRIPT.parents[1] / "installer" / "TinyStrataSetup.iss").read_text(encoding="utf-8-sig")
         languages = setup.split("[Languages]", 1)[1].split("[", 1)[0]

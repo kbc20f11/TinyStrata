@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem This installed API uses its own settings or an explicit --api-key argument.
+rem Only TinyStrata's own settings, TINYSTRATA_API_KEY or an explicit --api-key apply.
 set "STRATA_API_KEY="
 set "TINYSTRATA_BETA_ROOT=%~dp0"
 cd /d "%TINYSTRATA_BETA_ROOT%TinyStrata" || exit /b 1

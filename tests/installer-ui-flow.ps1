@@ -65,6 +65,10 @@ try {
     function Initialize-TinyStrataOptionalUI { param($SourceRoot,$WorkRoot,$ApiPort,$UiPort,$Family,[switch]$ConfigureOnly) $script:uiPrepared++ }
     function Invoke-TinyStrataApi {
         param($BaseUrl,$Path,$Method,$Headers)
+        if ($script:checkingAuth) {
+            $expected = if ($Path -eq '/v1/model/download') { $script:downloadHeader }
+            Assert-Flow ($Headers.Authorization -ceq $expected) "unexpected credentials on $Path"
+        }
         if ($Path -eq '/health') { return [pscustomobject]@{ status='ok'; loaded=($script:installed -or ($script:transfers -gt 0 -and $script:downloadState -eq 'ready')); images=$false } }
         if ($Path -eq '/v1/model/download' -and $Method -eq 'POST') { $script:transfers++; return [pscustomobject]@{ state='ready' } }
         if ($Path -eq '/v1/model/download') { return [pscustomobject]@{ state=$script:downloadState; error='mocked load failure' } }
@@ -90,6 +94,33 @@ try {
     Assert-Flow ($script:transfers -eq 2 -and $failure.Exception.Message -like '*-DownloadModel*') 'failed opt-in points to an explicit retry'
     Invoke-TinyStrataInstaller @argsForApi
     Assert-Flow ($script:transfers -eq 2) 'the same API stays usable after a load failure without triggering a download retry'
+
+    # Exercise both the download POST and its status poll with a foreign CLI installed.
+    $originalUpstream = $env:STRATA_API_KEY
+    $originalTiny = $env:TINYSTRATA_API_KEY
+    try {
+        $env:STRATA_API_KEY = 'foreign'
+        $script:checkingAuth = $true
+        $script:downloadState = 'ready'
+        foreach ($item in @(
+            @{ Profile=$null; EnvKey=$null; Header=$null },
+            @{ Profile=' saved , second '; EnvKey=$null; Header='Bearer saved' },
+            @{ Profile=@(' saved,one ', 'second'); EnvKey=$null; Header='Bearer saved,one' },
+            @{ Profile='saved'; EnvKey=' own , second '; Header='Bearer own' }
+        )) {
+            $env:TINYSTRATA_API_KEY = $item.EnvKey
+            $script:downloadHeader = $item.Header
+            $script:transfers = 0
+            $mockConfig = @{ arch='qwen35moe'; vision_mode='no'; port=18080; api_key=$item.Profile }
+            [IO.File]::WriteAllText((Join-Path $work 'runtime\.tinystrata\config.json'), ($mockConfig | ConvertTo-Json -Compress))
+            Invoke-TinyStrataInstaller @argsForApi -DoNotDownload $false
+            Assert-Flow ($script:transfers -eq 1) 'valid credentials allow a single explicit download'
+        }
+    } finally {
+        $script:checkingAuth = $false
+        $env:STRATA_API_KEY = $originalUpstream
+        $env:TINYSTRATA_API_KEY = $originalTiny
+    }
 
     # Live state on disk used to send a normal CUDA/HIP WithUI rerun through
     # the shared-root update path before it had a chance to reuse the API.

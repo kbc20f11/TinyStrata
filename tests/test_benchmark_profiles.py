@@ -64,7 +64,8 @@ class BenchmarkProfileMigration(unittest.TestCase):
         before = original('clover')
         before.update(api_key='private-production-key', backend='hip', enable_thinking=False,
                       sampling={'temperature': .37, 'top_p': .91, 'presence_penalty': .2, 'penalty_last_n': 128},
-                      env={'STRATA_IQ_MT_MIN': '2', 'STRATA_API_KEY': 'private-key'}, vision_mode='gpu')
+                      env={'STRATA_IQ_MT_MIN': '2', 'STRATA_API_KEY': 'private-key',
+                           'tinystrata_api_key': 'private-key'}, vision_mode='gpu')
         before['args'] += ['--kv-type', 'fp8-mma', '--mtp', '0', '--vision', '--cpu-threads', '7']
         snapshot = copy.deepcopy(before)
         cfg = bench.saved_config(before, 'clover', ROOT / 'unused-private-output', 18019, CASES)
@@ -75,10 +76,19 @@ class BenchmarkProfileMigration(unittest.TestCase):
         self.assertEqual(cfg['env']['STRATA_IQ_MT_MIN'], '2')
         self.assertNotIn('api_key', cfg)
         self.assertNotIn('STRATA_API_KEY', cfg['env'])
+        self.assertNotIn('tinystrata_api_key', cfg['env'])
         self.assertEqual(cfg['port'], 18019)
         cfg['vision']['gpu'] = False
         cfg['sampling']['temperature'] = 9
         self.assertEqual(before, snapshot)
+
+    def test_api_keys_do_not_reach_benchmark_or_engine_override_report(self):
+        import argparse
+        for key in ('STRATA_API_KEY', 'TINYSTRATA_API_KEY', 'tinystrata_api_key'):
+            self.assertNotIn(key, bench.child_environment({key: 'private'}))
+            with self.assertRaises(argparse.ArgumentTypeError) as error:
+                bench.engine_environment(f'{key}=private')
+            self.assertNotIn('private', str(error.exception))
 
     def test_saved_profile_registry_and_generation_counts_are_separate(self):
         self.assertEqual(bench.benchmark_models('all'), list(bench.MODELS))

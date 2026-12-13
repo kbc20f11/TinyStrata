@@ -1,6 +1,7 @@
 """Load API server configuration and validate launcher engine overrides."""
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -10,6 +11,20 @@ from pathlib import Path
 CHUNK_POLICY_VERSION = 1
 MIN_EXPERT_PLACEMENT_RESERVE_MIB = 256
 DEFAULT_EXPERT_PLACEMENT_RESERVE_MIB = 768
+API_KEY_ENV = "TINYSTRATA_API_KEY"
+API_KEY_VARIABLES = frozenset(("STRATA_API_KEY", API_KEY_ENV))
+
+
+def without_api_keys(env):
+    """Keep launcher credentials out of workers and diagnostic profiles."""
+    return {k: v for k, v in env.items() if k.upper() not in API_KEY_VARIABLES}
+
+
+def explicit_api_key(value: str) -> str:
+    """Reject empty overrides before a launcher can overwrite a working configuration."""
+    if not any(part.strip() for part in value.split(",")):
+        raise argparse.ArgumentTypeError("APIキーに空の値は指定できません。")
+    return value
 
 ENGINE_OPTIONS = {
     "kv_type": ("--kv-type", ("auto", "fp16", "fp32", "fp8", "fp8-mma", "int8", "clover-auto")),

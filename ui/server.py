@@ -45,7 +45,7 @@ class UIServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, port, api_port, data_dir=None):
+    def __init__(self, port, api_port, data_dir=None, *, retry_api_key=None):
         self.api_port = api_port
         # Freeze this at startup: edited on-disk sources must not make an old
         # Python process claim that its loaded backend is already up to date.
@@ -59,7 +59,8 @@ class UIServer(ThreadingHTTPServer):
         self.web_gate = WebRequestGate()
         self.sandbox_runtime = RuntimeCache(self.data_dir / "python-runtime")
         super().__init__(("127.0.0.1", port), Handler)
-        self.startup = StartupStatus(ROOT, self.data_dir, self.server_port, api_port)
+        self.startup = StartupStatus(ROOT, self.data_dir, self.server_port, api_port,
+                                     retry_api_key=retry_api_key)
 
     def server_close(self):
         try:
@@ -402,7 +403,11 @@ def main():
     args = parser.parse_args()
     if args.port == args.api_port:
         parser.error("the UI and API must use different ports")
-    with UIServer(args.port, args.api_port, args.data_dir) as server:
+    # Search and page workers inherit this environment. Only the original
+    # launcher can need the TinyStrata key again, on a browser startup retry.
+    os.environ.pop("STRATA_API_KEY", None)
+    retry_api_key = os.environ.pop("TINYSTRATA_API_KEY", None)
+    with UIServer(args.port, args.api_port, args.data_dir, retry_api_key=retry_api_key) as server:
         print(f"TinyStrata: http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 

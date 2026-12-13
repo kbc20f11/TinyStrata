@@ -3232,7 +3232,7 @@ def child_env(cfg: dict) -> dict:
 
 def quiet_child_env(env: dict) -> dict:
     """Do not spawn ggml's debugger on a product child; explicit developer settings win."""
-    env = dict(env)
+    env = config.without_api_keys(env)
     backtrace = any(str(source.get("STRATA_BACKTRACE", "")).strip().lower() not in ("", "0", "no", "off", "false")
                     for source in (env, os.environ))
     if not backtrace:
@@ -3829,7 +3829,7 @@ class Service:
             why = None
             try:
                 r = subprocess.run(cmd, shell=isinstance(cmd, str), timeout=self.before_load_timeout_s,
-                                   stdin=subprocess.DEVNULL)
+                                   stdin=subprocess.DEVNULL, env=config.without_api_keys(os.environ))
                 if r.returncode != 0:
                     why = f"it exited with code {r.returncode}"
             except subprocess.TimeoutExpired:
@@ -7345,7 +7345,7 @@ def host_allowed(host, names, any_host=False) -> bool:
 
 
 def key_list(value) -> list[str]:
-    """#1344: the keys a server accepts.  --api-key / STRATA_API_KEY / "api_key" take llama.cpp's form, several keys
+    """#1344: the keys a server accepts.  --api-key / TINYSTRATA_API_KEY / "api_key" take llama.cpp's form, several keys
     separated by commas ("k1,k2"; spaces around each are dropped), or a list in the config ("api_key": ["k1", "k2"],
     the way to give a key that contains a comma).  A list is taken as it is."""
     if value is None or value == "":
@@ -7948,8 +7948,8 @@ def main() -> int:
     ap.add_argument("--fit-max-tokens", action="store_true",
                     help="clamp max_tokens to the remaining context instead of rejecting the request "
                          "(default: reject with 400, like llama.cpp; also \"fit_max_tokens\": true in the config)")
-    ap.add_argument("--api-key", default=os.environ.get("STRATA_API_KEY", ""),
-                    help="require this key on /v1/* (Authorization: Bearer ... or x-api-key); also $STRATA_API_KEY. "
+    ap.add_argument("--api-key", type=config.explicit_api_key,
+                    help="require this key on /v1/* (Authorization: Bearer ... or x-api-key); also $TINYSTRATA_API_KEY. "
                          "Several keys: separate them with commas (key1,key2), as llama.cpp does")
     ap.add_argument("--mcp-config", help="a JSON file with MCP servers in Claude Desktop's format ({\"mcpServers\": "
                                          "{...}}); API requests can use their tools (also \"mcp_servers\" in "
@@ -7976,6 +7976,20 @@ def main() -> int:
     except ValueError as error:
         ap.error(str(error))
     cfg = json.loads(Path(a.config).read_text(encoding="utf-8-sig")) if a.config else {}   # Notepad adds a BOM
+    # Validate before loading any model, starting tools or opening a listener.
+    # Strata's key belongs to another product, even when both are installed.
+    a.host = a.host or cfg.get("host") or "127.0.0.1"
+    legacy_key_present = bool(os.environ.pop("STRATA_API_KEY", None))
+    explicit = a.api_key if a.api_key is not None else os.environ.get(config.API_KEY_ENV)
+    try:
+        if explicit is not None and not explicit.strip():
+            raise ValueError("empty key")
+        api_key = api_key_of(explicit if explicit is not None else cfg.get("api_key"))
+    except ValueError:
+        ap.error('APIキーが空です。--api-key、TINYSTRATA_API_KEY、設定の api_key を確認してください。')
+    if legacy_key_present and not api_key and a.host.lower() not in LOOPBACK_NAMES:
+        # A previously protected network listener must not silently become public on upgrade.
+        ap.error("外部公開時は本家Strataのキーを引き継げません。TINYSTRATA_API_KEY または api_key を設定してください。")
 
     runtime_config_changed = False
     settings_migrated = False
@@ -8064,7 +8078,6 @@ def main() -> int:
             validate_intel_executable(candidate, allow_legacy=True)
         except ValueError as error:
             ap.error(str(error))
-    a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can
     try:                                                # before the minutes of loading: is the port free?
         Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
     except OSError as e:
@@ -8175,17 +8188,7 @@ def main() -> int:
         raise SystemExit(f"[strata] config {e}")
     if svc.aliases:
         print(f"[strata] model aliases: {', '.join(svc.aliases)}", flush=True)
-    if ("STRATA_API_KEY" in os.environ and not os.environ["STRATA_API_KEY"].strip()) or             any(x == "--api-key" and i + 1 < len(sys.argv) and not sys.argv[i + 1].strip() or x.strip() == "--api-key="
-                for i, x in enumerate(sys.argv)):
-        # #213: an empty key would switch authentication off without a word
-        print("[strata] an API key was given but it is empty: set a key, or leave --api-key / STRATA_API_KEY out",
-              file=sys.stderr)
-        return 2
-    try:
-        svc.api_key = api_key_of(a.api_key or cfg.get("api_key", ""))
-    except ValueError as e:
-        print(f'[strata] {e}: set a key, or leave --api-key / STRATA_API_KEY / "api_key" out', file=sys.stderr)
-        return 2
+    svc.api_key = api_key
     if not svc.api_key and "api_key" in cfg:             # #569: written, but empty: the server has none (a warning, not a stop)
         print("[strata] the api_key in the config is empty: this server has no API key (anyone who can reach it can "
               "use it); set one, or leave api_key out", file=sys.stderr, flush=True)

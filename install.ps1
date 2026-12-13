@@ -2273,10 +2273,14 @@ def process(pid):
 def listeners(port):
     return {x.pid for x in psutil.net_connections(kind='tcp') if x.status==psutil.CONN_LISTEN and x.laddr.port==port}
 def request(port,path,config=None,method='GET'):
-    headers={};cfg=read(config) if config else {}
-    key=os.environ.get('STRATA_API_KEY') or cfg.get('api_key')
-    if isinstance(key,list):key=key[0] if key else None
-    if key:headers['Authorization']='Bearer '+key
+    headers={}
+    # Identity checks happen before trusting the local listener. Never send
+    # credentials to /health or /local-ui-health, including the UI process.
+    if config and path not in ('/health','/local-ui-health'):
+        key=os.environ.get('TINYSTRATA_API_KEY') or read(config).get('api_key')
+        keys=key if isinstance(key,list) else str(key or '').split(',')
+        first=next((str(k).strip() for k in keys if str(k).strip()),None)
+        if first:headers['Authorization']='Bearer '+first
     body=b'{}' if method=='POST' else None
     if body:headers['Content-Type']='application/json'
     c=http.client.HTTPConnection('127.0.0.1',port,timeout=300 if method=='POST' else 5)
@@ -2328,7 +2332,7 @@ def connection_value(value,*,key=False):
     return tuple(value) if isinstance(value,list) else (value,)
 def host_environment(value):
     return {v.strip().lower().rstrip('.') for v in value.split(',') if v.strip()}
-def verify_connection_settings(original,active,owner):
+def verify_connection_settings(original,active,owner,requires_key=False):
     # Compare privately before any unload/stop. Never put connection values,
     # process environment contents or secret fingerprints into the snapshot.
     before,after=read(original),read(active)
@@ -2337,13 +2341,17 @@ def verify_connection_settings(original,active,owner):
             raise RuntimeError('The running API uses different per-profile connection settings; services were left unchanged. Align those settings explicitly before updating.')
     try:
         environment=owner.environ()
-        inherited={name:environment.get(name,'') for name in ('STRATA_API_KEY','STRATA_ALLOWED_HOSTS')}
+        inherited={name:environment.get(name,'') for name in ('TINYSTRATA_API_KEY','STRATA_ALLOWED_HOSTS')}
         del environment
     except (psutil.Error,OSError):
         raise RuntimeError('The running API connection environment could not be verified; services were left unchanged') from None
-    old_key=connection_value(inherited['STRATA_API_KEY'],key=True)
-    new_key=connection_value(os.environ.get('STRATA_API_KEY',''),key=True)
+    old_key=connection_value(inherited['TINYSTRATA_API_KEY'],key=True)
+    new_key=connection_value(os.environ.get('TINYSTRATA_API_KEY',''),key=True)
     configured_key=connection_value(before.get('api_key'),key=True)
+    # Older APIs could require a key supplied only by a different application.
+    # Never stop a protected listener and bring it back without authentication.
+    if requires_key and not (new_key or configured_key):
+        raise RuntimeError('The running API requires authentication. Configure TINYSTRATA_API_KEY or api_key before updating. Services were left unchanged.')
     if (old_key or configured_key)!=(new_key or configured_key):
         raise RuntimeError('The running API uses different inherited connection settings; services were left unchanged. Use the same connection environment before updating.')
     configured_hosts={str(v).strip().lower().rstrip('.') for v in connection_value(before.get('allowed_hosts'))}
@@ -2421,7 +2429,7 @@ def collect(source,work):
                 raise RuntimeError('The active Intel model/profile differs from its saved configuration')
             owner=process(next(iter(owners)))
             if owner is None:raise RuntimeError('The API listener changed during connection-setting inspection')
-            verify_connection_settings(config,active,owner)
+            verify_connection_settings(config,active,owner,health.get('api_key'))
             item={'Kind':'api','Family':family,'Backend':'sycl' if intel else read(config).get('backend','auto'),
                   'IntelProfile':health.get('intel_profile') if intel else None,'Port':port,'Host':args.get('--host') or read(config).get('host') or '127.0.0.1','Config':str(active),'Model':model,'Loaded':bool(health.get('loaded')),
                   'OriginalConfig':str(config),'StatePath':str(runtime/statename),'Processes':verified,'Command':command}
@@ -2639,6 +2647,7 @@ if __name__=='__main__':raise SystemExit(main())
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
     $start.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+    $start.EnvironmentVariables.Remove('STRATA_API_KEY')
     $start.EnvironmentVariables['PYTHONUTF8'] = '1'
     $start.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     $child = New-Object Diagnostics.Process
@@ -3412,9 +3421,6 @@ function Invoke-TinyStrataInstaller {
     } else {
         Write-Host "Reusing the existing TinyStrata API (PID $($server.Id))."
     }
-    $headers = @{}
-    $key = if ($env:STRATA_API_KEY) { $env:STRATA_API_KEY } elseif ($cfg -and $cfg.api_key) { @($cfg.api_key)[0] } else { $null }
-    if ($key) { $headers.Authorization = 'Bearer ' + $key }
     $deadline = [DateTime]::UtcNow.AddMinutes(3)
     $health = $null
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -3430,6 +3436,15 @@ function Invoke-TinyStrataInstaller {
     if ($selectedBackend -eq 'sycl' -and ($health.backend -ne 'sycl' -or $health.intel_profile -ne $IntelProfile -or
         $health.experimental -isnot [bool] -or ($IntelProfile -eq 'generic' -and -not $health.experimental) -or $health.model -ne $selectedFamily.Model)) { throw 'Selected port did not identify the selected Intel model/profile; it was left unchanged.' }
     if (-not (Test-TinyStrataInferenceReady -Health $health -Configuration $cfg) -and -not $DoNotDownload) {
+        $headers = @{}
+        # As in serve.server, only string values use commas as separators.
+        $keys = $env:TINYSTRATA_API_KEY
+        if (-not $keys -and $cfg) { $keys = $cfg.api_key }
+        if ($keys -is [string]) { $keys = $keys.Split(',') }
+        foreach ($candidateKey in $keys) {
+            $key = ([string]$candidateKey).Trim()
+            if ($key) { $headers.Authorization = 'Bearer ' + $key; break }
+        }
         Write-Host ("Installing the pinned {0} model artifacts through the API..." -f $selectedFamily.Name)
         $null = Invoke-TinyStrataApi -BaseUrl $baseUrl -Path '/v1/model/download' -Method POST -Headers $headers
         $deadline = [DateTime]::UtcNow.AddHours(4)

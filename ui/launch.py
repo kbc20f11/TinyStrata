@@ -818,6 +818,8 @@ class Launcher:
 
 
 def main():
+    # Neither the source UI nor its subprocesses use upstream Strata's credentials.
+    os.environ.pop("STRATA_API_KEY", None)
     # Also works when this file is launched directly from a Unicode install.
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:

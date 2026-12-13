@@ -1,6 +1,7 @@
 """The desktop startup page and its loopback retry endpoint."""
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -82,6 +83,27 @@ class StartupStatusTests(unittest.TestCase):
             self.assertEqual(self.retry(Origin="https://example.com"), 403)
             self.assertEqual(self.retry('{"command":"ignored"}'), 400)
             popen.assert_not_called()
+
+    def test_retry_key_stays_out_of_page_status_command_and_worker_environment(self):
+        from ui import server
+
+        def check_relay(ui):
+            self.write("failed", port=ui.server_port, retry={"mode": "source"})
+            self.assertNotIn("STRATA_API_KEY", os.environ)
+            self.assertNotIn("TINYSTRATA_API_KEY", os.environ)
+            self.assertEqual(ui.startup.status(), {"phase": "failed", "retry": True})
+            with patch("ui.startup.subprocess.Popen") as popen:
+                self.assertTrue(ui.startup.retry())
+                self.assertEqual(popen.call_args.kwargs["env"].get("TINYSTRATA_API_KEY"), "tiny-only")
+                self.assertNotIn("STRATA_API_KEY", popen.call_args.kwargs["env"])
+                self.assertNotIn("tiny-only", repr(popen.call_args.args))
+                self.assertNotIn("tiny-only", (self.data_dir / "startup.json").read_text(encoding="utf-8"))
+
+        with patch.dict(os.environ, {"STRATA_API_KEY": "other-app", "TINYSTRATA_API_KEY": "tiny-only"}), \
+             patch("sys.argv", ["server", "--data-dir", str(self.data_dir)]), \
+             patch("ui.stdio.configure_utf8_stdio"), patch.object(UIServer, "serve_forever", check_relay), \
+             patch("ui.server.UIServer", side_effect=lambda _, *a, **kw: UIServer(0, *a, **kw)):
+            server.main()
 
     def test_vanished_launcher_reports_failure_without_restarting(self):
         self.write("starting", pid=100)

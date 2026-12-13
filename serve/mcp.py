@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 
-from serve import PRODUCT_VERSION, USER_AGENT
+from serve import PRODUCT_VERSION, USER_AGENT, config
 from serve.stdio import print_diagnostic
 from serve.winjob import start_contained
 
@@ -93,7 +93,7 @@ class StdioTransport:
         self.protocol = PROTOCOL
 
     def start(self):
-        env = dict(os.environ)
+        env = config.without_api_keys(os.environ)
         env.update({str(k): str(v) for k, v in (self.cfg.get("env") or {}).items()})
         command = str(self.cfg["command"])
         # On Windows `npx`, `uvx` and friends are .cmd files that CreateProcess finds only with their extension

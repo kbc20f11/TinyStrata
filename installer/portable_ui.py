@@ -29,7 +29,11 @@ def installed_backend():
 
 
 def api_headers(config):
-    key = read_json(Path(config)).get("api_key", "")
+    # Only used for an owned API's shutdown requests. The browser proxy
+    # must never supply these credentials on a client's behalf.
+    key = os.environ.get("TINYSTRATA_API_KEY")
+    if key is None:
+        key = read_json(Path(config)).get("api_key") or ""
     keys = key if isinstance(key, list) else key.split(",")
     first_key = next((part.strip() for part in keys if part.strip()), "")
     return {"Authorization": f"Bearer {first_key.encode().decode('latin-1')}"} if first_key else None

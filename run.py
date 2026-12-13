@@ -372,7 +372,8 @@ def main() -> int:
     ap.add_argument("--lib-dir", type=Path, action="append", help="GPU runtime DLL directory (repeatable)")
     ap.add_argument("--port", type=int, help="API port (default: saved setting or 18080)")
     ap.add_argument("--host", help="API bind address (default: 127.0.0.1)")
-    ap.add_argument("--api-key", help="API key required by clients (default: unset)")
+    ap.add_argument("--api-key", type=config.explicit_api_key,
+                    help="save an API key for clients (overrides TINYSTRATA_API_KEY on this launch)")
     ap.add_argument("--configure-only", action="store_true")
     a = ap.parse_args()
     from serve.install_guard import assert_installation_ready
@@ -395,7 +396,12 @@ def main() -> int:
     command = [sys.executable, "-B", "-m", "serve.server", "--engine", "tinystrata", "--config", str(path),
                "--port", str(cfg.get("port", 18080))]
     try:
-        return subprocess.call(command, cwd=ROOT)
+        # prepare() persisted the explicit key. Never repeat it in the child
+        # command line or let an inherited environment override it on this run.
+        env = os.environ.copy()
+        if a.api_key is not None:
+            env.pop(config.API_KEY_ENV, None)
+        return subprocess.call(command, cwd=ROOT, env=env)
     except KeyboardInterrupt:
         return 130
 

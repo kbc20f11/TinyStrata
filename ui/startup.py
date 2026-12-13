@@ -10,13 +10,14 @@ import time
 
 
 class StartupStatus:
-    def __init__(self, source, data_dir, port, api_port):
+    def __init__(self, source, data_dir, port, api_port, *, retry_api_key=None):
         self.source = source
         self.data_dir = data_dir
         self.port = port
         self.api_port = api_port
         self._retry_lock = threading.Lock()
         self._retry_process = None
+        self._retry_api_key = retry_api_key
 
     def _load(self):
         try:
@@ -114,8 +115,12 @@ class StartupStatus:
             command = self._retry_command(state)
             if command is None:
                 return False
+            env = os.environ.copy()
+            env.pop("STRATA_API_KEY", None)
+            if self._retry_api_key is not None:
+                env["TINYSTRATA_API_KEY"] = self._retry_api_key
             self._retry_process = subprocess.Popen(
-                command, cwd=self.source, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                command, cwd=self.source, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         return True

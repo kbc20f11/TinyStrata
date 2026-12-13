@@ -188,6 +188,7 @@
 !/tests/test_server_product_messages.py
 !/tests/test_server_stream_stability.py
 !/tests/test_service_admission.py
+!/tests/test_api_key_isolation.py
 !/tests/test_structured_output.py
 !/tests/qwen4-cache-ple-recovery.cpp
 !/tests/mmq-ids-margin.cpp

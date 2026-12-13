@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -20,6 +21,8 @@ from ui.startup import StartupStatus
 
 class TestWindow(unittest.TestCase):
     def setUp(self):
+        self.enter_patch(patch.dict(os.environ, {"STRATA_API_KEY": "other-app"}))
+        os.environ.pop("TINYSTRATA_API_KEY", None)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         work = Path(directory.name)
@@ -145,6 +148,18 @@ class TestWindow(unittest.TestCase):
             call(18080, "/health", timeout=1),
             call(18080, "/unload?wait=2", method="POST", timeout=4, headers={"Authorization": "Bearer test"})])
 
+    def test_owned_release_uses_only_tinystrata_credentials(self):
+        launcher = Mock(api_port=18080, backend="cuda", family="qwen36")
+        launcher._startup_api.args = ["python", "--config", str(self.config)]
+        for source, saved, expected in ((None, None, None), (None, ["one,key", "two"], "one,key"),
+                                        (" first , second ", "saved", "first")):
+            self.config.write_text(json.dumps({"api_key": saved}), encoding="utf-8")
+            with self.subTest(source=source), patch.dict(os.environ, {} if source is None else {"TINYSTRATA_API_KEY": source}), \
+                 patch.object(desktop, "owns_listener", return_value=True), \
+                 patch.object(launch, "request_json", return_value={"model": "qwen3.6-35b-a3b"}) as http:
+                desktop.release(launcher)
+                self.assertEqual(http.call_args.kwargs["headers"], {"Authorization": "Bearer " + expected} if expected else None)
+
     def test_unrelated_or_replaced_api_never_receives_unload_or_key(self):
         launcher = Mock(api_port=18080)
         launcher._startup_api.args = ["python", "--config", str(self.config)]
@@ -156,3 +171,7 @@ class TestWindow(unittest.TestCase):
             desktop.release(launcher)
             http.assert_called_once_with(18080, "/health", timeout=1)
         launcher.save_settings.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
