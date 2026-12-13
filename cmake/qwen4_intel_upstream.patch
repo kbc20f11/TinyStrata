@@ -1511,12 +1511,12 @@ index 43c568e1e..b5b6e33b5 100644
 +                (long long)(kvg.direct ? std::min<int64_t>(kvg.cells, o.max_context) : o.max_context));
 +        };
 +        std::printf("INFO backend=sycl arch=qwen4exp memory_model=uma single_weight_store=1 device_index=%u "
-+                    "device_vendor=%u device_id=%u device_integrated=1 adapter_luid=%s gpu_arch=%s "
++                    "device_vendor=%u device_id=%u device_integrated=1 adapter_luid=%s adapter_node_mask=%u gpu_arch=%s "
 +                    "max_context=%lld kv=%s kv_type=%s chunk=%lld mtp=%d mtp_max=%d drafting=%s mtp_position_limit=%lld "
 +                    "lookup_draft=0 vision=%d kv_used_tokens=0 context_bytes_device=%llu "
 +                    "context_budget_device=%llu\n",
 +                    tinystrata_device_index, intel_gpu.vendor_id, intel_gpu.device_id, intel_gpu.adapter_luid.c_str(),
-+                    intel_gpu.architecture.c_str(), (long long)o.max_context, o.kv.c_str(), o.kv.c_str(), (long long)o.prefill_chunk,
++                    intel_gpu.adapter_node_mask, intel_gpu.architecture.c_str(), (long long)o.max_context, o.kv.c_str(), o.kv.c_str(), (long long)o.prefill_chunk,
 +                    use_mtp ? 1 : 0, use_mtp ? 2 : 0, use_mtp ? "mtp" : "off",
 +                    (long long)(use_mtp ? o.tinystrata_mtp_max_position : 0), int(o.vision),
 +                    (unsigned long long)strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers),
