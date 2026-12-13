@@ -36,3 +36,7 @@ class StructuredOutput(unittest.TestCase):
                         *("#/$defs/a/" + i for i in ("00", "1", "2", "-1", "-0", "+0", "-", "０", ""))):
             with self.subTest(pointer=pointer), self.assertRaises(ValueError):
                 check({"$defs": defs, "$ref": pointer})
+
+
+if __name__ == "__main__":
+    unittest.main()
