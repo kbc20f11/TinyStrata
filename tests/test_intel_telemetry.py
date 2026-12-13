@@ -115,6 +115,27 @@ class MemoryCounterTests(unittest.TestCase):
 
 
 class VisionMemoryTests(unittest.TestCase):
+    def test_hip_workers_with_idle_integrated_gpu_counters(self):
+        # A discrete Radeon and an integrated Radeon can each report a row
+        # for the same PID, even when the latter has no allocation.
+        target = "pid_42_luid_0x00000001_0x000000ab_phys_0"
+        other = target.replace("000000ab", "000000cd")
+        fixture = PdhFixture([(other, 0, 0), (target, 0, 10 << 30),
+                              (target.replace("42", "43"), 1, 2 << 30),
+                              (other.replace("42", "43"), 1, 0)])
+        with patch.object(M, "os", SimpleNamespace(name="nt")), \
+                patch.object(M.ctypes, "WinDLL", return_value=fixture.dll, create=True):
+            reader = M.AdapterMemoryUsage(LUID, 1, process=True)
+        self.addCleanup(reader.close)
+        self.assertEqual(reader.read_processes([42, 43]), {42: 10 << 30, 43: 2 << 30})
+        fixture.dll.PdhCollectQueryData.assert_called_once()
+        for extra in [(target, 0, 0), (target[:-1] + "1", 0, 0), (other, 5, 0), (other, 0, 32)]:
+            with self.subTest(extra=extra):
+                fixture.entries = [(target, 0, 10 << 30), extra]
+                self.assertIsNone(reader.read(42))
+        fixture.entries = [(other, 0, 0)]
+        self.assertIsNone(reader.read(42))
+
     def test_process_counter_matches_exact_pid_and_single_adapter(self):
         name = "pid_42_luid_0x00000001_0x000000AB_phys_0"
         fixture = PdhFixture([(name, 0, 2 << 30), (name.replace("42", "420"), 0, 7 << 30)])

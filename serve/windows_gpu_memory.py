@@ -143,14 +143,19 @@ class AdapterMemoryUsage:
             return None
 
     def _select(self, rows, pid=None):
-        if self.process != (pid is not None) or (self.process and (type(pid) is not int or pid <= 0)):
+        if not self.prefix or self.process != (pid is not None) or (self.process and (type(pid) is not int or pid <= 0)):
             return None
         owner = f"pid_{pid}_" if self.process else ""
-        matches = [row for row in rows or () if row[0].startswith(owner or self.prefix)]
+        prefix = owner + self.prefix
+        # WDDM can list the same HIP worker on an idle integrated GPU.
+        # Ignore only valid zero readings on other adapters. Keep rejecting
+        # ambiguous allocations and duplicate nodes on the selected GPU.
+        matches = [row for row in rows or () if row[0].startswith(prefix)
+                   or (owner and row[0].startswith(owner) and (row[1] not in (0, 1) or row[2] != 0))]
         if len(matches) != 1:
             return None
         name, status, value = matches[0]
-        return value if name == owner + self.prefix + "0" and status in (0, 1) and value >= 0 else None
+        return value if name == prefix + "0" and status in (0, 1) and value >= 0 else None
 
     def read(self, pid=None):
         return self._select(self._rows(), pid)
