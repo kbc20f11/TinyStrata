@@ -2,7 +2,6 @@
 // cl /std:c++17 /EHsc /utf-8 /W4 tests/native-desktop-worker.cpp ui/native/worker.cpp
 // native-desktop-worker.exe
 #include "../ui/native/worker.h"
-#include "../ui/native/display.h"
 
 #include <filesystem>
 #include <fstream>
@@ -16,18 +15,6 @@
 namespace {
 namespace fs = std::filesystem;
 constexpr UINT kMessage = WM_APP + 1;
-
-constexpr bool rasterFor(UINT vendor, UINT device, UINT flags = 0) {
-    DXGI_ADAPTER_DESC1 desc{};
-    desc.VendorId = vendor;
-    desc.DeviceId = device;
-    desc.Flags = flags;
-    return native::needsSoftwareRaster(desc);
-}
-static_assert(rasterFor(0x1002, 0x7590) && rasterFor(0x1002, 0x7550) && rasterFor(0x1002, 0x7551));
-static_assert(!rasterFor(0x1002, 0x164e) && !rasterFor(0x10de, 0x7590) && !rasterFor(0x8086, 0x7550));
-static_assert(!rasterFor(0x1002, 0x7590, DXGI_ADAPTER_FLAG_SOFTWARE));
-static_assert(!rasterFor(0x1002, 0x7550, DXGI_ADAPTER_FLAG_REMOTE));
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Native desktop worker test failed");

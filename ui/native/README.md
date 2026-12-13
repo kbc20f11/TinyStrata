@@ -6,7 +6,7 @@ WebView2 は接続先ごとの設定や復旧用データを `TinyStrata-work\we
 
 ## 画面の描画
 
-起動した画面の出力先が対応する Radeon RDNA 4（gfx1200・gfx1201）の場合は、[生成中の表示の乱れ](https://github.com/kbc20f11/TinyStrata/issues/43) を避けるため、WebView2 の描画に CPU を使います。判定は起動時のみ行います。推論の GPU 設定、画面の更新頻度、ほかのアプリの設定は変更しません。
+Windows デスクトップ版は全機種で WebView2 の描画に CPU を使います。推論に使える GPU メモリを確保し、Radeon で報告された [生成中の表示の乱れ](https://github.com/kbc20f11/TinyStrata/issues/43) を避けるためです。推論の GPU 設定やほかのアプリの設定は変更せず、画面の更新頻度にも制限を加えません。
 
 この回避策には WebView2 の `--disable-gpu` を使っています。[ブラウザーフラグの動作は将来変わる可能性があります](https://learn.microsoft.com/ja-jp/microsoft-edge/webview2/concepts/webview-features-flags)。ランタイムやドライバーの更新時は、長文生成中にモデル名と思考レベルの欄でポインターを往復し、表示の乱れ、思考欄の追従、CPU と GPU のメモリ使用量を確認してください。
 

@@ -1,7 +1,6 @@
 // The desktop owns only its WebView2 surface and its private worker job.
 // The startup, chat and model management pages are the regular web UI.
 #include "worker.h"
-#include "display.h"
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
 #include <dwmapi.h>
@@ -179,12 +178,10 @@ struct Window {
         if (!options) return webError(E_OUTOFMEMORY);
         const HRESULT language = options->put_Language(L"ja-JP");
         if (FAILED(language)) return webError(language);
-        // #43: keep chat rendering off the affected GPU without throttling
-        // animation or changing the inference worker's environment.
-        if (native::needsSoftwareRaster(hwnd)) {
-            const HRESULT raster = options->put_AdditionalBrowserArguments(L"--disable-gpu");
-            if (FAILED(raster)) return webError(raster);
-        }
+        // Reserve GPU memory for inference on every backend. Scope the switch
+        // to this WebView2 environment and leave the worker and frame rate alone.
+        const HRESULT raster = options->put_AdditionalBrowserArguments(L"--disable-gpu");
+        if (FAILED(raster)) return webError(raster);
         const HRESULT result = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), options.Get(),
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [this](HRESULT hr, ICoreWebView2Environment* environment) {
