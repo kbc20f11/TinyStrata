@@ -66,7 +66,7 @@ try{
     foreach($mode in @('no','gpu')){
         $script:mode=$mode;$work=Join-Path $root ('current-explicit-'+$mode)
         $configs=Join-Path $work 'runtime\.tinystrata';[IO.Directory]::CreateDirectory($configs)|Out-Null
-        foreach($name in @('qwen36','tiel','gemma4','lfm2','clover')){
+        foreach($name in @('qwen36','tiel','gemma4','lfm2','clover','qwen4')){
             $family=Get-TinyStrataModelFamily $name -Backend sycl
             $cfg=[ordered]@{backend='sycl';model_name=$family.Model;arch=$family.Arch;intel_profile=$family.IntelProfile;port=19085;
                 vision_mode=$(if($name -eq 'lfm2'){'no'}else{$mode});api_key='retained-no-op-key';

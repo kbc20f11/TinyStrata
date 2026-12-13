@@ -2,7 +2,7 @@
 <# Pure fixture update transactions; no native executable, GPU, download or real installation is started. #>
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'installer-hip-runtime.ps1')
-foreach ($name in @('Invoke-TinyStrataInstaller', 'Get-TinyStrataConfig', 'Get-TinyStrataModelFamily', 'Restore-TinyStrataSource', 'Assert-TinyStrataInstallationIdle', 'New-TinyStrataNativeGeneration', 'Remove-TinyStrataNativeGeneration', 'Get-TinyStrataPrivateHipDirectory', 'Enter-TinyStrataInstallationGuard', 'Exit-TinyStrataInstallationGuard', 'Backup-TinyStrataPython', 'Complete-TinyStrataPythonTransaction', 'Get-TinyStrataApiSourceFingerprint', 'Test-TinyStrataRunningApiCurrent', 'Get-TinyStrataRunningApiProfiles', 'Test-TinyStrataInferenceReady')) {
+foreach ($name in @('Invoke-TinyStrataInstaller', 'Get-TinyStrataConfig', 'Get-TinyStrataModelFamily', 'Restore-TinyStrataSource', 'Assert-TinyStrataInstallationIdle', 'New-TinyStrataNativeGeneration', 'Remove-TinyStrataNativeGeneration', 'Get-TinyStrataPrivateHipDirectory', 'Enter-TinyStrataInstallationGuard', 'Exit-TinyStrataInstallationGuard', 'Backup-TinyStrataPython', 'Complete-TinyStrataPythonTransaction', 'Get-TinyStrataApiSourceFingerprint', 'Test-TinyStrataRunningApiCurrent', 'Get-TinyStrataRunningApiProfiles', 'Test-TinyStrataInferenceReady', 'Test-TinyStrataQwen4Architectures')) {
     $definition = $runtimeAst.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name}, $true)
     if (-not $definition) { throw "Missing function $name" }
     Invoke-Expression $definition.Extent.Text
