@@ -204,23 +204,32 @@ async function main(){
  }});
  const vram={total:24*GiB,used:20*GiB,experts:10*GiB,kv:2*GiB};
  const split=R.expertMemory({...vram,vision:GiB});
- ok(split.vision===GiB&&split.other===7*GiB&&split.free===4*GiB,'vision is carved out of other usage only');
+ ok(split.vision===GiB&&split.combined===7*GiB&&split.other===null&&split.free===4*GiB,'vision is carved out of other usage only');
  const measured=R.expertMemory({...vram,vision:GiB,engineBytes:17*GiB});
  ok(measured.model===5*GiB&&measured.other===2*GiB&&measured.vision===GiB,
    'engine includes KV and experts but excludes the separate vision worker');
  ok(R.expertMemory({...vram,engineBytes:17*GiB}).other===3*GiB,'standalone process data does not require a vision reading');
  for(const engineBytes of [undefined,null,0,-1,NaN,Infinity,11*GiB,20*GiB]){
   const parts=R.expertMemory({...vram,vision:GiB,engineBytes});
-  ok(parts.model===null&&parts.other===7*GiB&&parts.vision===GiB,'out-of-sync or missing engine counter leaves the residual combined');
+  ok(parts.model===null&&parts.combined===7*GiB&&parts.other===null&&parts.vision===GiB,'out-of-sync or missing engine counter leaves the residual combined');
  }
  for(const vision of [undefined,null,0,-1,NaN,Infinity,9*GiB]){
   const parts=R.expertMemory({...vram,vision});
-  ok(parts.vision===null&&parts.other===8*GiB&&parts.experts===10*GiB,'missing or incompatible vision readings do not affect placement');
+  ok(parts.vision===null&&parts.combined===8*GiB&&parts.other===null&&parts.experts===10*GiB,'missing or incompatible vision readings do not affect placement');
  }
  Object.assign(f.state.placement,{total:10240,countStep:40,gpu:5120,cpu:5120,gpuPct:50,cpuPct:50,
    requestedGpuExperts:null,totalExpertBytes:20*GiB,minReserveMiB:256,defaultReserveMiB:768,vram});
  f.api.openPlacement();
  const countRange=f.find('[data-expert-range]');
+ const left=()=>parseFloat(f.find('[data-expert-scale]').style['--expert-low']);
+ const width=()=>parseFloat(f.find('[data-expert-scale]').style['--expert-width']);
+ const originalWidth=width();
+ ok(left()===100*10/24 && f.find('[data-vram-row="other"]').hidden,'missing counters keep combined bytes before experts');
+ const display=R.memoryDisplay({});
+ for(const markup of [display.track,display.legend]){
+  ok(markup.indexOf('="experts"')<markup.indexOf('="free"')&&markup.indexOf('="free"')<markup.indexOf('="other"'),
+     'both the legend and bar end with other apps after the adjustable region');
+ }
  ok(countRange.max==='7040'&&countRange.step==='40'&&countRange.value==='6760'&&!countRange.disabled&&f.find('[data-action]').disabled,
    'the slider starts at 768 MiB of headroom and its maximum leaves 256 MiB after rounding down to a native step');
  const reset = f.find('[data-reset-placement]');
@@ -233,11 +242,13 @@ async function main(){
  ok(f.find('[data-expert-share]').textContent==='Experts: VRAM 50% · RAM 50%'&&
    f.find('[data-expert-target]').textContent==='About 13.2 GiB','only actual shares and estimated capacity are visible');
  ok(f.find('[data-vram-value="experts"]').textContent==='10 GiB'&&f.find('[data-vram-value="free"]').textContent==='4 GiB'&&
-   f.find('[data-vram-value="other"]').textContent==='8 GiB','the unedited chart displays actual usage, including unattributed bytes');
+   f.find('[data-vram-value="combined"]').textContent==='8 GiB','the unedited chart displays actual usage, including unattributed bytes');
  vram.vision=GiB;f.api.refresh();
- ok(f.find('[data-vram-value="other"]').textContent==='7 GiB'&&f.find('[data-vram-value="vision"]').textContent==='1 GiB'&&
+ ok(f.find('[data-vram-value="combined"]').textContent==='7 GiB'&&f.find('[data-vram-value="vision"]').textContent==='1 GiB'&&
    countRange.max==='7040'&&countRange.value==='6760','separating the image encoder keeps the same Expert range');
  vram.engineBytes=17*GiB;f.api.refresh();
+ ok(left()===100*8/24&&width()===originalWidth&&f.find('[data-vram-row="combined"]').hidden,
+   'the slider starts after model, KV and vision, and excludes other apps');
  ok(f.find('[data-vram-value="model"]').textContent==='5 GiB'&&f.find('[data-vram-value="other"]').textContent==='2 GiB'&&
    countRange.max==='7040'&&countRange.value==='6760','the engine split must not move the slider');
  countRange.value='99999';countRange.emit('input');f.api.refresh();
@@ -246,8 +257,11 @@ async function main(){
    'moving the slider previews the adjusted allocation and clamps its remaining VRAM');
  ok(f.find('[data-vram-value="vision"]').textContent==='1 GiB','vision usage stays fixed when previewing');
  ok(f.find('[data-vram-value="model"]').textContent==='5 GiB','the workspace stays fixed in the preview');
+ ok(f.find('[data-vram-value="other"]').textContent==='2 GiB'&&left()===100*8/24,'the preview never consumes other apps');
  delete vram.engineBytes;f.api.refresh();
- ok(f.find('[data-vram-row="model"]').hidden&&f.find('[data-vram-value="other"]').textContent==='7 GiB',
+ ok(left()===100*10/24&&width()===originalWidth&&f.find('[data-vram-row="other"]').hidden,
+   'a missing engine measurement restores the combined fixed area');
+ ok(f.find('[data-vram-row="model"]').hidden&&f.find('[data-vram-value="combined"]').textContent==='7 GiB',
    'the previous process split disappears on a missing sample');
  delete vram.vision;
  f.find('[data-action]').click();await tick();
@@ -261,10 +275,10 @@ async function main(){
  ok(!reset.hidden&&reset.disabled&&f.doc.activeElement===f.find('[data-close]'),
    'after saving a reset, the button stays visible and focus moves to Close');
  f.state.placement.vram={...vram,expertsEstimated:true};f.api.refresh();
- ok(f.find('[data-vram-value="experts"]').textContent==='≈10 GiB'&&f.find('[data-vram-value="other"]').textContent==='≈8 GiB',
+ ok(f.find('[data-vram-value="experts"]').textContent==='≈10 GiB'&&f.find('[data-vram-value="combined"]').textContent==='≈8 GiB',
    'estimated Expert memory is distinguishable from exact telemetry');
  f.state.placement.vram={...vram,kv:undefined};f.api.refresh();
- ok(f.find('[data-vram-row="kv"]').hidden&&f.find('[data-vram-value="other"]').textContent==='10 GiB',
+ ok(f.find('[data-vram-row="kv"]').hidden&&f.find('[data-vram-value="combined"]').textContent==='10 GiB',
    'unknown KV is not shown as zero and stays in other usage');
  f.state.placement.vram=undefined;f.api.refresh();
  ok(!countRange.disabled&&countRange.value==='5120'&&f.find('[data-expert-target]').textContent==='–',

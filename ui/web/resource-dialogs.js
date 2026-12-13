@@ -15,7 +15,7 @@
     placementDisabled: "Expert placement cannot be adjusted right now.", apply: "Apply and reload", applying: "Reloading model…", applied: "Expert placement updated.",
     vramTotal: "{size} total", vramActual: "GPU memory", vramPreview: "Estimated GPU memory after applying",
     vramModel: "Model and workspace", vramCombined: "Model and other usage",
-    vramOther: "Other usage", vramVision: "Image encoder", vramKV: "KV cache", vramExpert: "Experts", vramFree: "Free",
+    vramOther: "Other apps", vramVision: "Image encoder", vramKV: "KV cache", vramExpert: "Experts", vramFree: "Free",
     vramGiB: "{n} GiB", vramMiB: "{n} MiB", vramUnknown: "GPU memory details are unavailable.",
     vramMinFree: "{size} minimum free", placementReset: "Reset to default",
     allocationTitle: "Memory for TinyStrata",
@@ -60,12 +60,15 @@
     const engine = sample.engineBytes, attributed = used - rest;
     const model = finite(engine) && engine > 0 && engine >= attributed && engine <= used - (vision ?? 0)
       ? engine - attributed : null;
-    return {total, other: rest - (vision ?? 0) - (model ?? 0), model, kv, vision, experts, free: total - used,
+    const combined = model == null ? rest - (vision ?? 0) : null;
+    const other = model == null ? null : used - engine - (vision ?? 0);
+    return {total, combined, model, kv, vision, experts, free: total - used, other,
       estimated: experts != null && sample.expertsEstimated === true};
   }
-  // Both views use the same byte counts, order, units and legend. The slider
-  // can only change the last two segments (experts and free space).
-  const segments = {model: "vramModel", other: "vramOther", kv: "vramKV", vision: "vramVision", experts: "vramExpert", free: "vramFree"};
+  // Keep the adjustable experts and free space together. Other apps are outside
+  // the slider range. Without process readings, show a single combined bucket first.
+  const segments = {combined: "vramCombined", model: "vramModel", kv: "vramKV", vision: "vramVision",
+    experts: "vramExpert", free: "vramFree", other: "vramOther"};
   const track = `<div class="resource-dialog__vram-track" aria-hidden="true">${Object.keys(segments).map(type =>
     `<span data-vram-segment="${type}"></span>`).join("")}</div>`;
   const legend = `<dl class="resource-dialog__vram-legend" data-vram-legend>${Object.keys(segments).map(type =>
@@ -83,18 +86,17 @@
     };
     const memorySize = (bytes) => bytes >= GiB ? text("vramGiB", {n: memoryNumber(bytes)}) :
       text("vramMiB", {n: number(Math.round(bytes / MiB))});
-    function paint(find, memory, otherLabel) {
-      const split = memory.model != null;
-      const remainingLabel = otherLabel || text(split ? "vramOther" : "vramCombined");
-      const residual = split ? "model" : "other";
+    function paint(find, memory, combinedLabel) {
+      const residual = memory.model == null ? "combined" : "model";
+      find('[data-vram-row="combined"]').title = combinedLabel ? "" : text("vramCombinedHint");
       find('[data-vram-row="model"]').title = text("vramModelHint");
-      find('[data-vram-row="other"]').title = otherLabel ? "" : text(split ? "vramOtherHint" : "vramCombinedHint");
+      find('[data-vram-row="other"]').title = text("vramOtherHint");
       find('[data-vram-row="vision"]').title = text("vramVisionHint");
       for (const [type, label] of Object.entries(segments)) {
         const bytes = memory[type];
         find(`[data-vram-segment="${type}"]`).style.width = `${100 * (bytes ?? 0) / memory.total}%`;
         find(`[data-vram-row="${type}"]`).hidden = bytes == null;
-        find(`[data-vram-label="${type}"]`).textContent = type === "other" ? remainingLabel : text(label);
+        find(`[data-vram-label="${type}"]`).textContent = type === "combined" && combinedLabel ? combinedLabel : text(label);
         const approximation = memory.estimated && (type === residual || type === "experts") ? "≈" : "";
         find(`[data-vram-value="${type}"]`).textContent = bytes == null ? "" : approximation + memorySize(bytes);
       }
@@ -318,8 +320,9 @@
           find("[data-vram-total]").textContent = text("vramTotal", {size: memorySize(memory.total)});
           paint(find, {...memory, experts, free});
           if (placementScale.bytesPerUnit) {
-            const left = memory.total - memory.free - (memory.experts ?? 0);
-            const width = Math.min(memory.total - left, placementScale.max * placementScale.bytesPerUnit);
+            const available = (memory.experts ?? 0) + memory.free;
+            const left = memory.total - available - (memory.other ?? 0);
+            const width = Math.min(available, placementScale.max * placementScale.bytesPerUnit);
             expertScaleElement.style.setProperty("--expert-low", `${100 * left / memory.total}%`);
             expertScaleElement.style.setProperty("--expert-width", `${100 * width / memory.total}%`);
           }

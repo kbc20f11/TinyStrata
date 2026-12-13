@@ -61,6 +61,7 @@
 .resource-dialog__vram-track span { flex: none; height: 100%; }
 .resource-dialog__vram-caption[hidden] + .resource-dialog__expert-scale .resource-dialog__vram-track { display: none; }
 [data-vram-segment="model"], [data-vram-row="model"] dt::before { background: #559edc; }
+[data-vram-segment="combined"], [data-vram-row="combined"] dt::before,
 [data-vram-segment="other"], [data-vram-row="other"] dt::before { background: var(--st-ink-muted); }
 [data-vram-segment="kv"], [data-vram-row="kv"] dt::before { background: #e2a950; }
 [data-vram-segment="vision"], [data-vram-row="vision"] dt::before { background: #a68beb; }
