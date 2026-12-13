@@ -59,7 +59,7 @@ class Engine(MockEngine):
 class Vision:
     def __init__(self, events, name, *, failed=False, can_start=False):
         self.events, self.name = events, name
-        self.gpu, self.elastic, self.running = True, False, False
+        self.gpu, self.running = True, False
         self.startup_error = "earlier image worker failure" if failed else ""
         self.can_start = can_start
 

@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 
 from serve import PRODUCT_VERSION, USER_AGENT
+from serve.stdio import print_diagnostic
 from serve.winjob import start_contained
 
 PROTOCOL = "2025-06-18"               # the MCP revision TinyStrata asks for; the server's answer is used as given
@@ -129,7 +130,7 @@ class StdioTransport:
             if line:
                 self.stderr.append(line)
                 if os.environ.get("STRATA_DEBUG"):
-                    print(f"[mcp {self.name}] {line}", flush=True)
+                    print_diagnostic(f"[mcp {self.name}] {line}")
 
     def _read(self):
         for raw in self._lines(self.proc.stdout):
@@ -426,14 +427,14 @@ class McpServer:
                     break
             self.tools, self.status = tools, "ready"
             names = ", ".join(x["name"] for x in tools[:8]) + (", ..." if len(tools) > 8 else "")
-            print(f"[tinystrata] MCP サーバー {self.name!r} で {len(tools)} 件のツールを利用できます。"
-                  f"{' (' + names + ')' if tools else ''}", flush=True)
+            print_diagnostic(f"[tinystrata] MCP サーバー {self.name!r} で {len(tools)} 件のツールを利用できます。"
+                             f"{' (' + names + ')' if tools else ''}")
             return True
         except McpError as e:
             self.status, self.error, self.tools = "failed", str(e), []
             t.close()
-            print(f"[tinystrata] MCP サーバー {self.name!r} に接続できませんでした。{e}\n"
-                  "このサーバーのツールを使わずにチャットを続けられます。", flush=True)
+            print_diagnostic(f"[tinystrata] MCP サーバー {self.name!r} に接続できませんでした。{e}\n"
+                             "このサーバーのツールを使わずにチャットを続けられます。")
             return False
 
     def call(self, tool: str, arguments: dict, timeout: float, cancel=None) -> dict:
@@ -443,7 +444,7 @@ class McpServer:
                 # start is tried again at most every 10 s, so a broken command does not run on every call
                 if self.status == "failed" and time.monotonic() - self.last_start < 10:
                     raise McpError(f"the server is not running ({self.error or 'it stopped'})")
-                print(f"[tinystrata] 停止した MCP サーバー {self.name!r} に再接続します。", flush=True)
+                print_diagnostic(f"[tinystrata] 停止した MCP サーバー {self.name!r} に再接続します。")
                 if not self._start():
                     raise McpError(f"the server could not be started again: {self.error}")
             t = self.transport
@@ -642,7 +643,7 @@ def settings_from(cfg: dict) -> dict:
                 raise SystemExit(f"[tinystrata] mcp.{key}={value!r} は無効です。正の整数を指定してください。")
             out[key] = int(value)
         else:
-            print(f"[tinystrata] 未知の設定 mcp.{key}={value!r} を無視しました。", flush=True)
+            print_diagnostic(f"[tinystrata] 未知の設定 mcp.{key}={value!r} を無視しました。")
     return out
 
 

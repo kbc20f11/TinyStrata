@@ -12,6 +12,15 @@ from __future__ import annotations
 import sys
 
 
+def print_diagnostic(message: str) -> None:
+    """Keep API requests working when a host redirects stdout to a legacy code page."""
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError as error:
+        safe = message.encode(error.encoding, errors="backslashreplace").decode(error.encoding)
+        print(safe, flush=True)
+
+
 def configure_utf8_stdio(streams=None) -> None:
     """Keep valid Unicode intact; represent lone surrogates in diagnostics.
 

@@ -283,16 +283,15 @@ class IntelServerIntegration(unittest.TestCase):
         engine = server.MockEngine(server.ByteTokenizer(), "", max_context=8192)
         engine.info = {"backend": "sycl", "memory_model": "uma"}
         engine.alive = Mock(return_value=True)
-        engine.unload, engine.close, engine.vram = Mock(), Mock(), Mock()
+        engine.unload, engine.close = Mock(), Mock()
         return server.Service(engine, server.ByteTokenizer(), SimpleNamespace(call_format="function"),
                               model_name=server.default_model_name(cfg or self.cfg),
                               generation_defaults=cfg or self.cfg,
                               sampling_defaults=(cfg or self.cfg).get("sampling"))
 
-    def test_native_args_resolve_auto_without_cuda_learning_or_duplicate_serve(self):
+    def test_native_args_resolve_auto_without_cuda_ordinal_or_duplicate_serve(self):
         original = deepcopy(self.cfg)
-        with patch.object(server, "learned_profile_args", side_effect=AssertionError("CUDA learning")), \
-             patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")):
+        with patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")):
             args = server.engine_args(self.cfg)
         self.assertNotIn("--serve", args)
         self.assertEqual(args[args.index("--max-context") + 1], "auto")
@@ -479,9 +478,7 @@ class IntelServerIntegration(unittest.TestCase):
             svc.min_free_vram_mib = 1
             with self.assertRaises(ValueError):
                 svc.check_load_policy()
-        with self.assertRaises(ValueError):
-            svc.vram(0)
-        svc.engine.vram.assert_not_called()
+        self.assertFalse(hasattr(svc, "vram"))
         control = ModelSwitcher(svc, self.cfg, self.path, server)
         with patch("serve.model_switch.expert_geometry", side_effect=AssertionError("discrete placement")):
             for operation in (control.expert_placement, lambda: control.start_expert_placement(QWEN, 50),

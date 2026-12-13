@@ -53,6 +53,16 @@ class ServerProductMessages(unittest.TestCase):
         self.engine.info.clear()
         self.assertEqual(self.request("/props")[1]["build_info"], props["build_info"])
 
+    def test_redirected_windows_diagnostics_do_not_interrupt_an_http_response(self):
+        with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict") as output:
+            with redirect_stdout(output):
+                status, result = self.request("/props", Host="untrusted.invalid")
+            self.assertEqual(status, 403)
+            self.assertIn("DNS リバインディング", result["error"]["message"])
+            self.assertIn(b"untrusted.invalid", output.buffer.getvalue())
+            self.assertEqual(output.encoding, "cp1252")
+        self.assertEqual(self.request("/props")[0], 200)
+
     def test_rejections_keep_access_checks_and_allow_a_corrected_request(self):
         status, result = self.request("/props", Host="untrusted.invalid")
         self.assertEqual(status, 403)

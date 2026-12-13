@@ -137,6 +137,22 @@ class ReadyProtocol(unittest.TestCase):
         self.assertTrue(worker.stopped)
         self.assertFalse(worker.alive())
 
+    def test_unload_reaps_an_unavailable_vision_process_after_engine_exit(self):
+        proc = self.child("import sys\nprint('READY 128', flush=True)\n"
+                          "sys.exit(0 if sys.stdin.readline().strip() == 'QUIT' else 1)\n")
+        worker = self.worker(proc)
+        self.assertEqual(worker._await_ready(3, []).strip(), "READY 128")
+        worker.stopped = True  # Prior shutdown marked it unavailable but left its process alive.
+        svc = service(worker)
+        self.assertFalse(svc.loaded())
+        self.assertFalse(worker.alive())
+        self.assertIsNone(proc.poll())
+        with redirect_stdout(StringIO()):
+            self.assertEqual(svc.unload(), "unloaded")
+        self.assertEqual(proc.poll(), 0)
+        self.assertIsNone(worker.proc)
+        self.assertEqual(svc.unload(), "not loaded")
+
     def test_engine_termination_failures_do_not_mark_it_unloaded(self):
         engine = object.__new__(api.StrataEngine)
         proc = engine.proc = mock.Mock()
@@ -160,7 +176,7 @@ class ReadyProtocol(unittest.TestCase):
 class FakeVision:
     def __init__(self, events, fail=True, gpu=True):
         self.events, self.fail, self.gpu = events, fail, gpu
-        self.elastic, self.running, self.startup_error = False, False, ""
+        self.running, self.startup_error = False, ""
 
     def alive(self):
         return self.running
@@ -206,15 +222,13 @@ class ServiceResilience(unittest.TestCase):
     def test_unload_releases_live_vision_after_the_engine_has_exited(self):
         events = []
         vision = FakeVision(events, fail=False)
-        vision.running, vision.elastic = True, True
+        vision.running = True
         svc = service(vision, events=events)
-        svc.vision_held = True
 
         self.assertFalse(svc.loaded())
         with redirect_stdout(StringIO()):
             self.assertEqual(svc.unload(), "unloaded")
         self.assertFalse(vision.alive())
-        self.assertFalse(svc.vision_held)
         self.assertEqual(svc.unload(), "not loaded")
         self.assertEqual(events, ["vision.unload"])
 
@@ -238,7 +252,6 @@ class ServiceResilience(unittest.TestCase):
         vision = FakeVision([], fail=False)
         vision.running = True
         svc = service(vision)
-        svc.vision_held = True
         # Readiness can already be false while the native process is still alive.
         svc.engine.proc = SimpleNamespace(poll=lambda: None)
         with mock.patch.object(svc.engine, "unload", side_effect=api.EngineStuck("engine is still running")) as stop:
@@ -246,25 +259,6 @@ class ServiceResilience(unittest.TestCase):
                 svc.unload()
         stop.assert_called_once()
         self.assertFalse(vision.alive())
-        self.assertFalse(svc.vision_held)
-
-    def test_unload_retries_stopping_vision_even_after_it_reports_unavailable(self):
-        vision = object.__new__(api.Vision)
-        proc = vision.proc = mock.Mock()
-        vision.stopped, vision.elastic = True, False
-        proc.poll.return_value = None
-        svc = service(vision)
-        self.assertFalse(vision.alive())
-        self.assertFalse(svc.vision_held)
-
-        def exit_process(*, timeout):
-            proc.poll.return_value = 0
-            return 0
-
-        proc.wait.side_effect = exit_process
-        with redirect_stdout(StringIO()):
-            self.assertEqual(svc.unload(), "unloaded")
-        self.assertIsNone(vision.proc)
 
     def test_unload_can_reload_the_engine_and_image_worker(self):
         events = []
@@ -286,7 +280,6 @@ class ServiceResilience(unittest.TestCase):
                 vision = FakeVision([], fail=False)
                 vision.running = True
                 svc = service(vision, loaded=True)
-                svc.vision_held = True
                 handler = object.__new__(api.make_handler(svc))
                 handler.path = path
                 handler.headers = {"Content-Type": "application/json"}
@@ -301,7 +294,7 @@ class ServiceResilience(unittest.TestCase):
                 self.assertEqual(status, 503)
                 self.assertIn("encoder is still running", response["error"]["message"])
                 self.assertTrue(vision.alive())
-                self.assertTrue(svc.vision_held)
+                self.assertFalse(svc.loaded())
 
                 with redirect_stdout(StringIO()):
                     handler.do_POST()
@@ -309,7 +302,25 @@ class ServiceResilience(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(response["status"], "unloaded")
                 self.assertFalse(vision.alive())
-                self.assertFalse(svc.vision_held)
+
+    def test_retired_resize_endpoint_cannot_mutate_or_queue_a_reserve(self):
+        for backend in ("cuda", "hip", "sycl"):
+            for loaded in (False, True):
+                with self.subTest(backend=backend, loaded=loaded):
+                    events = []
+                    svc = service(loaded=loaded, events=events)
+                    svc.backend = backend
+                    handler = object.__new__(api.make_handler(svc))
+                    handler.path = "/v1/vram"
+                    handler.headers = {"Content-Type": "application/json"}
+                    handler.watch_done = None
+                    handler._body = lambda: b'{"reserve_mib":1024}'
+                    for request in (handler.do_GET, handler.do_POST):
+                        handler._json = mock.Mock()
+                        request()
+                        self.assertEqual(handler._json.call_args.args[0], 404)
+                    self.assertEqual(svc.loaded(), loaded)
+                    self.assertEqual(events, [])
 
     def test_native_inkling_vision_status_follows_loaded_capability(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -418,33 +429,25 @@ class ServiceResilience(unittest.TestCase):
         self.assertEqual(svc.vision_error, "first failure")
         self.assertFalse(svc.vision_available())
 
-    def test_explicit_retry_rearms_an_elastic_encoder_without_allocating_it(self):
+    def test_cpu_encoder_retries_without_restarting_the_text_engine(self):
         events = []
-        vision = FakeVision(events)
-        vision.elastic, vision.startup_error = True, "first failure"
+        vision = FakeVision(events, gpu=False)
+        vision.startup_error = "first failure"
         svc = service(vision, loaded=True, events=events)
-        svc.load(retry_vision=True)
-        self.assertEqual(events, [])
+        with redirect_stdout(StringIO()):
+            svc.load(retry_vision=True)
+            self.assertEqual(svc.vision_error, "image allocation refused")
+            self.assertFalse(svc.vision_available())
+            self.assertTrue(svc.loaded())
+            svc.load()
+            self.assertEqual(events, ["vision.restart"])
+            vision.fail = False
+            svc.load(retry_vision=True)
+        self.assertEqual(events, ["vision.restart", "vision.restart"])
         self.assertEqual(svc.vision_error, "")
+        self.assertTrue(vision.alive())
         self.assertTrue(svc.vision_available())
-
-    def test_failed_elastic_budget_restore_preserves_the_image_failure(self):
-        for restore_error in (ValueError("reserve refused"), api.EngineDied("engine stopped")):
-            with self.subTest(error=type(restore_error).__name__):
-                events = []
-                vision = FakeVision(events)
-                vision.elastic, vision.elastic_mib = True, 1024
-                svc = service(vision, loaded=True, events=events)
-                svc.engine.vram = mock.Mock(side_effect=[{}, restore_error])
-                with mock.patch.object(svc, "free_vram_mib", return_value=None), \
-                        mock.patch.object(api.time, "sleep"), redirect_stdout(StringIO()), \
-                        mock.patch.object(api.sys, "stderr", StringIO()):
-                    with self.assertRaisesRegex(ValueError, "image allocation refused"):
-                        svc._vision_up()
-                self.assertFalse(svc.vision_held)
-                self.assertEqual(svc.vision_error, "image allocation refused")
-                self.assertEqual(svc.engine.vram.call_count, 2)
-                self.assertFalse(svc.vision_available())
+        self.assertTrue(svc.loaded())
 
     def test_failure_is_not_stale_across_services_or_model_replacement(self):
         bad, good = FakeVision([]), FakeVision([], fail=False)

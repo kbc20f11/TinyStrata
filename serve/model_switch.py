@@ -92,7 +92,6 @@ MODEL_FIELDS = (
     'tool_call_recovery', 'codex_compaction_cache', 'codex_thread_titles',
     'slot_save_path', 'embeddings', 'conv_log', 'rate', 'live_reqs', 'history',
     'totals', 'last_timings', 'latencies', 'last_request_at', 'status',
-    'vram_reserve', 'vram_reserve_asked', 'vision_held', 'last_image_at',
     'intel_gemma_mtp', 'intel_gemma_mtp_resolved',
     'intel_memory_reserve_supported', 'intel_allocation_budget_supported',
 )
@@ -833,8 +832,6 @@ class ModelSwitcher:
         try:
             if cfg.get('vision'):
                 vision_config = api.vision_config(cfg, native_env)
-                if cfg.get('vram_elastic') is not True:
-                    vision_config['elastic'] = False
                 vision = api.Vision(vision_config,
                                     log=open(cfg['log'], 'a', encoding='utf-8') if cfg.get('log') else None,
                                     env=api.vision_env(cfg, native_env), lazy=True)
@@ -900,8 +897,6 @@ class ModelSwitcher:
             raise ValueError('the selected engine does not support image embeddings')
         if require_vision and not bundle.fresh.vision_available():
             raise ValueError(bundle.fresh.vision_off_reason())
-        if require_vision and getattr(bundle.vision, 'elastic', False):
-            bundle.fresh.last_image_at = time.time()
 
     def _publish(self, bundle):
         import serve.frontend as frontend
@@ -912,7 +907,6 @@ class ModelSwitcher:
             if getattr(self, '_intel', False):
                 svc.intel_profile = bundle.fresh.intel_profile
             svc.model_available = True
-        svc.start_vision_idle()
         frontend.ENV_TO_USER = bundle.config.get('env_to_user') is True
         with frontend._TOOL_ORDERS_LOCK:
             frontend._TOOL_ORDERS.clear()

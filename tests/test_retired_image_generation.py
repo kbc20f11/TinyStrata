@@ -30,10 +30,10 @@ class GeneratorRetirement(unittest.TestCase):
                     self.assertFalse(changed)
                     self.assertEqual(again, after)
 
-    def test_generator_only_restore_hook_is_no_longer_adopted_on_model_switch(self):
-        self.assertNotIn('restore_after_load', MODEL_FIELDS)
+    def test_switch_keeps_image_understanding_without_retired_worker_state(self):
+        for key in ('restore_after_load', 'last_image_at', 'vision_held', 'vram_reserve', 'vram_reserve_asked'):
+            self.assertNotIn(key, MODEL_FIELDS)
         self.assertIn('vision', MODEL_FIELDS)
-        self.assertIn('last_image_at', MODEL_FIELDS)
 
 
 if __name__ == '__main__':

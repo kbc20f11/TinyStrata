@@ -378,6 +378,16 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-msg { max-width: min(100%, 900px); }
 .st-toast .st-btn { white-space: nowrap; }
 .st-toasts { pointer-events: none; max-width: calc(100vw - 24px); }
+/* A load notification must leave the chat controls clickable, even under zoom. */
+@supports (top: anchor(--chat-header bottom)) {
+  .st-header { anchor-name: --chat-header; }
+  body:has(#view-chat:not([hidden])) .st-toasts {
+    top: calc(anchor(--chat-header bottom) + 12px);
+    bottom: auto;
+    max-height: 45dvh;
+    overflow-y: auto;
+  }
+}
 .st-toast { pointer-events: auto; }
 .st-toast > .st-icon { flex-shrink: 0; }
 .st-toast__body { flex: 1; min-width: 0; overflow-wrap: anywhere; }

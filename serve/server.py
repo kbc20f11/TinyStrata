@@ -61,6 +61,7 @@ from serve.frontend import (THINK_END, ChatTemplate, Event, InklingOutputParser,
                             tool_choice_of, unmark_think_literals)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve import PRODUCT_VERSION, USER_AGENT, config  # noqa: E402
+from serve.stdio import print_diagnostic
 from serve import inkling_vision  # noqa: E402
 from serve.tinyconfig import clover_vision_enabled, single_gpu_index  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
@@ -1377,37 +1378,6 @@ class StrataEngine:
         if len(f) >= 16:                                  # #588 (engine 0.1.39+): routed experts read over PCIe
             self.last.update(offloaded=int(f[15]))
 
-    def vram(self, reserve_mib: int | None, timeout: float = 120.0) -> dict:
-        """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
-        expert cache until that much VRAM is free, or grows it back when more is free; None: back to the reserve it
-        started with.  -> the engine's figures (expert_slots, expert_cache_mib, vram_free_mib, ...); raises ValueError
-        with the engine's reason (e.g. it was not started with --vram-elastic), EngineDied when it ended."""
-        if not self.alive():
-            raise EngineDied("the engine is not running")
-        self.proc.stdin.write("VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}") + "\n")
-        self.proc.stdin.flush()
-        deadline = time.time() + timeout
-        while True:
-            try:
-                line = self.lines.get(timeout=max(0.1, deadline - time.time()))
-            except queue.Empty:
-                raise EngineDied("the engine did not answer the VRAM command") from None
-            if line is None:
-                raise EngineDied("the engine ended")
-            line = line.strip()
-            if line.startswith("ERR"):
-                raise ValueError(line[4:].strip() or "the engine refused the VRAM command")
-            if line.startswith("VRAM "):
-                out = {}
-                for kv in line.split()[1:]:
-                    k, _, v = kv.partition("=")
-                    out[k] = int(v) if v.lstrip("-").isdigit() else v
-                self.info.update({k: out[k] for k in ("expert_slots", "vram_free_mib") if k in out})
-                self.info["vram"] = out
-                return out
-            if time.time() > deadline:
-                raise EngineDied("the engine did not answer the VRAM command")
-
     @staticmethod
     def sampling_keys(sampling: dict, *, arch: str | None = None) -> str:
         keys = ""
@@ -2563,13 +2533,7 @@ class Vision:
         self.lock = threading.RLock()
         self.cache: dict[str, tuple[Path, int]] = {}
         self._cache_pins: dict[Path, int] = {}
-        # opt-in (the vision section's "elastic": true, with the config's "vram_elastic"): the encoder starts with the
-        # first picture and stops after elastic_idle_s without one; while it runs, the engine's expert cache keeps
-        # elastic_mib of VRAM free for it (Service._vision_up / _vision_idle_down)
-        self.elastic = cfg.get("elastic") is True
-        self.elastic_mib = int(cfg.get("elastic_mib") or 2048)
-        self.elastic_idle_s = float(cfg.get("elastic_idle_s") or 120)
-        if not lazy and not self.elastic:
+        if not lazy:
             try:
                 self.restart()
             except (RuntimeError, OSError):
@@ -3076,11 +3040,11 @@ def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
         known = False
     role = tok.encode("system", parse_special=True)
     if not known or len(role) != 1:
-        print('[strata] このエンジンとトークナイザーの組み合わせでは effort_position の "end" を使用できません。'
-              '思考レベルはプロンプトの先頭で指定します。', flush=True)
+        print_diagnostic('[strata] このエンジンとトークナイザーの組み合わせでは effort_position の "end" を使用できません。'
+                         '思考レベルはプロンプトの先頭で指定します。')
         return None
-    print("[strata] effort_position end が有効です。思考レベルの変更を回答の直前に挿入し、"
-          "会話のキャッシュを再利用します。", flush=True)
+    print_diagnostic("[strata] effort_position end が有効です。思考レベルの変更を回答の直前に挿入し、"
+                     "会話のキャッシュを再利用します。")
     return ["--tail-role-token", str(role[0])]
 
 
@@ -3124,16 +3088,8 @@ def engine_args(cfg: dict) -> list[str]:
         if cfg["vision"].get("gpu") and "--vram-reserve-mib" not in args:
             args += ["--vram-reserve-mib", "700"]
             note += " --vram-reserve-mib 700"
-        print(f"[strata] モデルの画像設定に合わせて起動引数に {note} を追加しました。", flush=True)
-    # #533 (opt-in): "vram_elastic": true - the expert cache in segments, so POST /v1/vram can give VRAM back to other
-    # programs and take it back; "vram_segment_mib" sets the segment size (the engine's default: 512)
-    if cfg.get("vram_elastic") is True and "--vram-elastic" not in args:
-        args.append("--vram-elastic")
-        seg = cfg.get("vram_segment_mib")
-        if isinstance(seg, int) and not isinstance(seg, bool) and seg > 0 and "--vram-segment-mib" not in args:
-            args += ["--vram-segment-mib", str(seg)]
-    args += parallel_args(cfg, args)
-    return learned_profile_args(cfg, args)
+        print_diagnostic(f"[strata] モデルの画像設定に合わせて起動引数に {note} を追加しました。")
+    return args
 
 
 def inkling_engine_args(cfg: dict) -> list[str]:
@@ -3156,68 +3112,6 @@ def inkling_engine_args(cfg: dict) -> list[str]:
         args += ["--draft", "off"]
     if cfg.get("inkling_vision"):
         args += ["--vision", cfg["inkling_vision"]]
-    return args
-
-
-PARALLEL_MAX = 8      # the engine's batch window holds at most 8 rows (kVerifyMaxT); --batch-mtp waves more through it
-
-
-def parallel_args(cfg: dict, args: list[str]) -> list[str]:
-    """#465 (opt-in): "parallel": N in the config - up to N requests decode together in the engine's batch slots
-    (--batch N); more wait their turn.  1 or absent: one request at a time, as before.  A value the engine cannot use
-    is said and passed on: the engine warns and adjusts (recommend, never force)."""
-    if "--batch" in args or "--slots" in args:
-        return []
-    n = cfg.get("parallel")
-    if n is None or n is False:
-        return []
-    if isinstance(n, bool) or not isinstance(n, int):
-        print(f'[strata] "parallel" must be a whole number of requests (2..{PARALLEL_MAX}), not {n!r}: ignored',
-              flush=True)
-        return []
-    if n <= 1:
-        return []
-    if n > PARALLEL_MAX and "--batch-mtp" not in args and os.environ.get("STRATA_BATCH_MTP", "0") in ("", "0"):
-        print(f'[strata] "parallel": {n} - the engine runs at most {PARALLEL_MAX} requests together; it will use '
-              f"{PARALLEL_MAX}", flush=True)
-    return ["--batch", str(n)]
-
-
-def profile_shape(path: str) -> tuple[int, int] | None:
-    """An expert profile's (layers, experts per layer), from its header (tools/make_profile.py's format), or None
-    when the file is missing, is not one or is shorter than the pairs its header promises."""
-    try:
-        with open(path, "rb") as f:
-            head = f.read(24)
-            size = os.fstat(f.fileno()).st_size
-    except OSError:
-        return None
-    if len(head) < 24 or head[:4] != b"STRP":
-        return None
-    _, nl, ne, _, n = struct.unpack("<5I", head[4:])
-    return (nl, ne) if size >= 24 + 4 * n else None
-
-
-def learned_profile_args(cfg: dict, args: list[str]) -> list[str]:
-    """#477 (opt-in): "expert_profile_save": "<path>" in the config has the engine (0.1.36+) save what its adaptive
-    tier learned there - on QUIT and every "expert_profile_save_every" minutes (10 by default, 0 = at QUIT only) -
-    and the next start begins from it instead of the config's --expert-profile, when it is a profile of the same
-    model (its header's layers and experts match); otherwise from the config's own, as before.  A relative path is
-    the engine's (the config's "cwd").  Without the key, the arguments are the config's, unchanged."""
-    save = cfg.get("expert_profile_save")
-    if not isinstance(save, str) or not save.strip() or "--expert-profile-save" in args:
-        return args
-    args = args + ["--expert-profile-save", save]
-    every = cfg.get("expert_profile_save_every")
-    if isinstance(every, (int, float)) and not isinstance(every, bool) and every >= 0:
-        args += ["--expert-profile-save-every", str(every)]
-    if "--expert-profile" in args[:-1]:
-        i = args.index("--expert-profile") + 1
-        here = cfg.get("cwd") or "."
-        learned = profile_shape(save if os.path.isabs(save) else os.path.join(here, save))
-        base = profile_shape(args[i] if os.path.isabs(args[i]) else os.path.join(here, args[i]))
-        if learned is not None and learned == base:
-            args[i] = save
     return args
 
 
@@ -3602,8 +3496,6 @@ class Service:
         if (generation_defaults or {}).get("backend") == "sycl":
             from serve.intel_backend import validate_config
             validate_config(generation_defaults, allow_uninstalled=True)
-            if vision is not None and getattr(vision, "elastic", False):
-                raise ValueError("Intel image encoders must remain resident before KV allocation")
             from serve.model_setup import validate_intel_executable
             from serve.intel_memory_reserve import allocation_budget_supported, supported
             proof = validate_intel_executable(generation_defaults, allow_legacy=True)
@@ -3688,11 +3580,6 @@ class Service:
         self.before_load_ignore_failure = False          # #1997: load even when it fails, without a VRAM check
         self.vram_free_wait_s = 15.0                     # how long a full card is waited on (memory given back)
         self.before_load_strict = False                  # #1997: refuse (503) whenever it fails
-        self.vram_reserve = None                         # #533: the last POST /v1/vram reserve (None: the start's)
-        self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
-        self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
-        self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
-        self.vision_idle_started = False
         self.reasoning_loop_recovery = False
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
@@ -3826,10 +3713,9 @@ class Service:
         return value if value > 0 else None
 
     def _vision_down(self) -> bool:
-        """The encoder should run and does not (the engine's load starts it again).  An elastic encoder is down
-        between pictures by design: it starts in the image turn (_vision_up), not with the engine."""
-        return (self.vision is not None and not self.vision_error and hasattr(self.vision, "alive") and not self.vision.alive()
-                and not getattr(self.vision, "elastic", False))
+        """The configured encoder stopped and should start before the next model load."""
+        return (self.vision is not None and not self.vision_error and hasattr(self.vision, "alive")
+                and not self.vision.alive())
 
     @property
     def vision_error(self) -> str:
@@ -3866,95 +3752,6 @@ class Service:
             return error
         return (f"images are unavailable: {self.vision_error}; retry loading the model to retry the image encoder"
                 if self.vision_error else "this server was started without the vision encoder, so it cannot read images")
-
-    def _engine_reserve(self) -> int | None:
-        """The VRAM the engine keeps free for other programs outside an elastic encoder's turn: the last POST /v1/vram
-        reserve, or 0 when none was asked (the cache grows back to its full size; None would leave the reserve the engine
-        started with, a segment or more below the size it had)."""
-        return self.vram_reserve if self.vram_reserve_asked else 0
-
-    def _vision_up(self):
-        """The image turn's start for an elastic encoder that is not running (the caller holds self.fifo): the expert
-        cache first keeps the encoder's elastic_mib of VRAM free on top of the reserve, then the encoder starts (load and
-        warm-up, a few seconds).  If the cache cannot shrink (an engine without --vram-elastic, the resident low-RAM mode)
-        the encoder starts anyway, as a non-elastic one would."""
-        v = self.vision
-        if not getattr(v, "elastic", False) or v.alive():
-            return
-        if hasattr(self.engine, "vram") and self.loaded():
-            try:
-                out = self.engine.vram((self._engine_reserve() or 0) + v.elastic_mib)
-                self.vision_held = True
-                print(f"[strata] images: the expert cache keeps {v.elastic_mib} MiB free for the image encoder "
-                      f"({out.get('expert_cache_mib')} of {out.get('expert_cache_full_mib')} MiB left)", flush=True)
-            except ValueError as e:
-                print(f"[strata] images: the expert cache did not make room for the image encoder ({e}); starting "
-                      "it anyway", flush=True)
-        if self.vision_held:
-            time.sleep(0.2)          # the driver's free-VRAM counter shows the cache's release a moment later
-        free0, t0 = self.free_vram_mib(), time.time()
-        try:
-            v.restart()
-        except EngineStuck:
-            raise
-        except (RuntimeError, OSError) as error:
-            v.startup_error = str(error)
-            if self.vision_held:
-                try:
-                    if hasattr(self.engine, "vram"):
-                        self.engine.vram(self._engine_reserve())
-                except (ValueError, EngineDied) as restore_error:
-                    print(f"[tinystrata] the image encoder's VRAM reserve was not restored: {restore_error}",
-                          file=sys.stderr, flush=True)
-                finally:
-                    self.vision_held = False
-            raise ValueError(self.vision_off_reason()) from error
-        free1 = self.free_vram_mib()
-        took = f", {free0 - free1} MiB of VRAM" if free0 is not None and free1 is not None else ""
-        print(f"[strata] images: the image encoder started in {time.time() - t0:.1f} s{took}", flush=True)
-
-    def _vision_idle_down(self, force: bool = False) -> str:
-        """An elastic encoder idle for elastic_idle_s (or force) stops, and the expert cache takes its VRAM back:
-        "down", "busy" (a request holds the turn, or a picture came more recently) or "nothing" (not elastic or not
-        holding anything)."""
-        v = self.vision
-        if not getattr(v, "elastic", False) or not (self.vision_held or v.alive()):
-            return "nothing"
-        if not force and time.time() - self.last_image_at < v.elastic_idle_s:
-            return "busy"
-        if not self.fifo.acquire(blocking=False):
-            return "busy"
-        try:
-            v.unload()
-            if self.vision_held and hasattr(self.engine, "vram") and self.loaded():
-                out = self.engine.vram(self._engine_reserve())
-                print(f"[strata] images: the image encoder stopped after {v.elastic_idle_s:g} s without a picture; "
-                      f"the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
-                      f"{out.get('expert_cache_full_mib')} MiB)", flush=True)
-            self.vision_held = False
-            return "down"
-        finally:
-            self.fifo.release()
-
-    def start_vision_idle(self):
-        v = self.vision
-        if self.vision_idle_started or not getattr(v, "elastic", False):
-            return
-        self.vision_idle_started = True
-        print(f"[strata] images: the image encoder starts with the first picture and stops after {v.elastic_idle_s:g} s "
-              f"without one; while it runs the expert cache keeps {v.elastic_mib} MiB free for it", flush=True)
-
-        def loop():
-            while True:
-                current = self.vision
-                delay = max(1.0, min(30.0, getattr(current, "elastic_idle_s", 4) / 4))
-                if self.stopping.wait(delay):
-                    return
-                try:
-                    self._vision_idle_down()
-                except Exception as e:                 # tried again at the next turn; the thread keeps running
-                    print(f"[strata] images: stopping the idle image encoder: {e}", flush=True)
-        threading.Thread(target=loop, daemon=True).start()
 
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the engine's (first) GPU, from NVML (AMD backend: amdgpu's sysfs files, #301); None when it can't
@@ -4035,11 +3832,8 @@ class Service:
         the free-VRAM check.  The caller holds self.fifo."""
         if not self.model_available:
             raise GpuBusy("the model is not ready; POST /v1/model/download, then poll GET /v1/model/download")
-        retry_image = retry_vision and bool(self.vision_error)
-        vision_down = self._vision_down() or (retry_image and not getattr(self.vision, "elastic", False))
+        vision_down = self._vision_down() or (retry_vision and bool(self.vision_error))
         if self.loaded() and not vision_down:
-            if retry_image:                            # elastic: re-arm its next image turn, not a permanent allocation
-                self.vision.startup_error = ""
             return
         if self.loaded() and vision_down and (getattr(self.vision, "gpu", False) or getattr(self, "backend", None) == "sycl"):
             # A crashed GPU encoder released its allocation. The language engine
@@ -4062,8 +3856,6 @@ class Service:
             else:
                 self.vision.startup_error = ""
                 vision_started = True
-        elif retry_image:
-            self.vision.startup_error = ""              # elastic encoder retries with the next picture
         if self.loaded():
             return
         if getattr(self.engine, "unloaded", False):
@@ -4082,53 +3874,13 @@ class Service:
                 self.vision.unload()
             raise
         print("[strata] the engine is running again", flush=True)
-        if self.vram_reserve is not None and hasattr(self.engine, "vram"):   # #533: the reserve asked for last
-            try:
-                self.engine.vram(self.vram_reserve)
-            except (ValueError, EngineDied) as e:
-                print(f"[strata] the VRAM reserve ({self.vram_reserve} MiB) was not applied: {e}", flush=True)
-
-    vram_wait_s = 300.0                                  # #533: how long POST /v1/vram waits for a running request
-
-    def vram(self, reserve_mib: int | None) -> dict:
-        """#533, POST /v1/vram: keep `reserve_mib` of VRAM free for other programs (None: the reserve the engine
-        started with), applied between requests - a request that is running finishes first (up to wait_s).  Only an
-        engine started with --vram-elastic (the config's "vram_elastic": true) can do it; it never resizes on its own.
-        An unloaded engine applies it when it loads.  -> {"status": ..., and the engine's figures}."""
-        if getattr(self, "backend", None) == "sycl":
-            raise ValueError("Intel UMA does not support discrete VRAM resizing")
-        if not hasattr(self.engine, "vram"):
-            raise ValueError("this engine cannot resize its VRAM use")
-        if not self.fifo.acquire(timeout=self.vram_wait_s):
-            raise ModelBusy("a request is still running; try again when it has finished")
-        # parallel requests do not hold the fifo: the engine's control lines (a prompt being admitted) are taken too,
-        # and the engine refuses a resize while a slot decodes
-        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
-        if ctl is not None and not ctl.acquire(timeout=self.vram_wait_s):
-            self.fifo.release()
-            raise ModelBusy("a request is still running; try again when it has finished")
-        try:
-            if not self.loaded():
-                self.vram_reserve, self.vram_reserve_asked = reserve_mib, True
-                return {"status": "not loaded", "reserve_mib": reserve_mib,
-                        "note": "applied when the model loads"}
-            # an elastic encoder that runs keeps its VRAM on top of the asked reserve
-            out = self.engine.vram((reserve_mib or 0) + self.vision.elastic_mib if self.vision_held else reserve_mib)
-            self.vram_reserve, self.vram_reserve_asked = reserve_mib, True
-            print(f"[strata] VRAM: {out.get('vram_free_mib')} MiB free, expert cache {out.get('expert_cache_mib')} of "
-                  f"{out.get('expert_cache_full_mib')} MiB ({out.get('expert_slots')} experts)", flush=True)
-            return {"status": "ok", **out}
-        finally:
-            if ctl is not None:
-                ctl.release()
-            self.fifo.release()
 
     def _say_died(self, e: Exception) -> None:
         """The server window's line for an engine that died (or was ended, #481) in the middle of a request."""
         note = self.engine.death_note() if hasattr(self.engine, "death_note") else ""
         log = getattr(self.engine, "log_path", None)
-        print(f"[strata] {e} {note}\n次のリクエストでエンジンを再起動します。"
-              f"{'ログ ' + log if log else ''}", flush=True)
+        print_diagnostic(f"[strata] {e} {note}\n次のリクエストでエンジンを再起動します。"
+                         f"{'ログ ' + log if log else ''}")
 
     def load(self, *, retry_vision=False):
         """POST /load and every generation request: start the engine now if it is unloaded (raises GpuBusy)."""
@@ -4178,7 +3930,7 @@ class Service:
             engine, vision = self.engine, self.vision
             workers = getattr(engine, "engines", (engine,))
             engine_running = engine.alive() or any(owns_live_process(worker) for worker in workers)
-            vision_running = (self.vision_held or owns_live_process(vision) or
+            vision_running = (owns_live_process(vision) or
                               (hasattr(vision, "alive") and vision.alive()))
             if not engine_running and not vision_running:
                 return "not loaded"
@@ -4195,7 +3947,6 @@ class Service:
                 if engine_error is not None:
                     raise EngineStuck(f"{engine_error}; {error}") from error
                 raise
-            self.vision_held = False
             if engine_error is not None:
                 raise engine_error
             print(f"[strata] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''}; "
@@ -4503,8 +4254,7 @@ class Service:
             "activity": {"requests": totals["requests"] + int(busy), "in_flight": int(busy) + int(s.get("queued") or 0),
                          "last_request_at": int(last_at) if last_at else None},
             "last_timings": last_t,
-            "vram": dict((getattr(self.engine, "info", {}) or {}).get("vram") or {},
-                         elastic=bool((getattr(self.engine, "info", {}) or {}).get("vram_elastic"))),
+            "vram": dict((getattr(self.engine, "info", {}) or {}).get("vram") or {}),
             "machine": {
                 "at": int(time.time()),
                 "gpu": {"name": static.get("gpu_name"), "used_mib": scaled(hw.get("gpu_mem_used"), 2 ** 20),
@@ -4931,15 +4681,11 @@ class Service:
                 # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
                 # same FIFO as the requests.
                 with self._turn(cancel):
-                    self._vision_up()
-                    try:
-                        if hasattr(self.vision, "retain_encoded"):
-                            encoded = vision_files.enter_context(self.vision.retain_encoded(images, cancel))
-                        else:
-                            encoded = (self.vision.encode_all(images, cancel) if hasattr(self.vision, "encode_all")
-                                       else [self.vision.encode(src) for src in images])
-                    finally:
-                        self.last_image_at = time.time()
+                    if hasattr(self.vision, "retain_encoded"):
+                        encoded = vision_files.enter_context(self.vision.retain_encoded(images, cancel))
+                    else:
+                        encoded = (self.vision.encode_all(images, cancel) if hasattr(self.vision, "encode_all")
+                                   else [self.vision.encode(src) for src in images])
                 # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
                 # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
                 # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
@@ -5304,7 +5050,7 @@ class Service:
                     # issue #27: it died in an earlier request (or was unloaded) - start it again instead of failing
                     # (parallel requests do not hold the fifo: one of them starts it, the others wait for that).
                     # #1603: a parallel request stays counted as queued until it is registered as running below -
-                    # waiting here for the fifo (an image encode, a /v1/vram resize) left it neither - and one on a
+                    # waiting here for the fifo (an image encode) left it neither - and one on a
                     # loaded engine has nothing to start, so it does not wait for the fifo at all
                     try:
                         if not par:
@@ -5597,11 +5343,11 @@ class Service:
                     if cancel.is_set():
                         finish = "cancel"
                     elif looped:
-                        print(f"[strata] 思考の繰り返しを検出したため、{n} トークンで生成を終了しました"
-                              f'（coverage={repeat_coverage:.3f}、length、reasoning_loop_recovery="stop"）。', flush=True)
+                        print_diagnostic(f"[strata] 思考の繰り返しを検出したため、{n} トークンで生成を終了しました"
+                                         f'（coverage={repeat_coverage:.3f}、length、reasoning_loop_recovery="stop"）。')
                     elif repeated:
-                        print(f"[strata] 同じトークン（{self.tok.decode([run_tok])!r}）が {run_len} 回連続したため"
-                              "生成を終了しました（length、repeat_stop_tokens）。短い入力で再試行してください。", flush=True)
+                        print_diagnostic(f"[strata] 同じトークン（{self.tok.decode([run_tok])!r}）が {run_len} 回連続したため"
+                                         "生成を終了しました（length、repeat_stop_tokens）。短い入力で再試行してください。")
                 except GeneratorExit:                   # the client disconnected mid-stream
                     finish = "disconnect"
                     raise
@@ -5661,9 +5407,9 @@ class Service:
                             print(f"[strata] done: {n} tokens in {el:.0f} s ({rate:.1f} tok/s) "
                                   f"({finish}, cancel={cancel.is_set()}){hit_msg}", flush=True)
                             if finish == "length" and parser.state in ("reasoning", "rcall"):   # #530
-                                print("[strata] 思考中に出力上限に達したため、回答本文がありません。"
-                                      "リクエストまたはモデル設定の reasoning_budget_tokens を小さくし、"
-                                      "回答に使うトークン数を確保してください。", flush=True)
+                                print_diagnostic("[strata] 思考中に出力上限に達したため、回答本文がありません。"
+                                                 "リクエストまたはモデル設定の reasoning_budget_tokens を小さくし、"
+                                                 "回答に使うトークン数を確保してください。")
                             if os.environ.get("STRATA_DEBUG") and raw_ids:
                                 print(f"[strata] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                         st["busy"] = False
@@ -6340,8 +6086,8 @@ def make_handler(svc: Service):
             host = self.headers.get("Host")
             if svc.api_key or host_allowed(host, svc.host_names, "*" in svc.allowed_hosts):
                 return True
-            print(f"[strata] 許可されていない Host {host!r} へのリクエストを拒否しました"
-                  f"（接続元 {self.client_address[0]}）。", flush=True)
+            print_diagnostic(f"[strata] 許可されていない Host {host!r} へのリクエストを拒否しました"
+                             f"（接続元 {self.client_address[0]}）。")
             self._json(403, {"error": {"type": "forbidden", "message":
                              f"DNS リバインディング対策のため Host {host!r} へのアクセスを拒否しました。"
                              "TinyStrata の接続先を確認してください。信頼するホスト名はモデル設定の "
@@ -6357,7 +6103,7 @@ def make_handler(svc: Service):
                 return False
             if not origin_allowed(origin, self.headers.get("Host"), svc.host_names,
                                   [*svc.trusted_origins, *svc.cors_origins]):
-                print(f"[strata] 許可されていない接続元 {origin!r} からの API リクエストを拒否しました。", flush=True)
+                print_diagnostic(f"[strata] 許可されていない接続元 {origin!r} からの API リクエストを拒否しました。")
                 self._json(403, {"error": {"type": "forbidden", "message":
                                  f"{origin} からの API リクエストは許可されていません。"
                                  "接続元を確認し、信頼できる場合のみモデル設定の cors_origins に指定してください。"}})
@@ -6465,10 +6211,6 @@ def make_handler(svc: Service):
 
         def _get(self):
             path = self.path.split("?")[0].rstrip("/")
-            if path == "/v1/vram" and getattr(svc, "backend", None) == "sycl":
-                if self._authorized():
-                    raise ValueError("Intel UMA does not support discrete VRAM resizing")
-                return
             if path == "/v1/model/expert-placement":
                 if self._authorized():
                     if getattr(svc, "backend", None) == "sycl":
@@ -6790,17 +6532,6 @@ def make_handler(svc: Service):
                         result = "loaded"
                     self._json(200, {"status": result, **svc.v1_status()})
                     return
-                if path == "/v1/vram":                       # #533: give VRAM back to other programs, or take it
-                    if not self._own_page("VRAM 予約の変更"):
-                        return
-                    r = req.get("reserve_mib")
-                    if r is not None and (isinstance(r, bool) or not isinstance(r, int) or r < 0):
-                        raise ValueError("reserve_mib: a whole number of MiB (0 or more), or null for the start's")
-                    try:
-                        self._json(200, svc.vram(r))
-                    except EngineDied as e:
-                        self._json(503, {"error": {"type": "server_error", "message": str(e)}})
-                    return
                 if path == "/v1/responses":
                     self._responses(req)
                 elif path.startswith("/slots/"):
@@ -6825,11 +6556,11 @@ def make_handler(svc: Service):
                 else:
                     self._json(404, {"error": {"message": "not found"}})
             except EngineNonFinite as e:                    # #879, twice: not the request's fault
-                print(f"[strata] 503: {e}", flush=True)
+                print_diagnostic(f"[strata] 503: {e}")
                 self._json(503, responses_error_body(str(e), "server_error") if path == "/v1/responses"
                            else {"error": {"type": "server_error", "message": str(e)}})
             except ValueError as e:
-                print(f"[strata] 400 invalid request: {e}", flush=True)
+                print_diagnostic(f"[strata] 400 invalid request: {e}")
                 if path == "/v1/responses":
                     self._json(400, responses_error_body(str(e)))
                 else:
@@ -6849,8 +6580,7 @@ def make_handler(svc: Service):
                 if getattr(self, "answer_started", False):
                     raise
                 import traceback
-                print(f"[strata] 400 malformed request ({type(e).__name__}: {e}):\n" + traceback.format_exc(),
-                      flush=True)
+                print_diagnostic(f"[strata] 400 malformed request ({type(e).__name__}: {e}):\n" + traceback.format_exc())
                 body = {"error": {"type": "invalid_request_error",
                                   "message": f"the request is malformed ({type(e).__name__}: {e})"}}
                 self._json(400, responses_error_body(body["error"]["message"]) if path == "/v1/responses" else body)
@@ -7339,9 +7069,9 @@ def warn_tight_ram(arena_mib) -> None:
         return
     left = total / 2**30 - arena_mib / 1024
     if left < 6:
-        print(f"[strata] RAM 不足の可能性があります。搭載量 {total / 2**30:.1f} GiB に対して"
-              f"モデルの Expert が {arena_mib / 1024:.1f} GiB を使います。処理が遅くなったり停止したりする場合は、"
-              "他のアプリを閉じるか、使用メモリの少ないモデルを選択してください。", flush=True)
+        print_diagnostic(f"[strata] RAM 不足の可能性があります。搭載量 {total / 2**30:.1f} GiB に対して"
+                         f"モデルの Expert が {arena_mib / 1024:.1f} GiB を使います。処理が遅くなったり停止したりする場合は、"
+                         "他のアプリを閉じるか、使用メモリの少ないモデルを選択してください。")
 
 
 def warn_budget_over_ram(args) -> str | None:
@@ -8003,7 +7733,6 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                         with svc.models._lock:
                             svc.models.profiles.update(svc.models.profiles.current_id, updated)
                     svc.model_available = True
-                    svc.start_vision_idle()
             except BaseException:
                 candidate.close()
                 if image_candidate is not None:
@@ -8258,16 +7987,9 @@ def main() -> int:
             print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
         lazy = a.lazy or cfg.get("lazy_load") is True
         if cfg.get("vision"):
-            elastic = cfg["vision"].get("elastic") is True and cfg.get("vram_elastic") is True
-            print("the vision encoder starts with the first picture (elastic) ..." if elastic else
-                  "loading the vision encoder ..." if not lazy else
+            print("loading the vision encoder ..." if not lazy else
                   "vision encoder unloaded; it starts with the model ...", flush=True)
-            # relative paths are the config's cwd's, as for the engine below
             vcfg = vision_config(cfg, env)
-            if vcfg.get("elastic") is True and cfg.get("vram_elastic") is not True:
-                print('[strata] the vision section\'s "elastic" needs "vram_elastic": true (the expert cache gives the '
-                      "encoder its VRAM): the encoder starts with the model instead", flush=True)
-                vcfg["elastic"] = False
             vision = Vision(vcfg, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None,
                             env=vision_env(cfg, env), lazy=lazy)
         print("model unloaded; the first request loads it ..." if lazy else
@@ -8441,7 +8163,6 @@ def main() -> int:
         svc.models = ModelSwitcher(svc, cfg, a.config, sys.modules[__name__])
     httpd = serve(svc, host=a.host, port=a.port)
     svc.start_idle_unload()
-    svc.start_vision_idle()
     here = "127.0.0.1" if a.host in ("0.0.0.0", "", "::") else a.host
     print(f"ready: http://{here}:{a.port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
           f"context {engine.max_context} tokens{', images on' if vision else ''}"
