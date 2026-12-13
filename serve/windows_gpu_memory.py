@@ -75,19 +75,20 @@ class _PdhItem(ctypes.Structure):
 
 
 class AdapterMemoryUsage:
-    """Adapter-wide instant gauge, matched by LUID rather than display order.
+    """Adapter or individual process gauge, matched by LUID rather than display order.
 
     This is the same counter used by hip_compat/dedicated_vram.hpp when DXCore
     state queries are unavailable. English counter names also work on Japanese
     Windows; no subprocess or vendor DLL is needed for each sample.
     """
-    def __init__(self, luid, node_mask, counter="Dedicated Usage"):
+    def __init__(self, luid, node_mask, counter="Dedicated Usage", *, process=False):
         if counter not in ("Dedicated Usage", "Shared Usage"):
             raise ValueError("Unknown GPU memory counter")
         self.dll = None
         self.query = ctypes.c_void_p()
         self.counter = ctypes.c_void_p()
         self.prefix = None
+        self.process = process
         # Multiple physical nodes need an explicit mapping, not an assumed node 0.
         if os.name != "nt" or not isinstance(luid, str) or node_mask not in (None, 0, 1):
             return
@@ -111,13 +112,14 @@ class AdapterMemoryUsage:
             if d.PdhOpenQueryW(None, 0, ctypes.byref(self.query)) != 0:
                 self.close()
                 return
-            if d.PdhAddEnglishCounterW(self.query, rf"\GPU Adapter Memory(*)\{counter}", 0,
+            scope = "Process" if process else "Adapter"
+            if d.PdhAddEnglishCounterW(self.query, rf"\GPU {scope} Memory(*)\{counter}", 0,
                                       ctypes.byref(self.counter)) != 0:
                 self.close()
         except (OSError, AttributeError, ValueError, TypeError):
             self.close()
 
-    def read(self):
+    def _rows(self):
         if not self.dll or not self.query or not self.counter:
             return None
         try:
@@ -135,17 +137,28 @@ class AdapterMemoryUsage:
                     count.value * ctypes.sizeof(_PdhItem) > len(buffer):
                 return None
             items = ctypes.cast(buffer, ctypes.POINTER(_PdhItem))
-            matches = []
-            for i in range(count.value):
-                name = (items[i].name or "").lower()
-                if not name.startswith(self.prefix):
-                    continue
-                if name[len(self.prefix):] != "0" or items[i].data.status not in (0, 1) or items[i].data.value < 0:
-                    return None
-                matches.append(items[i].data.value)
-            return matches[0] if len(matches) == 1 else None
+            return [((items[i].name or "").lower(), items[i].data.status, items[i].data.value)
+                    for i in range(count.value)]
         except (OSError, AttributeError, ValueError, TypeError):
             return None
+
+    def _select(self, rows, pid=None):
+        if self.process != (pid is not None) or (self.process and (type(pid) is not int or pid <= 0)):
+            return None
+        owner = f"pid_{pid}_" if self.process else ""
+        matches = [row for row in rows or () if row[0].startswith(owner or self.prefix)]
+        if len(matches) != 1:
+            return None
+        name, status, value = matches[0]
+        return value if name == owner + self.prefix + "0" and status in (0, 1) and value >= 0 else None
+
+    def read(self, pid=None):
+        return self._select(self._rows(), pid)
+
+    def read_processes(self, pids):
+        """One Windows counter snapshot for all of the server's GPU workers."""
+        rows = self._rows()
+        return {pid: self._select(rows, pid) for pid in pids}
 
     def close(self):
         if self.dll and self.query:
@@ -155,3 +168,20 @@ class AdapterMemoryUsage:
                 pass
         self.query = ctypes.c_void_p()
         self.counter = ctypes.c_void_p()
+
+
+def process_memory_counter(gpu, amd):
+    """Identify the sampler's single discrete GPU, never a default display device."""
+    if os.name != "nt":
+        return None
+    if amd:
+        info = gpu.info  # selected HIP card, after HIP_VISIBLE_DEVICES
+        if info.get("integrated") is not False or not info.get("luid"):
+            return None
+        return AdapterMemoryUsage(info["luid"], info.get("node_mask"), process=True)
+    # NVML has no LUID on Windows. Duplicate board names are ambiguous.
+    name = gpu.name()
+    matches = [a for a in dxgi_adapters() if a["vendor_id"] == 0x10de and a["name"] == name and not a["flags"]]
+    if len(matches) == 1:
+        return AdapterMemoryUsage(matches[0]["luid"], 1, process=True)
+    return None

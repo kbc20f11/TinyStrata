@@ -91,12 +91,26 @@ main { flex: 1; min-height: 0; display: flex; }
 .monitor, .about { max-width: min(100%, 1920px); width: 100%; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
                    gap: var(--st-s-5); }
 .state-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
-.state-card__head { display: flex; align-items: center; gap: var(--st-s-4); flex-wrap: wrap; }
+.state-card__head { display: grid; gap: var(--st-s-3); }
+.memory-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--st-s-1) var(--st-s-3); }
+.memory-total { font: 500 var(--st-fs-sm)/1.5 var(--st-font-mono); color: var(--st-ink); font-variant-numeric: tabular-nums; }
+#memory-chart { container-type: inline-size; }
+#memory-chart .resource-dialog__vram-track { height: 14px; margin: 0; border-radius: 3px; }
+#memory-chart .resource-dialog__vram-legend {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--st-s-2) var(--st-s-5);
+  margin-top: var(--st-s-3); font-size: var(--st-fs-sm);
+}
+#memory-chart .resource-dialog__vram-legend > div { flex-wrap: wrap; gap: 2px var(--st-s-2); align-items: baseline; }
+@container (max-width: 890px) {
+  #memory-chart .resource-dialog__vram-legend {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); column-gap: var(--st-s-8, 32px);
+  }
+}
+#memory-chart dt { color: var(--st-ink-muted); }
+#memory-chart dd { font-family: var(--st-font-mono); font-weight: 500; color: var(--st-ink); }
+#memory-chart [data-vram-row="free"] dd { color: var(--st-accent-text); }
 .state-card, .metric-card, .req-card, .ctx-card, .cc-card, .mcp-card { min-width: 0; }
-.badges { display: flex; gap: var(--st-s-2); flex-wrap: wrap; }
-.badges .st-badge { opacity: .38; transition: opacity var(--st-dur); }
-.badges .st-badge.on { opacity: 1; }
-.state-card__row { display: flex; justify-content: space-between; gap: var(--st-s-4); font-size: var(--st-fs-sm);
+.state-card__row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--st-s-1) var(--st-s-4); font-size: var(--st-fs-sm);
                    font-weight: var(--st-fw-medium); font-variant-numeric: tabular-nums; }
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--st-s-4); }
 .metric-card { padding: var(--st-s-4) var(--st-s-5); }

@@ -8,13 +8,13 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261213.2">
+<link rel="stylesheet" href="web/app.css?v=20261213.6">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261213.2">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261213.3">
-<link rel="stylesheet" href="web/resource-dialogs.css?v=20261206.11">
+<link rel="stylesheet" href="web/resource-dialogs.css?v=20261213.6">
 <link rel="stylesheet" href="web/model-library.css?v=20261213.3">
-<link rel="stylesheet" href="web/settings.css?v=20261212.3">
+<link rel="stylesheet" href="web/settings.css?v=20261213.1">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
   // malformed storage falls back to the operating system.
@@ -180,17 +180,14 @@
     <div class="monitor">
       <div class="terminal-view-heading"><span class="terminal-kicker">02 / モニター</span><h1>モニター</h1></div>
       <div class="st-card state-card">
-        <div class="state-card__head">
-          <span class="card-title">モデルの状態</span>
-          <span class="badges" id="state-badges">
-            <span class="st-badge st-badge--icon" data-s="idle"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-check-circle"/></svg><span>準備完了</span></span>
-            <span class="st-badge st-badge--icon" data-s="unloaded"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-eject"/></svg><span>アンロード済み</span></span>
-            <span class="st-badge st-badge--icon st-badge--reading" data-s="reading"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-refresh"/></svg><span>プロンプトを読んでいます</span></span>
-            <span class="st-badge st-badge--icon st-badge--generating" data-s="generating"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-activity"/></svg><span>生成中</span></span>
-            <span class="st-badge st-badge--icon st-badge--queued" data-s="queued"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-clock"/></svg><span>順番待ち</span></span>
-            <span class="st-badge st-badge--icon st-badge--error" data-s="error"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-warning"/></svg><span>エラー</span></span>
-          </span>
-        </div>
+        <section class="state-card__head" aria-labelledby="memory-title">
+          <div class="memory-heading">
+            <span class="card-title" id="memory-title">GPUメモリ配置</span>
+            <span id="memory-total" class="memory-total">–</span>
+          </div>
+          <div id="memory-chart" hidden></div>
+          <div class="muted small" id="memory-shared" hidden></div>
+        </section>
         <div class="state-card__row"><span id="state-label">リクエストを待っています</span><span class="muted" id="state-detail"></span></div>
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
       </div>
@@ -211,8 +208,6 @@
             </svg>
             <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
           </div>
-          <div class="bar-row"><span>VRAM内のエキスパート</span><span class="muted" id="slots-text">&ndash;</span></div>
-          <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
           <div class="bar-row"><span>システムRAM</span><span class="muted" id="ram-text">&ndash;</span></div>
           <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
           <div class="bar-row"><span>GPU温度</span><span class="muted" id="temp-text">&ndash;</span></div>
@@ -288,7 +283,7 @@
       <button type="button" id="settings-tab-search" role="tab" aria-controls="settings-search" aria-selected="false" tabindex="-1">
         <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>ウェブ検索</span>
       </button>
-      <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1">
+      <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1" hidden>
         <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span>ツール</span>
       </button>
       <button type="button" id="settings-tab-connection" role="tab" aria-controls="settings-connection" aria-selected="false" tabindex="-1">
@@ -348,10 +343,12 @@
       </section>
       <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
         <h3>ツール</h3>
-        <div class="toggle-row" id="mcp-row"><span><span>MCP サーバーのツールを使う</span><br><span class="muted small"
-          id="mcp-row-sub">モデルが回答中に必要に応じて呼び出します</span></span>
-          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="MCP サーバーのツールを使う"></button></div>
-        <p class="muted small">MCPツールは、このPC上で利用者と同じ権限で実行されます。</p>
+        <div class="toggle-row" id="mcp-row" hidden><span><span>MCPサーバーのツールを使う</span><br><span class="muted small"
+          id="mcp-row-sub">オンにすると、モデルが回答中に必要に応じてツールを呼び出します。</span></span>
+          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="MCPサーバーのツールを使う" aria-describedby="mcp-row-sub mcp-note"></button></div>
+        <p class="muted small" id="mcp-note" hidden>MCPツールは、このPC上で利用者と同じ権限で実行されます。</p>
+        <p class="muted small" id="mcp-settings-status" role="status"></p>
+        <div class="mcp-list" id="mcp-settings-list" hidden></div>
       </section>
       <section id="settings-connection" role="tabpanel" aria-labelledby="settings-tab-connection" hidden>
         <h3>外部ツールとの接続</h3>
@@ -467,7 +464,7 @@
   </div>
 </dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
-<script src="web/i18n.js?v=20261213.2"></script>
+<script src="web/i18n.js?v=20261213.6"></script>
 <script src="web/preview.js"></script>
 <script src="web/diagrams.js?v=20261101.6"></script>
 <script src="web/code-fences.js?v=20261101.6"></script>
@@ -484,11 +481,11 @@
 <script src="web/chatstore.js?v=20261103.2"></script>
 <script src="web/chats-ui.js?v=20261212.2"></script>
 <script src="web/context-compaction.js?v=20261213.1"></script>
-<script src="web/resource-dialogs.js?v=20261206.11"></script>
-<script src="web/resource-actions.js?v=20261206.9"></script>
+<script src="web/resource-dialogs.js?v=20261213.6"></script>
+<script src="web/resource-actions.js?v=20261213.6"></script>
 <script src="web/model-library.js?v=20261213.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261213.3"></script>
+<script src="web/app.js?v=20261213.6"></script>
 </body>
 </html>

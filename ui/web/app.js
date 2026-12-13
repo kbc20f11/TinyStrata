@@ -385,6 +385,34 @@ function gpuMemoryReading(eng, hw, st, history) {
     group: uma ? "shared_mem_used" : "mem_used"};
 }
 
+const monitorMemory = StrataResourceDialogs.memoryDisplay({tr, format: fmt});
+$("memory-chart").innerHTML = monitorMemory.track + monitorMemory.legend;
+
+function clearMonitorMemory() {
+  $("memory-chart").hidden = $("memory-shared").hidden = true;
+  $("memory-total").textContent = "–";
+}
+
+function renderMonitorMemory(memory, hw, engine) {
+  const {uma, used, total} = memory;
+  $("memory-title").textContent = tr(uma ? "monitor.ramTitle" : "monitor.vramTitle");
+  if (!placementSampleValid) return clearMonitorMemory();
+  // Shared GPU bytes already overlap system RAM. Never stack them on top
+  // of RAM usage, or present the adapter budget as dedicated VRAM.
+  const sample = uma ? {used: hw.ram_used, total: hw.ram_total}
+    : placementVram(engine, hw) ?? {used, total};
+  const parts = StrataResourceDialogs.expertMemory(sample);
+  if (!parts) return clearMonitorMemory();
+  const chart = $("memory-chart"), find = selector => chart.querySelector(selector);
+  const breakdown = parts.model != null || parts.experts != null || parts.kv != null || parts.vision != null;
+  monitorMemory.paint(find, parts, breakdown ? undefined : tr("monitor.memoryUsed"));
+  chart.hidden = false;
+  $("memory-total").textContent = `${tr("monitor.memoryUsed")} ${gb(sample.used)} / ${gb(parts.total)} GiB`;
+  const shared = $("memory-shared");
+  shared.hidden = !uma || !Number.isFinite(used) || used < 0;
+  shared.textContent = shared.hidden ? "" : tr("monitor.ramShared", "", {size: monitorMemory.memorySize(used)});
+}
+
 let lastMetrics = null, metricsFailures = 0, keyWarned = false, mcpTick = 0;
 let placementSampleValid = false;
 let metricsEpoch = 0;
@@ -403,6 +431,7 @@ async function poll() {
     const r = await fetch(reqShowAll ? "metrics?requests=all" : "metrics", {headers: headers(), cache: "no-store"});
     if (r.status === 401) {
       placementSampleValid = false;
+      clearMonitorMemory();
       renderPlacement(null);
       renderContext(null);
       setPill("error", tr("pill.keyNeeded", "API key needed"));
@@ -425,13 +454,14 @@ async function poll() {
     }
   } catch (e) {
     placementSampleValid = false;
+    clearMonitorMemory();
     renderPlacement(null);
     renderContext(null);
     if (resourceOperation === "placement" || resourceOperation === "vision") setPill("loading", tr("resources.applying", "Reloading model…"));
     else if (modelSwitching) setPill("switching", tr("model.switching", "Switching model…"));
     else if (++metricsFailures === 3) setPill("error", tr("pill.unreachable", "Server not reachable"));
   }
-  if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
+  if ((tab === "monitor" || (settingsDialog.open && !$("settings-tools").hidden)) && ++mcpTick % 10 === 0) loadMcp();
   syncComposerControls();
   if (++modelCatalogTick % 5 === 0 && !modelSwitching && !resourceOperation) refreshModelCatalog();
   setTimeout(poll, 1000);
@@ -729,14 +759,9 @@ function renderTotals(t) {
 }
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const memory = gpuMemoryReading(eng, hw, st, h);
-  // model state
-  // A local turn keeps metrics on "unloaded" for the whole engine start.
-  const starting = modelOp === "load" || (busy != null && live.state === "unloaded");
-  const on = !modelOp && live.queued > 0 ? "queued" : live.state;
-  for (const b of document.querySelectorAll("#state-badges .st-badge")) {
-    const lit = (b.dataset.s === on || b.dataset.s === live.state) && !(starting && b.dataset.s === "unloaded");
-    b.classList.toggle("on", lit);
-  }
+  const active = placementSampleValid && !modelSwitching && !modelOp && live.state !== "unloaded" &&
+    resourceOperation !== "placement" && resourceOperation !== "vision" && (!eng.model || eng.model === runtimeModelId());
+  renderMonitorMemory(memory, hw, active ? eng : null);
   const prog = $("state-progress");
   let label = tr("monitor.waiting", "Waiting for a request"), detail = "", pct = 0;
   if (modelOp === "load" || (busy != null && live.state === "unloaded")) {
@@ -791,9 +816,9 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   spark("sp-gpu", hw.gpu_util == null ? [] : h.gpu_util, 100);
   $("ml-vram").textContent = memory.uma ? tr("metrics.sharedRam", "GPU shared RAM") : tr("metrics.vram", "VRAM");
   const sharedNote = tr("monitor.sharedRamNote", "Adapter total; included in RAM");
-  setGpuMetric("vram", memory.used == null ? null : gb(memory.used), memory.total ? `/ ${gb(memory.total, 0)} GB` : "GB",
+  setGpuMetric("vram", memory.used == null ? null : gb(memory.used), memory.total ? `/ ${gb(memory.total)} GiB` : "GiB",
             memory.uma ? sharedNote : multi ? per((g) => (g.mem_used == null ? "–" : `${gb(g.mem_used)} GB`))
-                  : eng.expert_slots ? tr("monitor.cachedExperts", "{n} experts cached", {n: fmt(eng.expert_slots)}) : "", hw, memory.group);
+                  : active && eng.expert_slots ? tr("monitor.cachedExperts", "{n} experts cached", {n: fmt(eng.expert_slots)}) : "", hw, memory.group);
   if (memory.uma) $("mv-vram").title = [$("mv-vram").title, tr("monitor.sharedRamHint", "Windows adapter-wide shared GPU memory usage includes other applications and overlaps physical RAM. It is not additional capacity or this model's memory usage.")].filter(Boolean).join(" ");
   spark("sp-vram", memory.used == null ? [] : memory.history, memory.total);
   setGpuMetric("temp", hw.gpu_temp == null ? null : fmt(hw.gpu_temp), "°C",
@@ -826,18 +851,12 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   }
   spark("sp-disk", h.disk_read_mb);
 
-  const context = placementSampleValid && !modelSwitching && !modelOp && live.state !== "unloaded" ? contextUsage(eng) : null;
+  const context = active ? contextUsage(eng) : null;
   const frac = context ? context.fraction : 0;
   $("ctx-fill").setAttribute("stroke-dasharray", `${(235.6 * frac).toFixed(1)} 314.2`);
   $("ctx-fill").style.opacity = 235.6 * frac >= 3 ? "1" : "0";         // a near-zero arc would draw just its round cap
   $("ctx-pct").textContent = context ? `${Math.round(frac * 100)}%` : "–";
   $("ctx-sub").textContent = context ? `${kfmt(context.used)} / ${ctxfmt(context.total)}` : "–";
-  const cacheBytes = eng.expert_cache_bytes ?? (eng.expert_cache_mib || 0) * 1048576;
-  const slotsLabel = $("slots-text").previousElementSibling;
-  slotsLabel.textContent = memory.uma ? tr("placement.label", "Expert placement") : tr("monitor.expertsVram", "Experts in VRAM");
-  $("slots-text").textContent = memory.uma ? tr("monitor.metricUnavailable", "Unavailable") : eng.expert_slots ? `${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
-  $("slots-bar").parentElement.hidden = memory.uma;
-  $("slots-bar").style.width = memory.total ? `${Math.min(100, (100 * cacheBytes) / memory.total)}%` : "0%";
   $("ram-text").textContent = hw.ram_total ? `${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : "–";
   const ramPct = hw.ram_total ? (100 * hw.ram_used) / hw.ram_total : 0;
   $("ram-bar").style.width = `${ramPct}%`;
@@ -934,7 +953,8 @@ function renderAbout(eng, hw, st) {
   const tinyStrataVersion = "v1.0.0.0";
   const kv = {int8: "INT8", k8v8: "INT8", q4_0: "Q4_0", fp16: "FP16", fp8: "FP8"}[eng.kv] || eng.kv;
   const mtpDrafts = Math.max(0, (eng.mtp_max ?? eng.spec ?? 0) - 1);
-  const cacheBytes = eng.expert_cache_bytes ?? (eng.expert_cache_mib || 0) * 1048576;
+  const cache = StrataResourceDialogs.expertMemory(placementVram(eng, hw));
+  const cacheSize = cache?.experts != null ? ` (${cache.estimated ? "≈" : ""}${monitorMemory.memorySize(cache.experts)})` : "";
   const model = runtimeModelId() || eng.model;
   const uma = umaMemory(eng, st);
   facts($("facts-engine"), [
@@ -943,7 +963,7 @@ function renderAbout(eng, hw, st) {
     [tr("about.context", "Context"), eng.max_context ? tr("common.tokenCount", "{n} tokens", {n: fmt(eng.max_context)}) : null],
     [tr("about.generationMode", "Generation mode"), cloverGenerationText(eng)],
     [tr("about.kvCache", "KV cache"), kv ? `${kv} · ${uma ? tr("about.umaKv", "shared system RAM") : eng.kv_resident ? tr("about.streamedKv", "{n} positions per layer in VRAM; the rest in RAM", {n: fmt(eng.kv_resident)}) : tr("about.residentKv", "all in VRAM")}` : null],
-    [tr("monitor.expertsVram", "Experts in VRAM"), !uma && eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb(cacheBytes)} GB)` : null],
+    [tr("monitor.expertsVram", "Experts in VRAM"), !uma && eng.expert_slots ? `${fmt(eng.expert_slots)}${cacheSize}` : null],
     [tr("about.speculation", "Speculation"), eng.clover_draft ? tr("about.selfDraft", "Self-speculative drafts up to {n} tokens", {n: fmt(eng.clover_draft)})
       : mtpDrafts ? tr("about.mtp", "MTP drafts up to {n} tokens", {n: fmt(mtpDrafts)}) + (eng.lookup ? tr("about.lookupOn", " · prompt lookup on") : "") : null],
     [tr("about.imageInput", "Image input"), eng.images ? tr("common.on", "on") : tr("common.off", "off")],
@@ -972,28 +992,41 @@ $("req-all").addEventListener("click", () => { reqShowAll = !reqShowAll; if (las
 
 // ------------------------------------------------------------------ MCP servers (GET /mcp)
 // Tools from the MCP servers in the run config: the chat offers them to the model (opt-in per request,
-// "strata_mcp": true, which only this page sends); the Monitor lists the servers and what they offer.
-let mcpInfo = {servers: [], tools: 0}, mcpRetry = null;
+// "strata_mcp": true, which only this page sends). Settings and Monitor share the same snapshot.
+let mcpInfo = {servers: [], tools: 0}, mcpRetry = null, mcpEpoch = 0, mcpUnavailable = false;
 async function loadMcp() {
+  const epoch = ++mcpEpoch;
+  clearTimeout(mcpRetry);
   try {
     const r = await fetch("mcp", {headers: headers(), cache: "no-store"});
-    if (!r.ok) return;
-    mcpInfo = await r.json();
-  } catch (e) { return; /* an older server: no MCP */ }
+    if (!r.ok && r.status !== 404) throw new Error();
+    const data = r.ok ? await r.json() : {servers: [], tools: 0};
+    if (epoch !== mcpEpoch) return;
+    if (!Array.isArray(data?.servers) || !data.servers.every(server => Array.isArray(server?.tools))) throw new Error();
+    mcpInfo = data;
+    mcpUnavailable = false;
+  } catch {
+    if (epoch !== mcpEpoch) return;
+    mcpUnavailable = true;
+  }
   renderMcp();
-  clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
 const MCP_STATE = {ready: "st-badge--generating", starting: "st-badge--reading",
                    failed: "st-badge--error", stopped: "st-badge--queued", idle: ""};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
+  // Keep the selected pane in place if the last server disappears while it is open.
+  const viewing = settingsDialog.open && !$("settings-tools").hidden;
+  $("settings-tab-tools").hidden = !servers.length && !mcpUnavailable && !viewing;
+  $("mcp-row").hidden = $("mcp-note").hidden = !servers.length;
   $("mcp-card").hidden = !servers.length;
-  const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
-  $("mcp-sum").textContent = servers.length ? tr("mcp.summary", "{tools} tools · {ready} of {total} servers connected", {tools: fmt(mcpInfo.tools), ready: fmt(ready.length), total: fmt(servers.length)}) : "";
-  $("mcp-row-sub").textContent = mcpInfo.tools ? tr("mcp.toolsFrom", "{n} tools from {servers}; the model calls them when it decides to", {n: fmt(mcpInfo.tools), servers: ready.map((s) => s.name).join(", ")})
-                                               : tr("mcp.notConnected", "no server is connected yet (see the Monitor)");
-  setStableHtml($("mcp-list"), servers.map((s) => {
+  // Stopped servers retain their tools for automatic reconnection on demand.
+  const ready = servers.filter((s) => s.status === "ready");
+  const summary = mcpUnavailable ? tr("mcp.unavailable") : !servers.length ? tr("mcp.empty")
+    : tr("mcp.summary", "", {tools: fmt(mcpInfo.tools), ready: fmt(ready.length), total: fmt(servers.length)});
+  $("mcp-sum").textContent = $("mcp-settings-status").textContent = summary;
+  const html = mcpUnavailable ? "" : servers.map((s) => {
     const cls = MCP_STATE[s.status] || "";
     const text = tr("mcp.state." + s.status);
     const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
@@ -1002,7 +1035,10 @@ function renderMcp() {
       (s.error ? `<div class="msg-error">${esc(s.error)}</div>` : "") +
       (s.tools.length ? `<div class="mcp-server__tools">${s.tools.map((t) => `<span class="chip" title="${esc(t.description || "")}">${esc(t.tool)}</span>`).join("")}</div>` : "") +
       `</div>`;
-  }).join(""));
+  }).join("");
+  $("mcp-settings-list").hidden = !html;
+  setStableHtml($("mcp-settings-list"), html);
+  setStableHtml($("mcp-list"), html);
 }
 
 // ------------------------------------------------------------------ Markdown (escaped first, then formatted)
@@ -3949,14 +3985,15 @@ function selectSettingsTab(button) {
   button.focus({preventScroll: true});
   button.scrollIntoView({block: "nearest", inline: "nearest"});
 }
-for (const [i, button] of settingsTabs.entries()) {
+for (const button of settingsTabs) {
   button.onclick = () => selectSettingsTab(button);
   button.onkeydown = event => {
-    const count = settingsTabs.length;
+    const visible = settingsTabs.filter(tab => !tab.hidden);
+    const count = visible.length, i = visible.indexOf(button);
     const next = {ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: count - 1}[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    selectSettingsTab(settingsTabs[(next + count) % count]);
+    selectSettingsTab(visible[(next + count) % count]);
   };
 }
 function openSettings(section = "general") {

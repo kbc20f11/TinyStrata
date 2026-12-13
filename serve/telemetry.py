@@ -406,7 +406,8 @@ class _CpuRamFallback:
 
 # ------------------------------------------------------------------------------------------------ the sampler
 class Telemetry:
-    def __init__(self, extra=None, gpu_index=0, gpu_indices=None, amd=False, gpu_env=None, intel_info=None):
+    def __init__(self, extra=None, gpu_index=0, gpu_indices=None, amd=False, gpu_env=None, intel_info=None,
+                 gpu_processes=None):
         """`extra()` -> dict of more series to record each second (the server's tok/s).  `gpu_index`: the card the
         engine runs on, numbered as nvidia-smi and NVML number them (by PCI bus); `gpu_indices`: all of them when
         the model is split across several (issue #112) - the gpu_* readings are then their total (memory, power,
@@ -483,6 +484,9 @@ class Telemetry:
                 "gpu_note": None if self.gpu.ok() else "Selected Intel adapter telemetry is unavailable",
                 "gpu_memory_note": "Shared GPU usage overlaps system RAM; adapter-wide." if integrated else None,
             })
+        self._gpu_processes = gpu_processes if os.name == "nt" and not self.intel and len(idx) == 1 else None
+        self._process_counter = self._process_sample = None
+        self._amd = amd
         self._disk_prev = None
         self._stop = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -565,12 +569,42 @@ class Telemetry:
         """Ends the sampler thread (a server that stops, a test's service): it used to run for the life of the process."""
         self._stop.set()
 
+    def _sample_processes(self, used):
+        """Measure engine and optional encoder on the same adapter and counter tick."""
+        if self._gpu_processes is None or type(used) is not int or used <= 0:
+            return None
+        try:
+            processes = self._gpu_processes()
+            pids = [proc.pid for proc in processes.values()]
+            if not pids or len(set(pids)) != len(pids):
+                return None
+            started = time.monotonic()
+            if self._process_counter is None:
+                from serve.windows_gpu_memory import process_memory_counter
+                self._process_counter = process_memory_counter(self.gpu, self._amd)
+                if self._process_counter is None:
+                    self._gpu_processes = None  # unknown adapter identity
+                    return None
+            readings = self._process_counter.read_processes(pids)
+            values = {}
+            for key, proc in processes.items():
+                value = readings.get(proc.pid)
+                if type(value) is int and 0 < value <= used:
+                    values[key] = (proc, value)
+            if values and sum(value for _, value in values.values()) <= used:
+                return started, values
+        except Exception:  # process exit or a missing provider must not interrupt other metrics
+            pass
+        return None
+
     def _loop(self):
         try:
             while not self._stop.is_set():
                 s = self.sample()
+                processes = self._sample_processes(s.get("gpu_mem_used"))
                 with self.lock:
                     self.now = s
+                    self._process_sample = processes
                     keys = ("gpu_util", "gpu_mem_used", "gpu_temp", "gpu_power", "gpu_pcie_rx_mb", "gpu_pcie_tx_mb", "cpu", "ram_used",
                             "disk_read_mb", "tok_s", "prefill_tok_s_mean")
                     for k in keys + (("gpu_shared_mem_used",) if self.intel else ()):
@@ -578,6 +612,8 @@ class Telemetry:
                         self.hist[k].append(round(v, 2) if isinstance(v, float) else v)
                 self._stop.wait(1.0)
         finally:
+            if self._process_counter is not None:
+                self._process_counter.close()
             for _, g in self.gpus:
                 close = getattr(g, "close", None)
                 if close:
@@ -585,5 +621,13 @@ class Telemetry:
 
     def snapshot(self):
         with self.lock:
-            return {"now": dict(self.now), "history": {k: list(v) for k, v in self.hist.items()},
-                    "static": dict(self.static)}
+            result = {"now": dict(self.now), "history": {k: list(v) for k, v in self.hist.items()},
+                      "static": dict(self.static)}
+            sample = self._process_sample
+        # A fresh sample belongs to one Popen object, even if Windows reuses its PID.
+        if sample and not self._stop.is_set() and time.monotonic() - sample[0] < 2.5:
+            live = self._gpu_processes()
+            for key, (proc, value) in sample[1].items():
+                if live.get(key) is proc:
+                    result[key] = value
+        return result

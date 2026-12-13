@@ -74,8 +74,7 @@ function placementPreferences(settings) {
     reason: settings?.supported === false ? settings.error || tr("resources.placementDisabled", "Expert placement cannot be adjusted right now.") : ""};
 }
 
-function placementVram(engine) {
-  const hardware = lastMetrics?.hardware;
+function placementVram(engine, hardware = lastMetrics?.hardware) {
   if (!placementSampleValid || !hardware || (hardware.gpus || []).length > 1) return null;
   const device = hardware.gpus?.[0];
   let experts = engine?.expert_cache_bytes ??
@@ -92,7 +91,8 @@ function placementVram(engine) {
   }
   // Mapped bytes track allocated KV pages. Logical capacity and token counts do not.
   return {used: device?.mem_used ?? hardware.gpu_mem_used, total: device?.mem_total ?? hardware.gpu_mem_total,
-    experts, expertsEstimated, kv: engine?.kv_mapped_bytes};
+    experts, expertsEstimated, kv: engine?.kv_mapped_bytes, vision: engine?.vision_gpu_bytes,
+    engineBytes: engine?.process_gpu_bytes};
 }
 
 function resourceSnapshot() {

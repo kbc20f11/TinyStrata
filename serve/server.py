@@ -4088,6 +4088,27 @@ class Service:
             raise ValueError("LFM2.5-24B-A2B always uses thinking; disabling it is not supported")
         return thinking_api.template_kwargs(kwargs, policy, self.default_enable_thinking)
 
+    def _gpu_processes(self):
+        """Active discrete GPU workers. Inkling's integrated encoder is part of its engine."""
+        engine, vision = self.engine, self.vision
+        info = getattr(engine, "info", {}) or {}
+        if (getattr(self, "backend", None) not in (None, "cuda", "hip") or info.get("memory_model") == "uma"
+                or info.get("backend") == "sycl" or not self.model_available
+                or getattr(engine, "starting", False) or getattr(engine, "ended", False)):
+            return {}
+        processes = {}
+        for key, worker in (("process_gpu_bytes", engine), ("vision_gpu_bytes", vision)):
+            if key == "vision_gpu_bytes" and (not getattr(vision, "gpu", False)
+                    or getattr(vision, "stopped", True) or getattr(vision, "startup_error", "")):
+                continue
+            proc = getattr(worker, "proc", None)
+            try:
+                if proc is not None and proc.poll() is None:
+                    processes[key] = proc
+            except OSError:
+                continue
+        return processes
+
     def start_telemetry(self):
         """The hardware sampler behind GET /metrics (serve/telemetry.py), recording this server's tok/s too."""
         if getattr(self, "telemetry", None) is None:
@@ -4096,6 +4117,7 @@ class Service:
                                                     "prefill_tok_s_mean": self._prefill_tok_s_mean()},
                                        gpu_index=int(getattr(self, "gpu_index", 0) or 0),
                                        gpu_indices=getattr(self, "gpu_indices", None),
+                                       gpu_processes=self._gpu_processes,
                                        amd=getattr(self, "backend", None) == "hip",
                                        gpu_env=getattr(self, "telemetry_env", None),
                                        intel_info=dict(getattr(self.engine, "info", {}) or {})
@@ -4194,6 +4216,11 @@ class Service:
                 engine["kv_used_tokens"] = None
         engine["images"] = self.vision_available()
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
+        # Native INFO may outlive a model. These are current OS process counters only.
+        for key in ("process_gpu_bytes", "vision_gpu_bytes"):
+            engine.pop(key, None)
+            if state != "unloaded" and key in tel and (key != "vision_gpu_bytes" or engine["images"]):
+                engine[key] = tel[key]
         parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
         return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),

@@ -52,19 +52,20 @@
 .resource-dialog__range-ticks { display: flex; justify-content: space-between; margin-top: var(--st-s-1); color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; }
 /* The GPU slider occupies the adjustable slice of the same capacity bar. */
 .resource-dialog__expert-scale {
-  --thumb: 10px; --vram-other: var(--st-ink-muted); --vram-kv: var(--st-info);
-  --vram-expert: var(--st-accent-text); --vram-free: var(--st-line);
+  --thumb: 10px;
   position: relative;
 }
 .resource-dialog__vram-caption { display: flex; justify-content: space-between; gap: var(--st-s-2); color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
 .resource-dialog__vram-caption[hidden], .resource-dialog__vram-legend[hidden], .resource-dialog__vram-legend > div[hidden] { display: none; }
-.resource-dialog__vram-track { display: flex; height: 10px; margin-block: 8px; overflow: hidden; border-radius: var(--st-r-pill); background: var(--vram-free); }
+.resource-dialog__vram-track { display: flex; height: 10px; margin-block: 8px; overflow: hidden; border-radius: var(--st-r-pill); background: var(--st-line); }
 .resource-dialog__vram-track span { flex: none; height: 100%; }
 .resource-dialog__vram-caption[hidden] + .resource-dialog__expert-scale .resource-dialog__vram-track { display: none; }
-[data-vram-segment="other"], [data-vram-row="other"] dt::before { background: var(--vram-other, var(--st-ink-muted)); }
-[data-vram-segment="kv"], [data-vram-row="kv"] dt::before { background: var(--vram-kv, var(--st-info)); }
-[data-vram-segment="experts"], [data-vram-row="experts"] dt::before { background: var(--vram-expert, var(--st-accent-text)); }
-[data-vram-segment="free"], [data-vram-row="free"] dt::before { background: var(--vram-free, var(--st-line)); }
+[data-vram-segment="model"], [data-vram-row="model"] dt::before { background: #559edc; }
+[data-vram-segment="other"], [data-vram-row="other"] dt::before { background: var(--st-ink-muted); }
+[data-vram-segment="kv"], [data-vram-row="kv"] dt::before { background: #e2a950; }
+[data-vram-segment="vision"], [data-vram-row="vision"] dt::before { background: #a68beb; }
+[data-vram-segment="experts"], [data-vram-row="experts"] dt::before { background: var(--st-accent-text); }
+[data-vram-segment="free"], [data-vram-row="free"] dt::before { background: var(--st-line); }
 .resource-dialog__expert-scale[data-measured="true"] { height: 32px; }
 .resource-dialog__expert-scale[data-measured="true"] .resource-dialog__vram-track { position: absolute; inset: 11px 0; margin: 0; }
 .resource-dialog__expert-scale[data-measured="true"] input[type="range"] {

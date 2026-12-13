@@ -114,6 +114,104 @@ class MemoryCounterTests(unittest.TestCase):
         self.assertIs(_DedicatedUsage, M.AdapterMemoryUsage)
 
 
+class VisionMemoryTests(unittest.TestCase):
+    def test_process_counter_matches_exact_pid_and_single_adapter(self):
+        name = "pid_42_luid_0x00000001_0x000000AB_phys_0"
+        fixture = PdhFixture([(name, 0, 2 << 30), (name.replace("42", "420"), 0, 7 << 30)])
+        with patch.object(M, "os", SimpleNamespace(name="nt")), \
+                patch.object(M.ctypes, "WinDLL", return_value=fixture.dll, create=True):
+            reader = M.AdapterMemoryUsage(LUID, 1, process=True)
+        self.addCleanup(reader.close)
+        self.assertEqual(fixture.paths, [r"\GPU Process Memory(*)\Dedicated Usage"])
+        self.assertEqual(reader.read(42), 2 << 30)
+        fixture.dll.PdhCollectQueryData.reset_mock()
+        self.assertEqual(reader.read_processes([42, 420, 4]), {42: 2 << 30, 420: 7 << 30, 4: None})
+        fixture.dll.PdhCollectQueryData.assert_called_once()
+        self.assertIsNone(reader.read())
+        self.assertIsNone(reader.read(4))
+        fixture.entries.append((name.replace("AB", "CD"), 0, 32))
+        self.assertIsNone(reader.read(42))
+        self.assertEqual(reader.read_processes([42, 420]), {42: None, 420: 7 << 30})
+        fixture.entries = [(name, 5, 32)]
+        self.assertIsNone(reader.read(42))
+
+    def test_counter_requires_unambiguous_discrete_identity(self):
+        nvidia = dict(ADAPTER, vendor_id=0x10de)
+        card = SimpleNamespace(name=lambda: nvidia["name"], info={"integrated": False, "luid": LUID, "node_mask": 1})
+        with patch.object(M, "os", SimpleNamespace(name="nt")), patch.object(M, "AdapterMemoryUsage") as reader, \
+                patch.object(M, "dxgi_adapters", return_value=[ADAPTER, nvidia]) as cards:
+            for amd in (False, True):
+                self.assertIs(M.process_memory_counter(card, amd), reader.return_value)
+                reader.assert_called_with(LUID, 1, process=True)
+            cards.return_value.append(dict(nvidia, luid="00000001:000000dc"))
+            self.assertIsNone(M.process_memory_counter(card, False))
+            card.info["integrated"] = True
+            self.assertIsNone(M.process_memory_counter(card, True))
+
+    def test_metrics_only_publish_fresh_samples_for_the_same_live_workers(self):
+        from serve import server
+        proc = SimpleNamespace(pid=52, poll=Mock(return_value=None))
+        vision = SimpleNamespace(proc=proc, stopped=False, gpu=True)
+        llm = SimpleNamespace(pid=53, poll=Mock(return_value=None))
+        engine = SimpleNamespace(info={"process_gpu_bytes": 999, "vision_gpu_bytes": 999}, proc=llm)
+        svc = server.Service(engine, server.ByteTokenizer(), SimpleNamespace(), vision=vision)
+        svc.backend = "cuda"
+        with patch.object(T, "gpu_reader", return_value=SimpleNamespace(ok=lambda: True, name=lambda: "GPU")), \
+                patch.object(T.threading, "Thread"), patch.object(T, "_CpuRamFallback"), patch.object(T, "_cpu_name"), \
+                patch.object(T, "os", SimpleNamespace(name="nt", cpu_count=lambda: 8)):
+            svc.start_telemetry()
+            multi = T.Telemetry(gpu_indices=[0, 1], gpu_processes=svc._gpu_processes)
+            self.assertIsNone(multi._sample_processes(10 << 30))
+            T.os.name = "posix"
+            linux = T.Telemetry(gpu_processes=svc._gpu_processes)
+            self.assertIsNone(linux._sample_processes(10 << 30))
+        sampler = svc.telemetry
+        self.addCleanup(sampler.close)
+        counter = Mock()
+        counter.read_processes.return_value = {52: 2 << 30, 53: 7 << 30}
+        with patch.object(M, "process_memory_counter", return_value=counter):
+            sampler._process_sample = sampler._sample_processes(10 << 30)
+        self.assertEqual(svc.metrics()["engine"]["process_gpu_bytes"], 7 << 30)
+        self.assertEqual(svc.metrics()["engine"]["vision_gpu_bytes"], 2 << 30)
+        counter.read_processes.assert_called_once_with([53, 52])
+        for key, value in (("gpu", False), ("stopped", True), ("proc", SimpleNamespace(pid=52, poll=lambda: None))):
+            with patch.object(vision, key, value):
+                self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+                self.assertEqual(svc.metrics()["engine"]["process_gpu_bytes"], 7 << 30)
+        with patch.object(engine, "proc", SimpleNamespace(pid=53, poll=lambda: None)):
+            self.assertNotIn("process_gpu_bytes", svc.metrics()["engine"])
+        llm.poll.return_value = 1
+        self.assertNotIn("process_gpu_bytes", svc.metrics()["engine"])
+        llm.poll.return_value = None
+        with patch.object(svc, "model_available", False):
+            self.assertNotIn("process_gpu_bytes", svc.metrics()["engine"])
+            self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+        with patch.dict(engine.info, {"memory_model": "uma"}):
+            self.assertNotIn("process_gpu_bytes", svc.metrics()["engine"])
+            self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+        proc.poll.return_value = 1
+        self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+        proc.poll.return_value = None
+        with patch.object(T.time, "monotonic", return_value=time.monotonic() + 4):
+            self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+            self.assertNotIn("process_gpu_bytes", svc.metrics()["engine"])
+        self.assertIsNone(sampler._sample_processes(1 << 30))
+        self.assertIsNone(sampler._sample_processes(8 << 30))  # combined reading above board usage
+        with patch.object(svc, "vision", None):
+            sampler._process_sample = sampler._sample_processes(10 << 30)
+            counter.read_processes.assert_called_with([53])
+            self.assertEqual(svc.metrics()["engine"]["process_gpu_bytes"], 7 << 30)
+            self.assertNotIn("vision_gpu_bytes", svc.metrics()["engine"])
+            for invalid in (None, 0, -1, True, "123", 11 << 30):
+                counter.read_processes.return_value = {53: invalid}
+                self.assertIsNone(sampler._sample_processes(10 << 30))
+        counter.read_processes.side_effect = OSError("counter unavailable")
+        self.assertIsNone(sampler._sample_processes(10 << 30))
+        for backend in ("hip", "sycl"):
+            svc.backend = backend
+            self.assertEqual(bool(svc._gpu_processes()), backend == "hip")
+
+
 class IntelSamplerTests(unittest.TestCase):
     def make_card(self, usage=12 << 30):
         counters = Mock()
@@ -231,6 +329,8 @@ class IntelMemoryUiTests(unittest.TestCase):
     @unittest.skipUnless(NODE, "Node.js is required for frontend CPU checks")
     def test_uma_ignores_vram_capacity_and_does_not_invent_expert_counts(self):
         source = (ROOT / "ui/web/app.js").read_text(encoding="utf-8")
+        actions = (ROOT / "ui/web/resource-actions.js").read_text(encoding="utf-8")
+        memory = actions[actions.index("function placementVram("):actions.index("function resourceSnapshot(")]
         helpers = source[source.index("function umaMemory("):source.index("let lastMetrics =")]
         model_id = source[source.index("function runtimeModelId("):source.index("function runtimeDateContext(")]
         about = source[source.index("function renderAbout("):source.index('document.addEventListener("click"', source.index("function renderAbout("))]
@@ -239,8 +339,9 @@ class IntelMemoryUiTests(unittest.TestCase):
         script = r'''
 const assert = require("node:assert/strict");
 const tr = (key, text) => text, fmt = String, esc = String, gb = (v) => String(v / 2**30);
-const nodes = new Map();
-const element = (id) => ({id, dataset: {}, style: {}, title: "", parentElement: {},
+const StrataResourceDialogs = require("./ui/web/resource-dialogs.js");
+const nodes = new Map(), resourceOperation = null;
+const element = (id) => ({id, dataset: {}, style: {}, title: "", parentElement: {}, querySelector: selector => $(selector),
   previousElementSibling: {removeAttribute() {}}, removeAttribute() {}, setAttribute() {}, classList: {toggle() {}}});
 const $ = (id) => { if (!nodes.has(id)) nodes.set(id, element(id)); return nodes.get(id); };
 const location = {origin: "http://localhost"}, document = {querySelectorAll: () => []};
@@ -252,7 +353,7 @@ const metrics = {}, setGpuMetric = (key, value, unit, sub) => {metrics[key] = {v
 const setMetric = () => {}, spark = () => {}, modelOp = null, busy = null;
 const modelSwitching = false, placementSampleValid = true, contextUsage = () => null, reqShowAll = false;
 const gpuMetricState = () => ({label: "Unavailable", hint: ""}), setStableHtml = (el, html) => {el.innerHTML = html;}, renderTotals = () => "";
-'''+helpers+model_id+about+monitor+placement+r'''
+'''+memory+helpers+model_id+about+monitor+placement+r'''
 const hw = {gpu_mem_total: 64*2**30, gpu_mem_used: 9*2**30, gpu_shared_mem_used: 12*2**30, ram_total: 32*2**30, ram_used: 22*2**30};
 const eng = {memory_model: "uma", kv: "int8", expert_slots: 999, expert_cache_mib: 999999};
 const st = {gpu_name: "Selected Intel GPU", gpu_memory_model: "uma"};
@@ -282,10 +383,15 @@ assert.equal(discrete.used, 9*2**30);
 assert.equal(gpuMemoryReading(eng, {}, st, {}).used, undefined);
 renderMonitor({state: "idle"}, hw, st, eng, history, null, [], null, 0);
 assert.equal(metrics.vram.value, "12");
-assert.equal(metrics.vram.unit, "GB");
+assert.equal(metrics.vram.unit, "GiB");
 assert.ok(metrics.vram.sub.includes("included in RAM"));
 assert.equal($("ml-vram").textContent, "GPU shared RAM");
-assert.equal($("slots-bar").parentElement.hidden, true);
+const part = (key, kind="segment") => $(`[data-vram-${kind}="${key}"]`);
+assert.ok($("memory-total").textContent.includes("22 / 32 GiB"));
+assert.equal($("memory-shared").hidden, false);
+assert.equal(part("other").style.width, "68.75%");
+assert.equal(part("free").style.width, "31.25%");
+for (const item of ["experts", "kv", "vision", "model"]) assert.equal(part(item, "row").hidden, true);
 assert.equal($("ram-text").textContent, "22 / 32 GB");
 assert.equal($("request-hit-header").hidden, true);
 assert.ok($("req-body").innerHTML.includes('colspan="8"'));
@@ -304,14 +410,46 @@ assert.ok(!$("chat-placement").title.includes("999"));
 assert.ok(!$("chat-placement").title.includes("VRAM"));
 renderMonitor({state: "idle"}, hw, {}, {}, history, null, [], null, 0);
 assert.equal(metrics.vram.value, "9");
-assert.equal(metrics.vram.unit, "/ 64 GB");
+assert.equal(metrics.vram.unit, "/ 64 GiB");
 assert.equal($("ml-vram").textContent, "VRAM");
-assert.equal($("slots-bar").parentElement.hidden, false);
+assert.ok($("memory-total").textContent.includes("9 / 64 GiB"));
+assert.equal($("memory-shared").hidden, true);
+assert.equal(part("other").style.width, "14.0625%");
 assert.equal($("request-hit-header").hidden, false);
 assert.ok($("req-body").innerHTML.includes('colspan="9"'));
 renderMonitor({state: "idle"}, hw, {}, {}, history, null, [request], null, 1);
 assert.equal(($("req-body").innerHTML.match(/<td\b/g) || []).length, 9);
 assert.ok($("req-body").innerHTML.includes("50.0%"));
+const q4 = {model: health.model, arch: "qwen4exp", expert_cache_mib: 8192, expert_slots_primary: 8000,
+  expert_slots: 4000, kv_mapped_bytes: 2*2**30, vision_gpu_bytes: 2**30};
+const board = {gpu_mem_used: 12*2**30, gpu_mem_total: 16*2**30};
+const paint = (engine=q4, hardware=board, state="idle") => renderMonitor({state},hardware,{},engine,history,null,[],null,0);
+paint();
+assert.equal(part("other").style.width, "31.25%");
+assert.equal(part("experts").style.width, "25%");
+assert.equal(part("kv").style.width, "12.5%");
+assert.equal(part("vision").style.width, "6.25%");
+assert.equal(part("free").style.width, "25%");
+assert.ok(part("experts","value").textContent.startsWith("≈"));
+assert.equal(part("model","row").hidden, true);
+paint({...q4,process_gpu_bytes:9*2**30});
+assert.equal(part("model","row").hidden, false);
+assert.equal(part("model").style.width, "18.75%");
+assert.equal(part("other").style.width, "12.5%");
+assert.ok(part("model","value").textContent.startsWith("≈"));
+assert.ok(!part("other","value").textContent.startsWith("≈"));
+for (const [e,h,state] of [[q4,board,"unloaded"], [{...q4,model:"stale"},board], [q4,{...board,gpus:[{},{}]}]]) {
+  paint(e,h,state);
+  assert.equal(part("other").style.width, "75%");
+  for (const item of ["experts", "kv", "vision", "model"]) assert.equal(part(item, "row").hidden, true);
+}
+paint(q4, {});
+assert.equal($("memory-chart").hidden,true);
+paint();
+assert.equal($("memory-chart").hidden,false);
+clearMonitorMemory();
+assert.equal($("memory-chart").hidden,true);
+assert.equal($("memory-total").textContent,"–");
 renderAbout({kv: "int8", spec: 2, mtp_max: 0}, hw, {});
 assert.ok(output["facts-engine"].some(([name, value]) => name === "KV cache" && value.startsWith("INT8")));
 assert.ok(!output["facts-engine"].some(([name]) => name === "Speculation"));
@@ -320,7 +458,7 @@ assert.ok(output["facts-engine"].some(([name]) => name === "Speculation"));
 '''
         # Keep the generated fixture off the Windows command line and allow
         # for slower process startup on hosted CI runners.
-        result = subprocess.run([NODE, "--input-type=commonjs", "-"], input=script,
+        result = subprocess.run([NODE, "--input-type=commonjs", "-"], input=script, cwd=ROOT,
                                 capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
 

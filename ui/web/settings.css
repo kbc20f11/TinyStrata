@@ -69,6 +69,9 @@ html[data-theme="light"] .settings-dialog::backdrop { background: rgb(23 43 32 /
 .settings-panels p { margin: 0; }
 .settings-panels .muted { line-height: 1.6; overflow-wrap: anywhere; }
 .settings-panels .toggle-row { line-height: 1.6; }
+.mcp-list { overflow-wrap: anywhere; }
+.mcp-server + .mcp-server { margin-top: var(--st-s-3); }
+.mcp-server__tools .chip { height: auto; min-height: 26px; max-width: 100%; }
 .settings-panels .toggle-row + .toggle-row, .settings-appearance + .toggle-row {
   padding-top: 16px; border-top: 1px solid var(--st-line-soft);
 }

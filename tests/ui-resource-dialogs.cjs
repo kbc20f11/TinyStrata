@@ -79,12 +79,14 @@ async function resourcePolicyChecks(){
  }
  const GiB=2**30;
  const loaned={arch:'qwen4exp',backend:'cuda',memory_model:'discrete',expert_total:5120,expert_slots:2000,
-   expert_slots_primary:4000,expert_cache_mib:8192,kv_mapped_bytes:2*GiB,kv_logical_bytes:24*GiB};
+   expert_slots_primary:4000,expert_cache_mib:8192,kv_mapped_bytes:2*GiB,kv_logical_bytes:24*GiB,vision_gpu_bytes:GiB,process_gpu_bytes:9*GiB};
  const board={gpu_mem_total:48*GiB,gpu_mem_used:0,gpus:[{mem_total:24*GiB,mem_used:12*GiB}]};
  paint({engine:loaned,hardware:board,live:{state:'idle'}});
  let vram=ctx.resourceSnapshot().placement.vram;
- ok(vram.total===24*GiB&&vram.used===12*GiB&&vram.experts===4*GiB&&vram.expertsEstimated&&vram.kv===2*GiB,
+ ok(vram.total===24*GiB&&vram.used===12*GiB&&vram.experts===4*GiB&&vram.expertsEstimated&&vram.kv===2*GiB&&vram.vision===GiB,
    'a Qwen4 loan is estimated from live versus initial residency and the single board’s physical memory');
+ ok(vram.engineBytes===9*GiB&&R.expertMemory(vram).model===3*GiB&&R.expertMemory(vram).other===2*GiB,
+   'only active Expert slots are deducted from the engine when KV borrows space');
  paint({engine:{...loaned,expert_slots_primary:undefined},hardware:board,live:{state:'idle'}});
  ok(ctx.resourceSnapshot().placement.vram.experts===undefined,'a Qwen4 size with unknown startup residency is not invented');
  paint({engine:loaned,hardware:{...board,gpus:[{mem_total:24*GiB},{mem_total:24*GiB}]},live:{state:'idle'}});
@@ -201,6 +203,20 @@ async function main(){
    f.state.placement.placementReserveMiB=args.reserveMiB ?? null;
  }});
  const vram={total:24*GiB,used:20*GiB,experts:10*GiB,kv:2*GiB};
+ const split=R.expertMemory({...vram,vision:GiB});
+ ok(split.vision===GiB&&split.other===7*GiB&&split.free===4*GiB,'vision is carved out of other usage only');
+ const measured=R.expertMemory({...vram,vision:GiB,engineBytes:17*GiB});
+ ok(measured.model===5*GiB&&measured.other===2*GiB&&measured.vision===GiB,
+   'engine includes KV and experts but excludes the separate vision worker');
+ ok(R.expertMemory({...vram,engineBytes:17*GiB}).other===3*GiB,'standalone process data does not require a vision reading');
+ for(const engineBytes of [undefined,null,0,-1,NaN,Infinity,11*GiB,20*GiB]){
+  const parts=R.expertMemory({...vram,vision:GiB,engineBytes});
+  ok(parts.model===null&&parts.other===7*GiB&&parts.vision===GiB,'out-of-sync or missing engine counter leaves the residual combined');
+ }
+ for(const vision of [undefined,null,0,-1,NaN,Infinity,9*GiB]){
+  const parts=R.expertMemory({...vram,vision});
+  ok(parts.vision===null&&parts.other===8*GiB&&parts.experts===10*GiB,'missing or incompatible vision readings do not affect placement');
+ }
  Object.assign(f.state.placement,{total:10240,countStep:40,gpu:5120,cpu:5120,gpuPct:50,cpuPct:50,
    requestedGpuExperts:null,totalExpertBytes:20*GiB,minReserveMiB:256,defaultReserveMiB:768,vram});
  f.api.openPlacement();
@@ -218,10 +234,22 @@ async function main(){
    f.find('[data-expert-target]').textContent==='About 13.2 GiB','only actual shares and estimated capacity are visible');
  ok(f.find('[data-vram-value="experts"]').textContent==='10 GiB'&&f.find('[data-vram-value="free"]').textContent==='4 GiB'&&
    f.find('[data-vram-value="other"]').textContent==='8 GiB','the unedited chart displays actual usage, including unattributed bytes');
+ vram.vision=GiB;f.api.refresh();
+ ok(f.find('[data-vram-value="other"]').textContent==='7 GiB'&&f.find('[data-vram-value="vision"]').textContent==='1 GiB'&&
+   countRange.max==='7040'&&countRange.value==='6760','separating the image encoder keeps the same Expert range');
+ vram.engineBytes=17*GiB;f.api.refresh();
+ ok(f.find('[data-vram-value="model"]').textContent==='5 GiB'&&f.find('[data-vram-value="other"]').textContent==='2 GiB'&&
+   countRange.max==='7040'&&countRange.value==='6760','the engine split must not move the slider');
  countRange.value='99999';countRange.emit('input');f.api.refresh();
  ok(countRange.value==='7040'&&f.find('[data-vram-heading]').textContent==='Estimated GPU memory after applying'&&
    f.find('[data-vram-value="free"]').textContent==='256 MiB'&&countRange.attributes['aria-valuetext'].includes('256 MiB remaining'),
    'moving the slider previews the adjusted allocation and clamps its remaining VRAM');
+ ok(f.find('[data-vram-value="vision"]').textContent==='1 GiB','vision usage stays fixed when previewing');
+ ok(f.find('[data-vram-value="model"]').textContent==='5 GiB','the workspace stays fixed in the preview');
+ delete vram.engineBytes;f.api.refresh();
+ ok(f.find('[data-vram-row="model"]').hidden&&f.find('[data-vram-value="other"]').textContent==='7 GiB',
+   'the previous process split disappears on a missing sample');
+ delete vram.vision;
  f.find('[data-action]').click();await tick();
  ok(countCalls.at(-1).gpuExperts===7040&&countCalls.at(-1).reserveMiB===256&&!Object.hasOwn(countCalls.at(-1),'gpuPercent'),
    'Apply sends a legal count plus the supported reserve');
