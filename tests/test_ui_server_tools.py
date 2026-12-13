@@ -128,7 +128,7 @@ class ServerToolsTests(unittest.TestCase):
 
     def test_settings_are_global_private_persisted_and_key_omission_keeps_it(self):
         key = "fixture-private-key-4c4f3dfd"
-        self.assertEqual(self.settings(), {"provider": "ddgs", "max_concurrency": 1, "has_brave_key": False, "revision": 0})
+        self.assertEqual(self.settings(), {"provider": "ddgs", "max_concurrency": 1, "has_brave_key": False, "has_tavily_key": False, "revision": 0})
         status, _, public = self.put_settings(provider="brave", max_concurrency=3, brave_api_key=key, revision=0)
         self.assertEqual(status, 200); self.assertTrue(public["has_brave_key"]); self.assertNotIn(key, json.dumps(public))
         status, _, public = self.put_settings(max_concurrency=2, revision=1)
@@ -146,6 +146,17 @@ class ServerToolsTests(unittest.TestCase):
         self.assertNotIn(key, json.dumps(self.settings()))
         self.assertEqual(self.put_settings(brave_api_key="", revision=2)[0], 200)
         self.assertFalse(self.settings()["has_brave_key"])
+        tavily_key = "tvly-fixture-private-key"
+        status, _, public = self.put_settings(provider="tavily", tavily_api_key=tavily_key, revision=3)
+        self.assertEqual(status, 200); self.assertTrue(public["has_tavily_key"]); self.assertNotIn(tavily_key, json.dumps(public))
+        saved_tavily = self.server.tool_settings.path.read_bytes(); decoded_tavily = json.loads(saved_tavily)
+        if os.name == "nt":
+            self.assertEqual(decoded_tavily["tavily_credential"]["encoding"], "dpapi"); self.assertNotIn(tavily_key.encode(), saved_tavily)
+        else: self.assertEqual(decoded_tavily["tavily_credential"]["encoding"], "user-file")
+        self.stop_server(); self.start_server()
+        self.assertTrue(self.settings()["has_tavily_key"]); self.assertEqual(self.server.tool_settings.read()["tavily_api_key"], tavily_key)
+        self.assertEqual(self.put_settings(provider="ddgs", tavily_api_key="", revision=4)[0], 200)
+        self.assertFalse(self.settings()["has_tavily_key"])
 
     def test_concurrent_settings_updates_and_invalid_values_preserve_original(self):
         def write(concurrency): return self.put_settings(max_concurrency=concurrency, revision=0)[0]

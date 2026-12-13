@@ -76,8 +76,13 @@ class ToolSettings:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(saved, dict) or saved.get("version") != 1:
                 raise ValueError("Invalid saved settings version")
-            config = validate_settings({"provider": saved["provider"], "max_concurrency": saved["max_concurrency"],
-                                        "brave_api_key": _unprotect(saved["credential"])})
+            tavily_cred = saved.get("tavily_credential")
+            config = validate_settings({
+                "provider": saved["provider"],
+                "max_concurrency": saved["max_concurrency"],
+                "brave_api_key": _unprotect(saved["credential"]),
+                "tavily_api_key": _unprotect(tavily_cred) if tavily_cred is not None else "",
+            })
             revision = saved["revision"]
             if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
                 raise ValueError()
@@ -95,7 +100,7 @@ class ToolSettings:
             return {**public_settings(config), "revision": revision}
 
     def update(self, changes: dict):
-        if not isinstance(changes, dict) or set(changes) - {"provider", "max_concurrency", "brave_api_key", "revision"}:
+        if not isinstance(changes, dict) or set(changes) - {"provider", "max_concurrency", "brave_api_key", "tavily_api_key", "revision"}:
             raise ValueError("Unknown search setting")
         with self.lock:
             old, revision = self._read()
@@ -104,7 +109,9 @@ class ToolSettings:
                 raise ValueError("Search settings changed in another page; reopen Chat settings")
             config = validate_settings({**old, **{k: v for k, v in changes.items() if k != "revision"}})
             saved = {"version": 1, "revision": revision + 1, "provider": config["provider"],
-                     "max_concurrency": config["max_concurrency"], "credential": _protect(config["brave_api_key"])}
+                     "max_concurrency": config["max_concurrency"],
+                     "credential": _protect(config["brave_api_key"]),
+                     "tavily_credential": _protect(config["tavily_api_key"])}
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             temporary = self.path.with_name(self.path.name + "." + uuid.uuid4().hex + ".tmp")
             try:

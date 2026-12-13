@@ -91,13 +91,15 @@ async function checkSavedSearchKey() {
     return fields.get(id);
   };
   const ctx = { $, settings:{webSearch:true}, checked:id=>$(id).checked, tr:(key,text)=>text,
-    headers:()=>({}), globalTools:{provider:'brave', has_brave_key:true, max_concurrency:1, revision:1},
+    headers:()=>({}), globalTools:{provider:'brave', has_brave_key:true, has_tavily_key:false, max_concurrency:1, revision:1},
     StrataLocalTools:{json:async(path,{body})=>{
       writes.push(body);
+      const hasBrave = 'brave_api_key' in body ? body.brave_api_key !== '' : ctx.globalTools.has_brave_key;
+      const hasTavily = 'tavily_api_key' in body ? body.tavily_api_key !== '' : ctx.globalTools.has_tavily_key;
       return {provider:body.provider, max_concurrency:body.max_concurrency, revision:body.revision+1,
-              has_brave_key:body.brave_api_key !== ''};
+              has_brave_key:hasBrave, has_tavily_key:hasTavily};
     }} };
-  vm.runInNewContext(production('renderLocalToolStatus') + production('saveGlobalTools'), ctx);
+  vm.runInNewContext(production('searchKeyMeta') + production('renderLocalToolStatus') + production('saveGlobalTools'), ctx);
   const key = $('s-search-key'), remove = $('s-search-clear');
   $('s-search-provider').value = 'brave';
   $('s-search-concurrency').value = '1';
@@ -121,6 +123,17 @@ async function checkSavedSearchKey() {
   remove.checked = true;
   await ctx.saveGlobalTools();
   ok(writes[2].brave_api_key === '' && !key.placeholder.includes('●'), 'explicit deletion removes the saved state');
+  $('s-search-provider').value = 'tavily';
+  ctx.renderLocalToolStatus();
+  ok(!$('search-key-field').hidden && !key.placeholder.includes('●'), 'tavily shows its own unsaved key input');
+  key.value = 'tvly-fixture-key';
+  await ctx.saveGlobalTools();
+  ok(writes[3].provider === 'tavily' && writes[3].tavily_api_key === 'tvly-fixture-key' && key.value === '' && key.placeholder === '●'.repeat(10),
+    'saving a tavily key masks it and clears the input');
+  remove.checked = true;
+  $('s-search-provider').value = 'ddgs';
+  await ctx.saveGlobalTools();
+  ok(writes[4].tavily_api_key === '' && !ctx.globalTools.has_tavily_key, 'tavily key can be deleted explicitly');
 }
 async function main(){
  await checkSavedSearchKey();
