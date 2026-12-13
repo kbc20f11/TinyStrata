@@ -36,9 +36,9 @@ class UiElements(HTMLParser):
 class ImageGenerationUiRemoval(unittest.TestCase):
     def test_only_current_tabs_remain_and_vision_controls_are_preserved(self):
         elements = UiElements((WEB / "index.html").read_text(encoding="utf-8"))
-        self.assertEqual(elements.tabs, ["chat", "models", "monitor", "about"])
+        self.assertEqual(elements.tabs, ["chat", "models", "monitor", "settings"])
         self.assertEqual(elements.settings_tabs, ["settings-general", "settings-chat", "settings-search",
-                                                 "settings-tools", "settings-connection"])
+                                                 "settings-tools", "settings-connection", "settings-about"])
         self.assertTrue(set(elements.settings_tabs) <= elements.ids)
         self.assertNotIn("cfg-card", elements.ids)
         self.assertTrue({"attach-btn", "input", "composer-model", "sidebar-search"} <= elements.ids)
@@ -72,8 +72,9 @@ class ImageGenerationUiRemoval(unittest.TestCase):
         availability = source[source.index("function modelIsSelectable("):source.index("function syncChatModelGate(")]
         script = r'''
 const assert = require("node:assert/strict");
-const buttons = ["chat", "models", "monitor", "about"].map((name) => ({dataset: {tab: name}, setAttribute(key, value) {this[key] = value;}}));
-const ids = ["input", "chat-model-gate-open", "view-chat", "view-models", "view-monitor", "view-about"];
+const views = ["chat", "models", "monitor", "settings"];
+const buttons = views.map((name) => ({dataset: {tab: name}, setAttribute(key, value) {this[key] = value;}}));
+const ids = ["input", "chat-model-gate-open", ...views.map(name => "view-" + name)];
 const nodes = new Map(ids.map((id) => [id, {id, hidden: false, focus() {this.focused = true;}}]));
 const $ = (id) => {assert.ok(nodes.has(id), "unexpected retired element: " + id); return nodes.get(id);};
 const location = {hash: "#images", pathname: "/"};
@@ -82,18 +83,29 @@ const document = {querySelectorAll: () => buttons}, requestAnimationFrame = (fn)
 let lastMetrics = null, mcpLoads = 0, catalogLoads = 0;
 let modelCatalog = [{installed: true}];
 const loadMcp = () => mcpLoads++, renderModelLibrary = () => catalogLoads++, refreshModelCatalog = () => catalogLoads++, render = () => {};
+let section, leaves = 0;
+const enterSettings = (name = "general") => {section = name;}, leaveSettings = () => leaves++;
 ''' + availability + navigation + r'''
 showTab("images");
 assert.equal(tab, "chat"); assert.equal(location.hash, ""); assert.equal($("view-chat").hidden, false);
 assert.equal($("input").focused, true);
-for (const name of ["models", "monitor", "about", "chat"]) {
+for (const name of ["models", "monitor", "settings", "chat"]) {
   showTab(name);
   assert.equal(tab, name);
+  if (name === "settings") assert.equal(section, "general");
   assert.equal(buttons.filter((button) => button["aria-selected"] === "true").length, 1);
-  for (const view of ["chat", "models", "monitor", "about"]) assert.equal($("view-" + view).hidden, view !== name);
+  for (const view of views) assert.equal($("view-" + view).hidden, view !== name);
 }
-assert.equal(mcpLoads, 1); assert.equal(catalogLoads, 2);
+assert.equal(mcpLoads, 1); assert.equal(catalogLoads, 2); assert.equal(leaves, 1);
 modelCatalog = [{installed: false}];
+const routes = ["about", "settings/chat", "settings/search", "settings/tools", "settings/connection", "settings/about"];
+for (const route of routes) {
+  showTab(route);
+  assert.equal(tab, "settings");
+  assert.equal(section, route.split("/").at(-1));
+  showTab("chat");
+}
+assert.equal(leaves, 1 + routes.length);
 $("input").focused = false;
 showTab("images");
 assert.equal(tab, "chat"); assert.equal($("chat-model-gate-open").focused, true);

@@ -87,8 +87,8 @@ main { flex: 1; min-height: 0; display: flex; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- monitor */
-.view--monitor, .view--about { overflow-y: auto; }
-.monitor, .about { max-width: min(100%, 1920px); width: 100%; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
+.view--monitor { overflow-y: auto; }
+.monitor { max-width: min(100%, 1920px); width: 100%; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
                    gap: var(--st-s-5); }
 .state-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .state-card__head { display: grid; gap: var(--st-s-3); }
@@ -160,9 +160,6 @@ main { flex: 1; min-height: 0; display: flex; }
 .mcp-note { margin: 0; }
 
 /* ---------------------------------------------------------------- about */
-.about { max-width: min(100%, 1100px); }
-.about .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
-.about p { margin: 0; }
 .facts { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 10px var(--st-s-6); margin: 0; font-size: var(--st-fs-md); }
 .facts dt { color: var(--st-ink-muted); }
 .facts dd { margin: 0; color: var(--st-ink-soft); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px;
@@ -217,7 +214,7 @@ main { flex: 1; min-height: 0; display: flex; }
 @media (max-width: 640px) {
   .chat { padding: var(--st-s-5) var(--st-s-4); }
   .composer-wrap { padding: 0 var(--st-s-3) var(--st-s-3); }
-  .monitor, .about { padding: var(--st-s-4); }
+  .monitor { padding: var(--st-s-4); }
   .facts { grid-template-columns: 1fr; gap: 2px; }
   .facts dd { margin-bottom: var(--st-s-2); }
   .st-btn, .st-input, .seg button, .st-tab { min-height: 40px; }
@@ -237,7 +234,7 @@ main { flex: 1; min-height: 0; display: flex; }
   .st-tab { padding: 0 8px; }
   .composer-hint { display: none; }
   .chat { padding: var(--st-s-4) var(--st-s-3); }
-  .monitor, .about { padding: var(--st-s-3); }
+  .monitor { padding: var(--st-s-3); }
   .st-bubble { padding: 10px 12px; }
 }
 /* Raster MCP results remain visible outside the collapsed tool details. */

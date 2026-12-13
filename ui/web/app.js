@@ -167,7 +167,6 @@ async function copyText(text, btn) {
 // An explicit display preference is independent of the resolved OS colour.
 // Ignore the retired "theme" key; old installations continue to follow the OS.
 function validThemeMode(value) { return ["system", "light", "dark"].includes(value) ? value : "system"; }
-let previewBaseTheme = null;
 let themeMode = validThemeMode(store.get("themeMode", "system"));
 const themeMedia = (() => { try { return matchMedia("(prefers-color-scheme: dark)"); } catch (_) { return null; } })();
 function applyTheme() {
@@ -185,8 +184,9 @@ function applyTheme() {
 }
 function selectThemeMode(value) {
   themeMode = validThemeMode(value);
-  if (previewBaseTheme === null) store.set("themeMode", themeMode);
+  const saved = store.set("themeMode", themeMode);
   applyTheme();
+  settingsSaved("general", saved);
 }
 applyTheme();
 const onThemeMediaChange = () => { if (themeMode === "system") applyTheme(); };
@@ -210,10 +210,15 @@ for (const button of $("theme-options").children) {
 
 let tab = "chat";
 function showTab(name) {
-  tab = ["chat", "models", "monitor", "about"].includes(name) ? name : "chat";
+  const [page, section] = (name === "about" ? "settings/about" : name).split("/");
+  const views = ["chat", "models", "monitor", "settings"];
+  const previous = tab;
+  tab = views.includes(page) ? page : "chat";
+  if (previous === "settings" && tab !== "settings") leaveSettings();
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "models", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
-  if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
+  for (const v of views) $(`view-${v}`).hidden = v !== tab;
+  if (tab === "settings") enterSettings(section);
+  else if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   if (tab === "chat") (chatNeedsModel() ? $("chat-model-gate-open") : $("input")).focus({preventScroll: true});
   if (tab === "monitor") loadMcp();
   if (tab === "models") { renderModelLibrary(); refreshModelCatalog(); }
@@ -239,14 +244,6 @@ function headers(json = false) {
   if (apiKey) h.Authorization = "Bearer " + apiKey;
   if (json) h["Content-Type"] = "application/json";
   return h;
-}
-function saveApiKey(notify = false) {
-  apiKey = $("api-key").value.trim();                // usable even when browser storage is blocked or full
-  const saved = store.set("apikey", apiKey);
-  if (notify) {
-    if (saved) toast("success", tr("about.keySaved", "API key saved"), tr("about.keptBrowser", "Kept in this browser only."));
-    else toast("warn", tr("about.keySession", "API key used for this page only"), tr("about.storageUnavailable", "Browser storage is unavailable. Enter it again after reloading."));
-  }
 }
 
 let health = {model: "strata", images: false, max_context: 0};
@@ -461,7 +458,7 @@ async function poll() {
     else if (modelSwitching) setPill("switching", tr("model.switching", "Switching model…"));
     else if (++metricsFailures === 3) setPill("error", tr("pill.unreachable", "Server not reachable"));
   }
-  if ((tab === "monitor" || (settingsDialog.open && !$("settings-tools").hidden)) && ++mcpTick % 10 === 0) loadMcp();
+  if ((tab === "monitor" || (tab === "settings" && !$("settings-tools").hidden)) && ++mcpTick % 10 === 0) loadMcp();
   syncComposerControls();
   if (++modelCatalogTick % 5 === 0 && !modelSwitching && !resourceOperation) refreshModelCatalog();
   setTimeout(poll, 1000);
@@ -712,8 +709,8 @@ function render(m) {
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
-  if (tab === "about") renderAbout(eng, hw, st);
-  if ($("settings-dialog").open && !$("settings-connection").hidden) renderConnection(eng);
+  if (tab === "settings" && !$("settings-about").hidden) renderAbout(eng, hw, st);
+  if (tab === "settings" && !$("settings-connection").hidden) renderConnection(eng);
 }
 
 // #596: the conversation cache - the prompt's state the engine keeps between requests (always), and the whole
@@ -1016,9 +1013,6 @@ const MCP_STATE = {ready: "st-badge--generating", starting: "st-badge--reading",
                    failed: "st-badge--error", stopped: "st-badge--queued", idle: ""};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
-  // Keep the selected pane in place if the last server disappears while it is open.
-  const viewing = settingsDialog.open && !$("settings-tools").hidden;
-  $("settings-tab-tools").hidden = !servers.length && !mcpUnavailable && !viewing;
   $("mcp-row").hidden = $("mcp-note").hidden = !servers.length;
   $("mcp-card").hidden = !servers.length;
   // Stopped servers retain their tools for automatic reconnection on demand.
@@ -3819,19 +3813,15 @@ function renderLocalToolStatus() {
   $("s-web-search").checked = !!settings.webSearch;
   const provider = $("s-search-provider").value, meta = searchKeyMeta(provider);
   const key = $("s-search-key"), saved = meta.saved;
-  const removing = saved && $("s-search-clear").checked;
   $("search-key-field").hidden = !meta.field && !key.value;
   const keyLabel = $("search-key-label");
   if (keyLabel) keyLabel.textContent = meta.label;
-  $("s-search-clear").disabled = !saved;
-  if (!saved) $("s-search-clear").checked = false;
+  $("s-search-clear").hidden = !saved || !$("search-key-delete").hidden;
   // The server exposes only the presence of a key. Never send the mask as a replacement.
   key.dataset.saved = String(saved);
-  key.placeholder = removing ? "" : saved ? "●●●●●●●●●●" : tr("localTools.keyPlaceholder", "Enter an API key");
-  $("search-key-status").textContent = removing && meta.requireKey
-    ? tr("localTools.deleteSwitch", "Deleting this key switches search to DDGS.")
-    : removing || !globalTools || !meta.field ? "" : saved
-      ? tr("localTools.keySaved", "API key saved.") : meta.missing;
+  key.placeholder = saved ? "●●●●●●●●●●" : tr("localTools.keyPlaceholder", "Enter an API key");
+  $("search-key-status").textContent = !globalTools || !meta.field ? "" : saved
+    ? tr("localTools.keySaved", "API key saved.") : meta.missing;
   $("search-rate-note").textContent = meta.rate;
 }
 function setComposerTools(changes) {
@@ -3848,20 +3838,25 @@ $("s-web-search").onchange = () => {
   if ($("s-web-search").checked && activeMeta.requireKey && !activeMeta.saved) {
     $("s-web-search").checked = false;
     toast("warn", activeMeta.required);
-    openSettings("search");
+    showTab("settings/search");
     return;
   }
   setComposerTools({webSearch: $("s-web-search").checked});
 };
 let toolsLoadEpoch = 0;
-async function loadGlobalTools(drawer = false) {
+async function loadGlobalTools(editing = false) {
   const epoch = ++toolsLoadEpoch;
-  if (drawer) { $("search-provider-fields").disabled = true; $("s-search-key").value = ""; $("s-search-clear").checked = false; }
+  if (editing) {
+    $("search-provider-fields").disabled = true;
+    $("s-search-key").value = "";
+    $("search-key-delete").hidden = $("search-retry").hidden = true;
+    $("tools-settings-status").textContent = "";
+  }
   try {
     const current = await StrataLocalTools.json("local-ui/settings", {headers});
     if (epoch !== toolsLoadEpoch) return;
     globalTools = current;
-    if (drawer) {
+    if (editing) {
       $("s-search-provider").value = globalTools.provider;
       $("s-search-concurrency").value = globalTools.max_concurrency;
       $("tools-settings-status").textContent = "";
@@ -3869,35 +3864,84 @@ async function loadGlobalTools(drawer = false) {
     }
   } catch (error) {
     if (epoch !== toolsLoadEpoch) return;
-    if (drawer) $("tools-settings-status").textContent = tr("localTools.settingsUnavailable", "Search settings could not be loaded: {error}", {error: error.message});
+    if (editing) {
+      $("tools-settings-status").textContent = "検索設定を読み込めませんでした。";
+      $("search-retry").hidden = false;
+    }
   } finally {
     if (epoch === toolsLoadEpoch) renderLocalToolStatus();
   }
 }
-async function saveGlobalTools() {
+async function saveGlobalTools(remove = false) {
   if (!globalTools || $("search-provider-fields").disabled) return;
   const provider = $("s-search-provider").value, meta = searchKeyMeta(provider);
   const key = meta.field ? $("s-search-key").value.trim() : "";
-  const remove = meta.field ? $("s-search-clear").checked : false;
-  if (key && remove) throw new Error(tr("localTools.keyConflict", "Enter a new key or delete the saved key, not both."));
+  if (remove && !meta.saved) return;
   const changes = {provider, max_concurrency: Number($("s-search-concurrency").value), revision: globalTools.revision};
   if (!key && !remove && changes.provider === globalTools.provider && changes.max_concurrency === globalTools.max_concurrency) return;
   if (meta.field && (key || remove)) changes[meta.field] = remove ? "" : key;
   if (remove) changes.provider = "ddgs";
-  if (!remove && checked("s-web-search") && meta.requireKey && !(key || meta.saved))
+  if (!remove && meta.requireKey && !(key || meta.saved))
     throw new Error(meta.required);
   globalTools = await StrataLocalTools.json("local-ui/settings", {method: "PUT", body: changes, headers});
   $("s-search-provider").value = globalTools.provider;
   $("s-search-key").value = "";
-  $("s-search-clear").checked = false;
+  $("search-key-delete").hidden = true;
   renderLocalToolStatus();
+}
+async function persistSearch(remove = false) {
+  const fields = $("search-provider-fields"), count = $("s-search-concurrency");
+  if (toolSettingsSaving || fields.disabled || !globalTools) return;
+  const meta = searchKeyMeta($("s-search-provider").value);
+  const status = $("tools-settings-status");
+  $("settings-status").textContent = "";
+  if (!count.checkValidity()) {
+    status.textContent = "検索の同時実行数は1～4の整数を入力してください。";
+    return;
+  }
+  if (!remove && meta.requireKey && !meta.saved && !$("s-search-key").value.trim()) {
+    status.textContent = "APIキーを入力すると検索サービスが切り替わります。";
+    return;
+  }
+  toolSettingsSaving = true;
+  status.textContent = "保存中…";
+  try {
+    const pending = saveGlobalTools(remove);
+    fields.disabled = true;
+    await pending;
+    status.textContent = "";
+    $("search-retry").hidden = true;
+    settingsSaved("search");
+  } catch (error) {
+    const conflict = error.message.includes("Search settings changed in another page");
+    status.textContent = conflict ? "別の画面で検索設定が変更されました。再読み込みしてからやり直してください。"
+      : "検索設定を保存できませんでした。入力内容と接続を確認してください。";
+    $("search-retry").hidden = false;
+  } finally {
+    fields.disabled = false;
+    toolSettingsSaving = false;
+    syncComposerControls();
+  }
 }
 $("s-search-provider").onchange = () => {
   $("s-search-key").value = "";
-  $("s-search-clear").checked = false;
+  $("search-key-delete").hidden = true;
   renderLocalToolStatus();
+  persistSearch();
 };
-$("s-search-clear").onchange = renderLocalToolStatus;
+$("s-search-key").onchange = $("s-search-concurrency").onchange = () => persistSearch();
+$("search-retry").onclick = () => loadGlobalTools(true);
+$("s-search-clear").onclick = () => {
+  $("s-search-clear").hidden = true;
+  $("search-key-delete").hidden = false;
+  $("search-key-keep").focus();
+};
+$("search-key-keep").onclick = () => {
+  $("search-key-delete").hidden = true;
+  renderLocalToolStatus();
+  $("s-search-clear").focus();
+};
+$("search-key-confirm").onclick = () => persistSearch(true);
 // "Use for other apps too": the server keeps these settings as every client's defaults (GET/POST /settings)
 let sharedOn = false, sharedSaving = false, sharedLoading = false, sharedEpoch = 0;
 async function loadShared() {
@@ -3968,14 +4012,11 @@ function outputs() {
   $("s-temp").disabled = !known;
   for (const id of ["s-topp", "s-topk"]) $(id).disabled = !known || t === 0;
 }
-for (const b of $("s-busy").children) b.onclick = () => { for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = () => {
   $("s-temp").dataset.samplingMode = "custom";
   outputs();
 };
-for (const id of ["s-math", "s-show", "s-mcp", "s-share", "s-list", "s-compact"]) {
-  $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
-}
+$("s-share").onclick = () => $("s-share").setAttribute("aria-checked", String(!checked("s-share")));
 $("s-reset").onclick = () => loadDrawer(DEFAULTS);
 $("s-apply").onclick = async () => {
   if (sharedSaving || modelSwitching || resourceOperation) return;
@@ -4013,8 +4054,7 @@ $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
-// Common preferences are staged in one dialog, independently of the selected model.
-const settingsDialog = $("settings-dialog");
+// The settings page only edits common preferences. The chat drawer owns sampling.
 const settingsTabs = [...$("settings-tabs").children];
 const narrowSettings = matchMedia("(max-width: 660px)");
 function orientSettings() {
@@ -4022,114 +4062,137 @@ function orientSettings() {
 }
 narrowSettings.addEventListener("change", orientSettings);
 orientSettings();
+function settingsSaved(section, saved = true) {
+  if (tab !== "settings" || $("settings-" + section).hidden) return;
+  $("settings-status").textContent = saved ? "保存しました" : "";
+  $("settings-error").textContent = saved ? "" : tr("settings.saveFailed", "Could not save settings");
+}
 function selectSettingsTab(button) {
-  if (button.id === "settings-tab-connection") renderConnection(lastMetrics?.engine);
-  for (const tab of settingsTabs) {
-    const selected = tab === button;
-    tab.setAttribute("aria-selected", String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    $(tab.getAttribute("aria-controls")).hidden = !selected;
+  const panel = $(button.getAttribute("aria-controls"));
+  const section = panel.id.slice("settings-".length);
+  $("settings-section-title").textContent = button.textContent.trim();
+  for (const item of settingsTabs) {
+    const selected = item === button;
+    item.setAttribute("aria-selected", String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    $(item.getAttribute("aria-controls")).hidden = !selected;
   }
-  settingsDialog.querySelector(".settings-panels").scrollTop = 0;
+  const hash = section === "general" ? "#settings" : "#settings/" + section;
+  if (location.hash !== hash) history.replaceState(null, "", hash);
+  $("settings-status").textContent = section === "about" || (section === "search" && $("tools-settings-status").textContent)
+    ? "" : "変更は自動で保存されます";
+  $("settings-error").textContent = "";
+  $("search-key-delete").hidden = $("api-key-delete").hidden = true;
+  $("api-key-clear").hidden = !apiKey;
+  if (section === "search") renderLocalToolStatus();
+  if (section === "connection") renderConnection(lastMetrics?.engine);
+  if (section === "about") renderAbout(lastMetrics?.engine || {}, lastMetrics?.hardware || {}, lastMetrics?.hardware_static || {});
+  $("settings-body").scrollTop = 0;
   button.focus({preventScroll: true});
   button.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 for (const button of settingsTabs) {
   button.onclick = () => selectSettingsTab(button);
   button.onkeydown = event => {
-    const visible = settingsTabs.filter(tab => !tab.hidden);
-    const count = visible.length, i = visible.indexOf(button);
+    const count = settingsTabs.length, i = settingsTabs.indexOf(button);
     const next = {ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: count - 1}[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    selectSettingsTab(visible[(next + count) % count]);
+    selectSettingsTab(settingsTabs[(next + count) % count]);
   };
 }
-function openSettings(section = "general") {
-  if (settingsDialog.open) return;
-  previewBaseTheme = themeMode;
-  $("api-key").value = apiKey;
-  $("settings-error").textContent = "";
-  $("s-math").setAttribute("aria-checked", String(!!settings.math));
-  $("s-show").setAttribute("aria-checked", String(!!settings.show));
-  $("s-mcp").setAttribute("aria-checked", String(settings.mcp !== false));
-  $("s-list").setAttribute("aria-checked", String(!!settings.chatList));
-  $("s-compact").setAttribute("aria-checked", String(settings.autoCompact !== false));
+
+const commonSwitches = {"s-math": "math", "s-show": "show", "s-mcp": "mcp", "s-list": "chatList", "s-compact": "autoCompact"};
+function enterSettings(section = "general") {
+  for (const [id, key] of Object.entries(commonSwitches)) {
+    const value = key === "mcp" || key === "autoCompact" ? settings[key] !== false : !!settings[key];
+    $(id).setAttribute("aria-checked", String(value));
+  }
   for (const b of $("s-busy").children) b.setAttribute("aria-checked", String(b.dataset.v === (settings.whileBusy || "wait")));
   outputs();
   renderMcp();
   loadMcp();
-  loadGlobalTools(true);
-  settingsDialog.showModal();
-  selectSettingsTab($("settings-tab-" + section));
+  if (!toolSettingsSaving) loadGlobalTools(true);
+  showApiKeyState();
+  selectSettingsTab(settingsTabs.find(b => b.id === "settings-tab-" + section) || settingsTabs[0]);
 }
-function closeSettings(applied = false) {
-  if (!applied && toolSettingsSaving) return;
-  if (!applied && themeMode !== previewBaseTheme) {
-    themeMode = previewBaseTheme;
-    applyTheme();
-  }
-  previewBaseTheme = null;
+function leaveSettings() {
   toolsLoadEpoch++;
   $("api-key").value = $("s-search-key").value = "";
-  settingsDialog.close();
+  $("search-key-delete").hidden = $("api-key-delete").hidden = true;
 }
-$("settings-btn").onclick = () => openSettings();
-$("settings-cancel").onclick = $("settings-close").onclick = () => closeSettings();
-settingsDialog.addEventListener("cancel", event => { event.preventDefault(); closeSettings(); });
-$("settings-apply").onclick = async () => {
-  if (toolSettingsSaving) return;
-  const concurrency = $("s-search-concurrency");
-  if (!concurrency.checkValidity()) {
-    selectSettingsTab($("settings-tab-search"));
-    concurrency.reportValidity();
-    return;
+async function saveCommonSetting(key, value) {
+  if (settings[key] === value) return;
+  settings = {...settings, [key]: value};
+  const saved = store.set("sampling", preferences.saveCommon(settings));
+  const section = key === "chatList" ? "general" : key === "mcp" ? "tools" : "chat";
+  settingsSaved(section, saved);
+  if (key === "chatList") await setChatList(value, true);
+  if (key === "whileBusy" && value === "wait" && pending) releasePending();
+  if (key === "math" || key === "show") {
+    if (key === "math") StrataMath.reset();
+    for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
+      const m = messages[+el.dataset.i];
+      updateAssistant(el, m, !!busy && busy.msg === m);
+    }
   }
-  toolSettingsSaving = true;
-  $("settings-apply").disabled = true;
-  $("settings-error").textContent = "";
-  const body = settingsDialog.querySelector(".settings-body");
-  body.inert = true;
-  try {
-    try { await saveGlobalTools(); }
-    catch (error) {
-      body.inert = false;
-      selectSettingsTab($("settings-tab-search"));
-      $("settings-error").textContent = error.message;
-      return;
-    }
-    const prev = settings;
-    const locked = !!busy || !!resourceOperation || !!panel;
-    settings = {...prev, show: checked("s-show"), math: checked("s-math"), mcp: checked("s-mcp"),
-                autoCompact: checked("s-compact"), chatList: locked ? prev.chatList : checked("s-list"),
-                whileBusy: segValue("s-busy") || "wait"};
-    const saved = store.set("sampling", preferences.saveCommon(settings));
-    const themeSaved = themeMode === previewBaseTheme || store.set("themeMode", themeMode);
-    const keyChanged = $("api-key").value.trim() !== apiKey;
-    if (keyChanged) saveApiKey(true);
-    if (prev.chatList !== settings.chatList) await setChatList(settings.chatList, true);
-    if (settings.whileBusy === "wait" && pending) releasePending();
-    setBusy(!!busy);
-    if (prev.math !== settings.math || prev.show !== settings.show) {
-      if (prev.math !== settings.math) StrataMath.reset();
-      for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
-        const m = messages[+el.dataset.i];
-        updateAssistant(el, m, !!busy && busy.msg === m);
-      }
-    }
-    renderLocalToolStatus();
-    closeSettings(true);
-    if (!saved || !themeSaved) toast("warn", tr("settings.saveFailed", "Could not save settings"));
-    if (keyChanged) loadHealth().then(refreshModelCatalog).then(loadMcp);
-  } catch (error) {
-    $("settings-error").textContent = error.message || tr("settings.saveFailed", "Could not save settings");
-  } finally {
-    body.inert = false;
-    toolSettingsSaving = false;
-    $("settings-apply").disabled = false;
-    syncComposerControls();
+  setBusy(!!busy);
+}
+for (const [id, key] of Object.entries(commonSwitches)) {
+  $(id).onclick = () => {
+    const value = !checked(id);
+    $(id).setAttribute("aria-checked", String(value));
+    saveCommonSetting(key, value);
+  };
+}
+for (const b of $("s-busy").children) b.onclick = () => {
+  for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b));
+  outputs();
+  saveCommonSetting("whileBusy", b.dataset.v);
+};
+
+function showApiKeyState() {
+  $("api-key").value = "";
+  $("api-key").dataset.saved = String(!!apiKey);
+  $("api-key").placeholder = apiKey ? "●●●●●●●●●●" : "キー不要の場合は空欄";
+  $("api-key-delete").hidden = true;
+  $("api-key-clear").hidden = !apiKey;
+}
+function saveApiKey(value) {
+  apiKey = value;
+  const saved = store.set("apikey", apiKey);
+  showApiKeyState();
+  settingsSaved("connection", saved);
+  loadHealth().then(refreshModelCatalog).then(loadMcp);
+}
+$("api-key").onchange = () => {
+  const key = $("api-key").value.trim();
+  if (key && key !== apiKey) saveApiKey(key);
+  else {
+    showApiKeyState();
+    $("settings-status").textContent = "変更は自動で保存されます";
   }
 };
+$("api-key-clear").onclick = () => {
+  $("api-key-clear").hidden = true;
+  $("api-key-delete").hidden = false;
+  $("api-key-keep").focus();
+};
+$("api-key-keep").onclick = () => { showApiKeyState(); $("api-key-clear").focus(); };
+$("api-key-confirm").onclick = () => saveApiKey("");
+for (const id of ["api-key", "s-search-key", "s-search-concurrency"]) {
+  $(id).oninput = () => {
+    $("settings-status").textContent = $(id).value.trim()
+      ? "入力欄を離れるかEnterで保存します" : "変更は自動で保存されます";
+    $("settings-error").textContent = "";
+  };
+  $(id).onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      event.currentTarget.blur();
+    }
+  };
+}
 
 // ------------------------------------------------------------------ start
 async function start() {

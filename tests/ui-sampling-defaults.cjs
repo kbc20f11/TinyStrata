@@ -18,7 +18,7 @@ function fixture() {
   vm.runInContext(block("function runtimeModelId()", "function apiMessageSerializer("), c);
   vm.runInContext(block("const OLD_DEFAULT_TEMPERATURE", "const preferences ="), c);
   vm.runInContext(block("function syncSamplingInputs(", "function renderLocalToolStatus("), c);
-  vm.runInContext(block("function outputs()", 'for (const id of ["s-math"'), c);
+  vm.runInContext(block("function outputs()", '$("s-share").onclick'), c);
   vm.runInContext(block("let sharedOn =", "function outputs("), c);
   const payload = block("  if (!samplingUntouched(settings))", "  if (settings.seed)");
   vm.runInContext(`function requestSampling(settings) { const body = {}; ${payload} return body; }`, c);

@@ -8,13 +8,13 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261213.6">
-<link rel="stylesheet" href="web/terminal-theme.css?v=20261213.2">
+<link rel="stylesheet" href="web/app.css?v=20261213.10">
+<link rel="stylesheet" href="web/terminal-theme.css?v=20261213.10">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261213.3">
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261213.7">
 <link rel="stylesheet" href="web/model-library.css?v=20261213.3">
-<link rel="stylesheet" href="web/settings.css?v=20261213.1">
+<link rel="stylesheet" href="web/settings.css?v=20261213.10">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
   // malformed storage falls back to the operating system.
@@ -44,8 +44,8 @@
       <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-download"/></svg><span>モデル管理</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span>モニター</span></button>
-    <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span>情報</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-settings" aria-controls="view-settings" aria-selected="false" data-tab="settings">
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>設定</span></button>
   </nav>
   <span class="st-header__spacer"></span>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
@@ -71,9 +71,6 @@
         <div class="sidebar-list" id="sidebar-list"></div>
         <p class="muted small sidebar-foot" id="sidebar-foot"></p>
       </aside>
-      <button type="button" id="settings-btn" class="st-btn" aria-haspopup="dialog" aria-controls="settings-dialog" title="設定" aria-label="設定">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>設定</span>
-      </button>
     </div>
     <div class="chat-main" id="chat-content" inert>
       <div class="chat-parent" id="chat-parent" hidden></div>
@@ -248,126 +245,145 @@
   </section>
 
   <!-- ============================ About ============================ -->
-  <section class="view view--about" id="view-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
-    <div class="about">
-      <div class="terminal-view-heading"><span class="terminal-kicker">03 / システム</span><h1>情報</h1></div>
-      <div class="st-card">
-        <span class="card-title">モデルとエンジン</span>
-        <dl class="facts" id="facts-engine"></dl>
+  <!-- ============================ Settings ============================ -->
+  <section class="view view--settings" id="view-settings" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
+    <div class="settings-nav">
+      <h1 id="settings-title">設定</h1>
+      <div class="settings-tabs" id="settings-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-title">
+        <button type="button" id="settings-tab-general" role="tab" aria-controls="settings-general" aria-selected="true" tabindex="0">
+          <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>一般</span>
+        </button>
+        <button type="button" id="settings-tab-chat" role="tab" aria-controls="settings-chat" aria-selected="false" tabindex="-1">
+          <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-chat"/></svg><span>チャット</span>
+        </button>
+        <button type="button" id="settings-tab-search" role="tab" aria-controls="settings-search" aria-selected="false" tabindex="-1">
+          <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>ウェブ検索</span>
+        </button>
+        <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1">
+          <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span>ツール</span>
+        </button>
+        <button type="button" id="settings-tab-connection" role="tab" aria-controls="settings-connection" aria-selected="false" tabindex="-1">
+          <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span>接続</span>
+        </button>
+        <button type="button" id="settings-tab-about" role="tab" aria-controls="settings-about" aria-selected="false" tabindex="-1">
+          <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-info"/></svg><span>情報</span>
+        </button>
       </div>
-      <div class="st-card">
-        <span class="card-title">このPC</span>
-        <dl class="facts" id="facts-hw"></dl>
+    </div>
+    <div class="settings-body" id="settings-body">
+      <div class="settings-panels">
+        <div class="settings-heading">
+          <h2 id="settings-section-title">一般</h2>
+          <span id="settings-status" class="muted small" role="status"></span>
+          <span id="settings-error" role="alert"></span>
+        </div>
+        <section id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general">
+          <p class="settings-scope muted">すべてのモデルに共通する設定です。</p>
+          <div class="settings-appearance">
+            <span class="st-label" id="theme-label">配色</span>
+            <div id="theme-options" role="radiogroup" aria-labelledby="theme-label">
+              <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0">
+                <span class="theme-sample" aria-hidden="true"></span>
+                <span class="theme-name">OSに従う</span>
+              </button>
+              <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1">
+                <span class="theme-sample" aria-hidden="true"></span>
+                <span class="theme-name">ライト</span>
+              </button>
+              <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1">
+                <span class="theme-sample" aria-hidden="true"></span>
+                <span class="theme-name">ダーク</span>
+              </button>
+            </div>
+          </div>
+          <div class="toggle-row"><span><span>保存したチャットの一覧</span><br><span class="muted small"
+           >オフにすると一覧を非表示にします。履歴は引き続きこのPCに保存されます。</span></span>
+            <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="保存したチャットの一覧"></button></div>
+        </section>
+        <section id="settings-chat" role="tabpanel" aria-labelledby="settings-tab-chat" hidden>
+          <p class="settings-scope muted">モデルごとの温度や思考予算は、入力欄の「チャット設定」で変更できます。</p>
+          <div class="toggle-row"><span><span>思考を表示</span><br><span class="muted small">生成中は思考欄を開いた状態にします。</span></span>
+            <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="思考を表示"></button></div>
+          <div class="toggle-row"><span><span>数式を表示</span><br><span class="muted small"
+           >オフラインで回答の数式を整形して表示します。</span></span>
+            <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="数式を表示"></button></div>
+            <div class="toggle-row"><span><span>コンテキストを自動圧縮</span><br><span class="muted small"
+             >上限に近づくと古いやり取りを要約し、直近の会話を残します。元のメッセージは保存されますが、要約では細部が省略されることがあります。</span></span>
+              <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="コンテキストを自動圧縮"></button></div>
+            <div class="st-field">
+              <label class="st-label" for="s-busy"><span>回答中に送信したとき</span></label>
+              <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="回答中に送信したとき">
+                <button type="button" role="radio" data-v="wait">待つ</button><button type="button" role="radio" data-v="queue">終了後に送信</button>
+                <button type="button" role="radio" data-v="interject">割り込む</button>
+              </div>
+              <span class="muted small" id="o-busy"></span>
+            </div>
+        </section>
+        <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden>
+          <p class="muted small">検索サービスはすべてのモデルで共通です。検索のオンとオフはチャットの入力欄で切り替えられます。</p>
+          <fieldset class="local-search-fields" id="search-provider-fields">
+            <div class="st-field"><label class="st-label" for="s-search-provider">検索サービス</label>
+              <select class="st-input" id="s-search-provider"><option value="ddgs">DDGS · APIキー不要</option><option value="brave">Brave LLM Context</option><option value="tavily">Tavily Search</option></select></div>
+            <div class="st-field" id="search-key-field" hidden><label class="st-label" id="search-key-label" for="s-search-key">Brave SearchのAPIキー</label>
+              <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="search-key-status">
+              <span class="muted small" id="search-key-status"></span>
+              <button type="button" class="key-remove" id="s-search-clear" hidden>保存済みのキーを削除</button>
+              <div id="search-key-delete" class="key-confirm" hidden>
+                <span>保存済みのキーを削除し、検索サービスをDDGSに切り替えますか？</span>
+                <button class="st-btn st-btn--secondary" type="button" id="search-key-keep">キャンセル</button>
+                <button class="st-btn st-btn--danger" type="button" id="search-key-confirm">削除</button>
+              </div>
+            </div>
+            <div class="st-field"><label class="st-label" for="s-search-concurrency">検索の同時実行数</label>
+              <input class="st-input" id="s-search-concurrency" required type="number" min="1" max="4" step="1" value="1">
+              <span class="muted small" id="search-rate-note"></span></div>
+          </fieldset>
+          <p class="muted small" id="tools-settings-status" role="status"></p>
+          <button type="button" class="st-btn st-btn--secondary" id="search-retry" hidden>再読み込み</button>
+        </section>
+        <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
+          <h3>MCPサーバー</h3>
+          <div class="toggle-row" id="mcp-row" hidden><span><span>MCPサーバーのツールを使う</span><br><span class="muted small"
+            id="mcp-row-sub">オンにすると、モデルが回答中に必要に応じてツールを呼び出します。</span></span>
+            <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="MCPサーバーのツールを使う" aria-describedby="mcp-row-sub mcp-note"></button></div>
+          <p class="muted small" id="mcp-note" hidden>MCPツールは、このPC上で利用者と同じ権限で実行されます。</p>
+          <p class="muted small" id="mcp-settings-status" role="status"></p>
+          <div class="mcp-list" id="mcp-settings-list" hidden></div>
+          <div class="settings-python">
+            <h3>Python</h3>
+            <p class="muted small">モデルが必要に応じて、隔離された環境でPythonを実行します。</p>
+          </div>
+        </section>
+        <section id="settings-connection" role="tabpanel" aria-labelledby="settings-tab-connection" hidden>
+          <p class="muted small">外部ツールの接続先に、対応するAPIのベースURLを指定してください。</p>
+          <dl class="facts" id="facts-api"></dl>
+          <div class="st-field">
+            <label class="st-label" for="api-key"><span>APIキー</span> <output>サーバーにキーを設定している場合のみ</output></label>
+            <input class="st-input" id="api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="キー不要の場合は空欄">
+            <button type="button" class="key-remove" id="api-key-clear" hidden>保存済みのキーを削除</button>
+            <div id="api-key-delete" class="key-confirm" hidden>
+              <span>このアプリに保存した接続用のAPIキーを削除しますか？</span>
+              <button class="st-btn st-btn--secondary" type="button" id="api-key-keep">キャンセル</button>
+              <button class="st-btn st-btn--danger" type="button" id="api-key-confirm">削除</button>
+            </div>
+          </div>
+          <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデルごとのチャット設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
+        </section>
+        <section id="settings-about" role="tabpanel" aria-labelledby="settings-tab-about" hidden>
+          <div class="st-card">
+            <h3>モデルとエンジン</h3>
+            <dl class="facts" id="facts-engine"></dl>
+          </div>
+          <div class="st-card">
+            <h3>このPC</h3>
+            <dl class="facts" id="facts-hw"></dl>
+          </div>
+          <a class="about-github" href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer">GitHubでTinyStrataを見る</a>
+        </section>
       </div>
-      <a class="about-github" href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer">GitHubでTinyStrataを見る</a>
     </div>
   </section>
 </main>
-
-<dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-scope">
-  <header class="settings-head">
-    <h2 id="settings-title">設定</h2>
-    <span id="settings-scope" class="muted small">すべてのモデルに適用されます。</span>
-    <button type="button" class="st-btn st-btn--icon" id="settings-close" aria-label="閉じる">
-      <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
-    </button>
-  </header>
-  <div class="settings-body">
-    <div class="settings-tabs" id="settings-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-title">
-      <button type="button" id="settings-tab-general" role="tab" aria-controls="settings-general" aria-selected="true" tabindex="0">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>一般</span>
-      </button>
-      <button type="button" id="settings-tab-chat" role="tab" aria-controls="settings-chat" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-chat"/></svg><span>チャット</span>
-      </button>
-      <button type="button" id="settings-tab-search" role="tab" aria-controls="settings-search" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>ウェブ検索</span>
-      </button>
-      <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1" hidden>
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span>ツール</span>
-      </button>
-      <button type="button" id="settings-tab-connection" role="tab" aria-controls="settings-connection" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span>接続</span>
-      </button>
-    </div>
-    <div class="settings-panels">
-      <section id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general">
-        <h3>一般</h3>
-          <div class="settings-appearance">
-            <div class="st-field"><span class="st-label" id="theme-label">配色</span>
-              <div class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label">
-                <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0">OSに従う</button>
-                <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1">ライト</button>
-                <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1">ダーク</button>
-              </div>
-            </div>
-          </div>
-        <div class="toggle-row"><span><span>保存したチャットの一覧</span><br><span class="muted small"
-         >チャット履歴はこのPCに保存されます。オフにすると一覧だけを非表示にし、履歴の保存は継続します。</span></span>
-          <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="保存したチャットの一覧"></button></div>
-      </section>
-      <section id="settings-chat" role="tabpanel" aria-labelledby="settings-tab-chat" hidden>
-        <h3>チャット</h3>
-        <div class="toggle-row"><span><span>思考を表示</span><br><span class="muted small">生成中は開いた状態にします</span></span>
-          <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="思考を表示"></button></div>
-        <div class="toggle-row"><span><span>数式を表示</span><br><span class="muted small"
-         >回答の数式を整形して描画します (オフラインで動作)</span></span>
-          <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="数式を表示"></button></div>
-          <div class="toggle-row"><span><span>コンテキストを自動圧縮</span><br><span class="muted small"
-           >上限に近づくと古いやり取りを要約し、直近の会話を残します。元のメッセージは保存されますが、要約では細部が省略されることがあります。</span></span>
-            <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="コンテキストを自動圧縮"></button></div>
-          <div class="st-field">
-            <label class="st-label" for="s-busy"><span>回答中に送信したとき</span></label>
-            <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="回答中に送信したとき">
-              <button type="button" role="radio" data-v="wait">待つ</button><button type="button" role="radio" data-v="queue">終了後に送信</button>
-              <button type="button" role="radio" data-v="interject">割り込む</button>
-            </div>
-            <span class="muted small" id="o-busy"></span>
-          </div>
-      </section>
-      <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden>
-        <h3>ウェブ検索</h3>
-        <p class="muted small">ウェブ検索は既定でオンです。不要なときは入力欄のチェックを外せます。Pythonはモデルが必要と判断したとき、常に隔離された環境で実行できます。</p>
-        <fieldset class="local-search-fields" id="search-provider-fields">
-          <div class="st-field"><label class="st-label" for="s-search-provider">検索サービス</label>
-            <select class="st-input" id="s-search-provider"><option value="ddgs">DDGS · APIキー不要</option><option value="brave">Brave LLM Context</option><option value="tavily">Tavily Search</option></select></div>
-          <div class="st-field" id="search-key-field" hidden><label class="st-label" id="search-key-label" for="s-search-key">Brave SearchのAPIキー</label>
-            <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="search-key-status">
-            <span class="muted small" id="search-key-status"></span>
-            <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span>適用時に保存済みのキーを削除する</span></label></div>
-          <div class="st-field"><label class="st-label" for="s-search-concurrency">検索の同時実行数</label>
-            <input class="st-input" id="s-search-concurrency" required type="number" min="1" max="4" step="1" value="1">
-            <span class="muted small" id="search-rate-note"></span></div>
-        </fieldset>
-        <p class="muted small" id="tools-settings-status" role="status"></p>
-      </section>
-      <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
-        <h3>ツール</h3>
-        <div class="toggle-row" id="mcp-row" hidden><span><span>MCPサーバーのツールを使う</span><br><span class="muted small"
-          id="mcp-row-sub">オンにすると、モデルが回答中に必要に応じてツールを呼び出します。</span></span>
-          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="MCPサーバーのツールを使う" aria-describedby="mcp-row-sub mcp-note"></button></div>
-        <p class="muted small" id="mcp-note" hidden>MCPツールは、このPC上で利用者と同じ権限で実行されます。</p>
-        <p class="muted small" id="mcp-settings-status" role="status"></p>
-        <div class="mcp-list" id="mcp-settings-list" hidden></div>
-      </section>
-      <section id="settings-connection" role="tabpanel" aria-labelledby="settings-tab-connection" hidden>
-        <h3>外部ツールとの接続</h3>
-        <p class="muted small">OpenAIまたはAnthropic互換のクライアントを、以下のアドレスに接続できます。</p>
-        <dl class="facts" id="facts-api"></dl>
-        <div class="st-field">
-          <label class="st-label" for="api-key"><span>APIキー</span> <output>サーバーにキーを設定している場合のみ</output></label>
-          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="キー不要の場合は空欄">
-        </div>
-        <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデルごとのチャット設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
-      </section>
-    </div>
-  </div>
-  <footer class="settings-actions">
-    <span id="settings-error" role="alert"></span>
-    <button class="st-btn st-btn--secondary" type="button" id="settings-cancel">キャンセル</button>
-    <button class="st-btn st-btn--primary" type="button" id="settings-apply">適用</button>
-  </footer>
-</dialog>
 
 <!-- ============================ Chat settings drawer ============================ -->
 <aside class="st-drawer" id="drawer" data-open="false" aria-label="チャット設定" aria-hidden="true" inert>
@@ -486,6 +502,6 @@
 <script src="web/model-library.js?v=20261213.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261213.8"></script>
+<script src="web/app.js?v=20261213.10"></script>
 </body>
 </html>

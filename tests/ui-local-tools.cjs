@@ -87,70 +87,99 @@ function checkFinalRequest(result){
 async function checkSavedSearchKey() {
   const fields = new Map(), writes = [];
   const $ = id => {
-    if (!fields.has(id)) fields.set(id, {dataset:{}, value:'', checked:false});
+    if (!fields.has(id)) fields.set(id, {dataset:{}, value:'', checked:false, focus() {}});
     return fields.get(id);
   };
-  const ctx = { $, settings:{webSearch:true}, checked:id=>$(id).checked, tr:(key,text)=>text,
-    headers:()=>({}), globalTools:{provider:'brave', has_brave_key:true, has_tavily_key:false, max_concurrency:1, revision:1},
+  const key = $('s-search-key'), remove = $('s-search-clear'), confirmation = $('search-key-delete');
+  const provider = $('s-search-provider'), count = $('s-search-concurrency'), status = $('tools-settings-status');
+  count.checkValidity = () => /^[1-4]$/.test(count.value);
+  const saved = $('settings-status');
+  let failure = '';
+  const ctx = { $, settings:{webSearch:true}, tr:(name, fallback)=>fallback, toolSettingsSaving:false,
+    tab:'settings', syncComposerControls(){}, headers:()=>({}),
+    globalTools:{provider:'brave', has_brave_key:true, has_tavily_key:false, max_concurrency:1, revision:1},
     StrataLocalTools:{json:async(path,{body})=>{
+      if (!body) return ctx.globalTools;
+      if (failure) throw Error(failure);
       writes.push(body);
       const hasBrave = 'brave_api_key' in body ? body.brave_api_key !== '' : ctx.globalTools.has_brave_key;
       const hasTavily = 'tavily_api_key' in body ? body.tavily_api_key !== '' : ctx.globalTools.has_tavily_key;
       return {provider:body.provider, max_concurrency:body.max_concurrency, revision:body.revision+1,
               has_brave_key:hasBrave, has_tavily_key:hasTavily};
     }} };
-  vm.runInNewContext(production('searchKeyMeta') + production('renderLocalToolStatus') + production('saveGlobalTools'), ctx);
-  const key = $('s-search-key'), remove = $('s-search-clear');
-  $('s-search-provider').value = 'brave';
-  $('s-search-concurrency').value = '1';
-  ctx.renderLocalToolStatus();
-  ok(key.placeholder === '●'.repeat(10) && key.value === '', 'a saved key has a fixed visual mask only');
-  await ctx.saveGlobalTools();
-  ok(!writes.length, 'applying an unchanged mask does not write settings');
-  $('s-search-concurrency').value = '2';
-  await ctx.saveGlobalTools();
-  ok(!('brave_api_key' in writes[0]), 'an unrelated edit preserves the existing credential');
-  key.value = 'replacement';
-  await ctx.saveGlobalTools();
-  ok(writes[1].brave_api_key === 'replacement' && key.value === '', 'a replacement is cleared after saving');
-  $('s-search-provider').value = 'ddgs';
-  remove.checked = true;
-  ctx.renderLocalToolStatus();
-  ok(!key.placeholder, 'pending deletion hides the mask');
-  remove.checked = false;
-  ctx.renderLocalToolStatus();
-  ok(key.placeholder === '●'.repeat(10), 'cancelling deletion restores the mask');
-  remove.checked = true;
-  await ctx.saveGlobalTools();
-  ok(writes[2].brave_api_key === '' && !key.placeholder.includes('●'), 'explicit deletion removes the saved state');
-  $('s-search-provider').value = 'tavily';
-  ctx.renderLocalToolStatus();
-  ok(!$('search-key-field').hidden && !key.placeholder.includes('●'), 'tavily shows its own unsaved key input');
-  key.value = 'tvly-fixture-key';
-  await ctx.saveGlobalTools();
-  ok(writes[3].provider === 'tavily' && writes[3].tavily_api_key === 'tvly-fixture-key' && key.value === '' && key.placeholder === '●'.repeat(10),
-    'saving a tavily key masks it and clears the input');
-  vm.runInNewContext(app.slice(app.indexOf('$("s-search-provider").onchange ='), app.indexOf('$("s-search-clear").onchange =')), ctx);
-  function select(provider) {
-    $('s-search-provider').value = provider;
-    $('s-search-provider').onchange();
+  vm.runInNewContext(production('settingsSaved') + production('searchKeyMeta') + production('renderLocalToolStatus') +
+    app.slice(app.indexOf('let toolsLoadEpoch ='), app.indexOf('// "Use for other apps too"')), ctx);
+  async function select(name) {
+    provider.value = name;
+    provider.onchange();
+    await new Promise(resolve => setImmediate(resolve));
   }
+  await ctx.loadGlobalTools(true);
+  ok(key.placeholder === '●'.repeat(10) && key.value === '', 'a saved key has a fixed visual mask only');
+  await key.onchange();
+  ok(!writes.length, 'an unchanged mask is never written back');
+  count.value = '5';
+  await count.onchange();
+  ok(!writes.length && status.textContent, 'an invalid concurrency value is reported without writing');
+  count.value = '2';
+  await count.onchange();
+  ok(writes[0].max_concurrency === 2 && !('brave_api_key' in writes[0]), 'an unrelated edit preserves the credential');
+  key.value = 'replacement';
+  await key.onchange();
+  ok(writes[1].brave_api_key === 'replacement' && key.value === '', 'a replacement is cleared after saving');
+  await select('ddgs');
+  ok(writes.at(-1).provider === 'ddgs' && !remove.hidden, 'switching to DDGS retains access to the only stored key');
+  const before = writes.length;
+  remove.onclick();
+  ok(!confirmation.hidden && writes.length === before, 'deletion requires confirmation');
+  $('search-key-keep').onclick();
+  ok(confirmation.hidden && !remove.hidden && key.placeholder === '●'.repeat(10) && writes.length === before,
+    'cancelling deletion keeps the credential');
+  remove.onclick();
+  await $('search-key-confirm').onclick();
+  ok(writes.at(-1).brave_api_key === '' && !key.placeholder.includes('●') && confirmation.hidden,
+    'explicit deletion removes the saved state');
+  await select('tavily');
+  ok(ctx.globalTools.provider === 'ddgs' && status.textContent && !$('search-key-field').hidden && !key.placeholder.includes('●'),
+    'selecting Tavily waits for a missing key before changing the active provider');
+  key.value = 'tvly-fixture-key';
+  await key.onchange();
+  ok(writes.at(-1).provider === 'tavily' && writes.at(-1).tavily_api_key === 'tvly-fixture-key' &&
+    key.value === '' && key.placeholder === '●'.repeat(10), 'saving a Tavily key masks it and clears the input');
   key.value = 'unsaved-tavily';
-  select('brave');
-  ok(!key.value && !remove.checked, 'switching never submits another provider’s unsaved key');
+  await select('brave');
+  ok(!key.value && remove.hidden && writes.at(-1).provider === 'tavily', 'switching never submits another provider’s unsaved key');
   key.value = 'brave-fixture';
-  await ctx.saveGlobalTools();
-  select('ddgs');
+  await key.onchange();
+  await select('ddgs');
   ok($('search-key-field').hidden, 'DDGS does not pick a credential when both are saved');
-  select('tavily');
-  remove.checked = true;
-  ctx.renderLocalToolStatus();
-  ok($('search-key-status').textContent.includes('DDGS'), 'deletion explains the switch before applying');
-  await ctx.saveGlobalTools();
-  ok(writes[5].provider === 'ddgs' && writes[5].tavily_api_key === '' && !('brave_api_key' in writes[5])
+  await select('tavily');
+  remove.onclick();
+  await $('search-key-confirm').onclick();
+  const deletion = writes.at(-1);
+  ok(deletion.provider === 'ddgs' && deletion.tavily_api_key === '' && !('brave_api_key' in deletion)
     && ctx.globalTools.has_brave_key && !ctx.globalTools.has_tavily_key, 'removing only Tavily keeps search on and Brave saved');
-  select('brave');
-  ok(key.placeholder === '●'.repeat(10) && !remove.checked, 'the other key is still masked and not marked for deletion');
+  await select('brave');
+  ok(key.placeholder === '●'.repeat(10) && confirmation.hidden, 'the other key is still masked and not marked for deletion');
+  ok(saved.textContent, 'the last successful change is acknowledged');
+  failure = 'Search settings changed in another page';
+  key.value = 'failed-fixture';
+  await key.onchange();
+  ok(!saved.textContent, 'a failed change clears any previous saved status');
+  ok(!$('search-retry').hidden && status.textContent && !status.textContent.includes('failed-fixture') && !ctx.toolSettingsSaving,
+    'a conflicting save offers recovery without echoing the key');
+  failure = '';
+  await $('search-retry').onclick();
+  ok($('search-retry').hidden && !key.value && !status.textContent && !remove.hidden, 'retry restores saved settings');
+  failure = 'connection lost';
+  count.value = '3';
+  await count.onchange();
+  ok(!$('search-retry').hidden && status.textContent && !saved.textContent, 'a network failure offers recovery');
+  failure = '';
+  count.value = '4';
+  await count.onchange();
+  ok(writes.at(-1).max_concurrency === 4 && $('search-retry').hidden && !status.textContent && saved.textContent,
+    'a successful edit after failure clears the retry link and shows saved status');
 }
 async function main(){
  await checkSavedSearchKey();

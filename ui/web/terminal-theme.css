@@ -49,12 +49,12 @@ body {
   background-size: 44px 44px;
   background-position: -1px -1px;
 }
-body:has(#view-chat:not([hidden])) { background-image: none; }
+body:has(:is(#view-chat, #view-settings):not([hidden])) { background-image: none; }
 ::selection { background: #36c77b55; color: #f2fff6; }
 * { scrollbar-width: thin; scrollbar-color: #2c6547 #07110c; }
 :focus-visible { outline: 1px solid var(--st-focus); outline-offset: 4px; }
 a { text-underline-offset: 4px; }
-.view--monitor, .view--about { overflow-anchor: none; }
+.view--monitor { overflow-anchor: none; }
 .terminal-view-heading { flex: none; padding: 2px 0 6px; }
 .terminal-kicker { color: var(--st-ink-muted); font: 11px/1.5 var(--st-font-mono); letter-spacing: .16em; }
 .terminal-view-heading h1 { margin: 10px 0 8px; font-size: 28px; font-weight: 600; letter-spacing: .02em; color: var(--st-ink); }
@@ -147,8 +147,8 @@ button, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .terminal-brand-field small { margin-top: -19px; font: 9px/1.5 var(--st-font-mono); color: #527560; letter-spacing: .1em; }
   body:has(.terminal-brand-field) > main { margin-left: 196px; }
   /* The active chat list uses the left edge instead of the decorative rail. */
-  body:has(#view-chat:not([hidden])) .terminal-brand-field { display: none; }
-  body:has(#view-chat:not([hidden])) > main { margin-left: 0; }
+  body:has(:is(#view-chat, #view-settings):not([hidden])) .terminal-brand-field { display: none; }
+  body:has(:is(#view-chat, #view-settings):not([hidden])) > main { margin-left: 0; }
 }
 
 /* Chat is a readable transcript with framed user commands. */
@@ -399,7 +399,7 @@ html[data-theme] .st-composer[data-switching="true"] .st-composer__bar { border-
 .st-gauge__fill { stroke: #55e595; }
 .st-card { border-color: var(--st-line); border-radius: 2px; background: #06120de8; box-shadow: none; }
 .card-title, .drawer-group__title { color: #b4d4c1; font-family: var(--st-font-mono); font-size: 13px; font-weight: 500; letter-spacing: .035em; }
-.monitor, .about { padding: 30px; gap: 20px; }
+.monitor { padding: 30px; gap: 20px; }
 .metric-card { background: linear-gradient(135deg, #10271a99, #07120de8); }
 .st-metric__label { color: #87a992; font-family: var(--st-font-mono); font-size: 11px; }
 .st-metric__value { color: #b3f7ca; font-family: var(--st-font-mono); font-weight: 500; font-size: 30px; letter-spacing: -.04em; }
@@ -416,8 +416,6 @@ html[data-theme] .st-composer[data-switching="true"] .st-composer__bar { border-
 .facts dt { color: #80a68f; }
 .facts dd { color: #c1dfcd; }
 .facts dd code { color: #a8ebc0; background: #071a0e; padding: 3px 6px; border: 1px solid #1b3b28; overflow-wrap: anywhere; }
-.about .st-card { padding: 24px; }
-.about p { line-height: 1.8; }
 .st-drawer { background: #06120d; border-color: #356447; width: 390px; }
 .st-drawer__head { min-height: 76px; border-color: #2a5038; background: #07190f; }
 .st-drawer__body { gap: 24px; padding: 24px; }
@@ -826,12 +824,12 @@ html[data-theme="light"] .model-download-dialog::backdrop { background: rgba(23,
   #unload-btn { min-width: 0; width: auto; padding-inline: 8px; font-size: 10px; }
   .chat { padding: 28px 24px 24px; gap: 30px; }
   .composer-wrap { padding: 8px 20px calc(10px + env(safe-area-inset-bottom, 0px)); }
-  .monitor, .about { padding: 20px; }
+  .monitor { padding: 20px; }
 }
 @media (max-width: 620px) {
   .st-header { height: auto; min-height: 62px; flex-wrap: wrap; padding: 10px 12px; gap: 8px; }
   .st-header .st-tabs { order: 4; width: 100%; flex-basis: 100%; justify-content: stretch; padding-top: 6px; border-top: 1px solid #183423; }
-  .st-tab { flex: 1; justify-content: center; height: 36px; min-height: 36px; }
+  .st-tab { flex: 1 0 auto; padding-inline: 6px; justify-content: center; height: 36px; min-height: 36px; white-space: nowrap; }
   .st-header__brand { margin-right: auto; }
   #pill { max-width: 130px; font-size: 9px; }
   #unload-btn { height: 28px; min-height: 28px; }
@@ -849,8 +847,7 @@ html[data-theme="light"] .model-download-dialog::backdrop { background: rgba(23,
   .st-composer textarea { font-size: 15px; min-height: 50px; }
   .st-composer__bar { --composer-control-height: 44px; gap: 4px; }
   .chat-settings-button { padding-inline: 7px; }
-  .monitor, .about { padding: 16px 12px; gap: 14px; }
-  .about .st-card { padding: 18px; }
+  .monitor { padding: 16px 12px; gap: 14px; }
   .st-card { padding: 16px; }
   .st-drawer { width: 100%; }
   .st-drawer__body { padding: 20px; }

@@ -4,9 +4,8 @@ const assert = require("node:assert/strict"), fs = require("node:fs"), path = re
 const read = name => fs.readFileSync(path.join(__dirname, "../ui/web", name), "utf8");
 const app = read("app.js");
 const nodes = Object.fromEntries([...read("index.html").matchAll(/ id="([^"]+)"/g)].map(([,id]) => [id, {}]));
-const dialog = nodes["settings-dialog"];
 const ctx = vm.createContext({document: {getElementById: id => nodes[id]}, headers: () => ({}),
-  clearTimeout, setTimeout, settingsDialog: dialog});
+  clearTimeout, setTimeout, tab: "chat"});
 vm.runInContext(read("i18n.js") + "\njapaneseMessages = " + read("locales/ja.json") + ";\n" +
   app.slice(0, app.indexOf("const store =")) +
   app.slice(app.indexOf("let mcpInfo ="), app.indexOf("function inline(s)")), ctx);
@@ -18,7 +17,8 @@ const show = async response => {
 const tab = nodes["settings-tab-tools"], list = nodes["mcp-settings-list"], status = nodes["mcp-settings-status"];
 async function check() {
   await show(reply([]));
-  assert.ok(tab.hidden && nodes["mcp-row"].hidden && nodes["mcp-card"].hidden);
+  assert.ok(!tab.hidden && nodes["mcp-row"].hidden && nodes["mcp-card"].hidden);
+  assert.match(status.textContent, /設定されていません/);
   assert.doesNotMatch(status.textContent, /モニター/);
   const servers = [
     {name:"one", status:"ready", tools:[{tool:"read"}]},
@@ -32,7 +32,7 @@ async function check() {
   assert.equal(list.innerHTML, nodes["mcp-list"].innerHTML);
   assert.match(list.innerHTML, /接続済み.*read.*停止.*search.*失敗.*broken &lt;server&gt;/);
   assert.equal(vm.runInContext("mcpInfo.tools", ctx), 2);
-  dialog.open = true;
+  ctx.tab = "settings";
   nodes["settings-tools"].hidden = false;
   await show({ok:false, status:503});
   assert.match(status.textContent, /取得できません/);
@@ -45,8 +45,8 @@ async function check() {
   await stale;
   assert.ok(!tab.hidden && nodes["mcp-row"].hidden && list.hidden);
   assert.match(status.textContent, /設定されていません/);
-  dialog.open = false;
+  ctx.tab = "chat";
   ctx.renderMcp();
-  assert.ok(tab.hidden);
+  assert.ok(!tab.hidden, "the tools category stays available without an MCP server");
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

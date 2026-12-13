@@ -7,6 +7,7 @@ const app=fs.readFileSync(path.join(root,'ui/web/app.js'),'utf8');
 const html=fs.readFileSync(path.join(root,'ui/web/index.html'),'utf8');
 const firstPaint=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 const theme=app.slice(app.indexOf('// ------------------------------------------------------------------ theme and tabs'),app.indexOf('\nlet tab ='));
+const saveStatus=app.slice(app.indexOf('function settingsSaved('),app.indexOf('function selectSettingsTab('));
 const store=app.slice(app.indexOf('const store = {'),app.indexOf('\n// ------------------------------------------------------------------ toasts'));
 let checks=0;
 const equal=(value,expected,label)=>{assert.deepStrictEqual(value,expected,label);checks++;};
@@ -25,6 +26,8 @@ function fixture({values={},dark=false,readFails=false,writeFails=false,mediaFai
   elements.set(id,node);return node;
  };
  const group=element('theme-options');
+ element('settings-general');
+ const status=element('settings-status'),error=element('settings-error');
  group.children=['system','light','dark'].map(mode=>element('theme-'+mode,mode));
  const media={matches:dark};
  if(legacyMedia)media.addListener=listener=>listeners.set('change',listener);
@@ -34,11 +37,11 @@ function fixture({values={},dark=false,readFails=false,writeFails=false,mediaFai
    setItem(key,value){if(writeFails)throw Error('storage full');data.set(key,value);}},
   matchMedia(){if(mediaFails)throw Error('media unavailable');return media;},
   $:id=>elements.get(id),SPRITE:'web/sprite.svg',tr:(key,fallback)=>fallback,
-  refreshPreviews(){previews++;},StrataDiagrams:{refresh(){diagrams++;}}};
+  tab:'settings',refreshPreviews(){previews++;},StrataDiagrams:{refresh(){diagrams++;}}};
  vm.createContext(ctx);vm.runInContext(firstPaint,ctx);
  const painted={...doc.documentElement.dataset};
- vm.runInContext(store+'\n'+theme,ctx);
- return {ctx,data,doc,meta,painted,buttons:group.children,previews:()=>previews,diagrams:()=>diagrams,
+ vm.runInContext(store+'\n'+theme+'\n'+saveStatus,ctx);
+ return {ctx,data,doc,meta,painted,status,error,buttons:group.children,previews:()=>previews,diagrams:()=>diagrams,
   mode:()=>vm.runInContext('themeMode',ctx),apply:()=>vm.runInContext('applyTheme()',ctx),
   os(value){media.matches=value;listeners.get('change')?.({matches:value});},
   key(index,key){let prevented=false;group.children[index].onkeydown({key,preventDefault(){prevented=true;}});return prevented;}};
@@ -72,6 +75,7 @@ for(const dark of [false,true]){
  equal(f.mode(),'light','manual light is selected');
  equal(f.doc.documentElement.dataset.theme,'light','manual light applies immediately');
  equal(f.data.get('strata.themeMode'),'"light"','only validated mode is persisted');
+ ok(f.status.textContent&&!f.error.textContent,'a saved theme shows an inline confirmation');
  equal(f.data.get('strata.apikey'),'"untouched"','theme choice does not rewrite unrelated browser state');
  const before=f.previews();f.os(false);f.os(true);
  equal(f.doc.documentElement.dataset.theme,'light','OS changes cannot override manual light');
@@ -92,7 +96,7 @@ for(const dark of [false,true]){
  ok(f.previews()>before&&f.diagrams()===f.previews(),'code previews and diagrams refresh together on real theme application');
 }
 
-// Radio keyboard navigation follows the existing segmented visual style.
+// Keyboard navigation selects a preview and moves focus.
 {
  const f=fixture();
  const selected=()=>f.buttons.filter(button=>button.getAttribute('aria-checked')==='true');
@@ -111,14 +115,17 @@ for(const dark of [false,true]){
 {
  const f=fixture({writeFails:true,dark:true});f.buttons[1].onclick();
  equal(f.doc.documentElement.dataset.theme,'light','blocked writes still permit a manual choice for this page');
+ ok(f.error.textContent&&!f.status.textContent,'a blocked theme write displays an inline error without a success message');
  const legacy=fixture({legacyMedia:true});legacy.os(true);
  equal(legacy.doc.documentElement.dataset.theme,'dark','legacy media listeners continue to support system mode');
 }
 
 // Keep all three modes accessible and preserve the saved mode at startup.
-ok(/class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label"/.test(html),'existing segmented style and labelled radio group are reused');
+ok(/id="theme-options" role="radiogroup" aria-labelledby="theme-label"/.test(html),'theme options form a labelled radio group');
 for(const [mode,label] of [['system','OSに従う'],['light','ライト'],['dark','ダーク']]){
- ok(new RegExp('data-v="'+mode+'"[^>]*>'+label+'</button>').test(html),mode+' has a Japanese label');
+ const button=html.match(new RegExp('<button[^>]*role="radio"[^>]*data-v="'+mode+'"[^>]*>([\\s\\S]*?)</button>'))?.[1];
+ ok(button?.includes('class="theme-sample" aria-hidden="true"'),mode+' has a decorative preview');
+ ok(button?.includes('<span class="theme-name">'+label+'</span>'),mode+' has a Japanese label');
 }
 ok(!app.includes('setTheme(document.documentElement.dataset.theme'),'startup does not change mode to the resolved colour');
 const ja=JSON.parse(fs.readFileSync(path.join(root,'ui/web/locales/ja.json'),'utf8'));
