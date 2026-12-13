@@ -82,6 +82,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX PRO 4000 Blackwell SFFでの全7モデルの既定設定によるv3測定](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
 
+[RTX PRO 4000 Blackwell SFFでのQwen4入力処理のv3結果と128Kの比較](results/qwen4-mtp-dec08-blackwell-v3.md#2026-12-13-cuda-int8-qsa)
+
 [RTX PRO 4000 Blackwell SFFでのQwen4長文MTP（32K）のv3結果](results/qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp)
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)

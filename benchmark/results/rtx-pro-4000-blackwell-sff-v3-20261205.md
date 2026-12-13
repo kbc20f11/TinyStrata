@@ -18,7 +18,7 @@ The workload manifest SHA-256 is `aa49a07349a72542a089222c755d4aa8203ab44b35e22f
 | Inkling 2 Mini | 4/4 | fp8 | 262144 | 1024 | off | 41.26 | 1,653.40 | 1,451.53 | 0.723 / 9.783 |
 | Qwen4 35B-A3B | 4/4 | int8 | 262144 | 8192 | 1 | 131.98 | 3,070.75 | 3,103.87 | 0.792 / 2.622 |
 
-See the [December 10 Qwen4 v3 rerun](qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp) for the current 32K MTP results.
+Qwen4の再測定結果は[12月10日・長文MTP](qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp)と[12月13日・INT8 QSA](qwen4-mtp-dec08-blackwell-v3.md#2026-12-13-cuda-int8-qsa)を参照してください。
 
 ## Observed settings and artifact identity
 
