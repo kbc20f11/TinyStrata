@@ -1,5 +1,6 @@
-// CPU regressions for Strata #9486 and #9493, against the patched CUDA/HIP Qwen4 source.
-// Build as C++20 with engine/include and engine/src/{ngram/ple_reader,platform/direct_file}.cpp.
+// CPU regressions for Strata #9486 and #9493 against the patched Qwen4 source.
+// Build as C++20 with engine/include and {ngram/ple_reader,platform/direct_file}.cpp
+// from engine/src for CUDA/HIP or engine/sycl/src for Intel.
 // Run with "cache" or "ple" in a temporary working directory. No GPU or model is needed.
 #include "strata/core/conversation_cache.hpp"
 #include "strata/ngram/ple_reader.hpp"
@@ -27,8 +28,11 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 static strata::core::SavedConversation conversation(int id) {
     strata::core::SavedConversation image;
-    image.live.ids = {id, id + 1};
+    image.live.ids = {id, id + 1, id + 2};
     image.live.gdn.resize(64, 7);
+    image.checkpoints.resize(2);
+    image.checkpoints[0].ids = {id};
+    image.checkpoints[1].ids = {id, id + 1};
     return image;
 }
 
@@ -54,12 +58,31 @@ static void cache_test() {
             }
             CHECK(cache.size() == size_t(count + 1) && cache.bytes() == old_bytes + added);
             for (int i = 0; i <= count; ++i) {
-                const auto match = cache.best(std::vector<int32_t>{i, i + 1, 42}, {}, true);
-                CHECK(match.tokens == 2 && match.serial == uint64_t(i + 1));
+                const auto match = cache.best(std::vector<int32_t>{i, i + 1, i + 2, 42}, {}, true);
+                CHECK(match.live && match.tokens == 3 && match.serial == uint64_t(i + 1));
                 const auto* saved = cache.find(match.serial);
                 CHECK(saved && saved->live.ids == conversation(i).live.ids);
             }
             if (!caught) break;
+
+            // A sibling borrows the retried entry's root. Keep its donor while
+            // evicting other serials, then resume the donor and remove it too.
+            const auto donor = cache.best(std::vector<int32_t>{count, 500, 501}, {}, true);
+            CHECK(donor.tokens == 1 && donor.serial == uint64_t(count + 1) && cache.borrows(donor));
+            cache.guard(donor.serial);
+            auto sibling = conversation(count);
+            sibling.live.ids = {count, 500, 501};
+            sibling.checkpoints[1].ids = {count, 500};
+            CHECK(cache.put(std::move(sibling)));
+            const auto branch = cache.best(std::vector<int32_t>{count, 500, 501, 42}, {}, true);
+            CHECK(branch.live && branch.tokens == 3 && branch.serial == donor.serial + 1);
+            for (int i = 0; i <= count; ++i) CHECK(cache.evict_oldest());
+            CHECK(!cache.evict_oldest() && !cache.find(branch.serial));
+            CHECK(cache.size() == 1 && cache.bytes() == added);
+            const auto resumed = cache.best(std::vector<int32_t>{count, count + 1, count + 2, 42}, {}, true);
+            CHECK(resumed.live && resumed.serial == donor.serial && resumed.tokens == 3);
+            cache.unguard();
+            CHECK(cache.evict_oldest() && cache.size() == 0 && cache.bytes() == 0);
         }
     }
     CHECK(failures > 0);

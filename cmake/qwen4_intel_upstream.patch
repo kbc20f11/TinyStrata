@@ -2066,3 +2066,48 @@ index 4c2ee66a5..b028b6fbd 100644
  }
 
  const Dflash2Drafter::Tensor& Dflash2Drafter::find(const std::string& name) const {
+diff --git a/engine/include/strata/core/conversation_cache.hpp b/engine/include/strata/core/conversation_cache.hpp
+index f3fe6532d..cde72fb05 100644
+--- a/engine/include/strata/core/conversation_cache.hpp
++++ b/engine/include/strata/core/conversation_cache.hpp
+@@ -712,8 +712,11 @@ public:
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+ #endif
+         if (!make_room(n, held)) return false;
+-        entries_.push_back(std::move(image));
+-        serials_.push_back(next_serial_++);
++        // Strata #9486 (aktalascloud d2fb1b9e4c): publish both deques together, as in put_exchanged.
++        serials_.push_back(next_serial_);
++        try { entries_.push_back(std::move(image)); }
++        catch (...) { serials_.pop_back(); throw; }
++        ++next_serial_;
+         bytes_ += n;
+         return true;
+     }
+diff --git a/engine/sycl/src/ngram/ple_reader.cpp b/engine/sycl/src/ngram/ple_reader.cpp
+index 6645251b3..f2043edde 100644
+--- a/engine/sycl/src/ngram/ple_reader.cpp
++++ b/engine/sycl/src/ngram/ple_reader.cpp
+@@ -362,12 +362,13 @@ bool PleReader::open(const std::string& path, uint64_t table_offset, uint64_t n_
+     }
+     impl_->table_offset = table_offset;
+     impl_->n_rows = n_rows;
+-    impl_->max_inflight = max_inflight;
+     impl_->slab = (uint8_t*) DirectFile::alloc_aligned((size_t) max_inflight * 2 * PAGE);
+     if (impl_->slab == nullptr) { err = "PleReader: cannot allocate read buffers"; close(); return false; }
+     impl_->inflight.assign(max_inflight, Job{});
+     impl_->free_slots.clear();
+     for (uint32_t s = max_inflight; s-- > 0;) impl_->free_slots.push_back(s);
++    // Strata #9493 (Basalt edd09ff3f): close() drains only fully initialized slots.
++    impl_->max_inflight = max_inflight;
+     impl_->cache.init(cache_rows, row_bytes);
+     impl_->error.clear();
+     impl_->keep_us = 0;
+@@ -424,6 +425,7 @@ void PleReader::close() {
+     m.delayed.clear();
+     m.inflight.clear();
+     m.free_slots.clear();
++    m.max_inflight = 0;
+     m.cache.init(0);
+     m.threaded = false;
+     m.stop = false;

@@ -457,3 +457,7 @@ accounts for partial locks.
 Intel Qwen4 SYCL teardown adapts Niko1221/Strata commits 53b46ae2 and
 d086997d (MIT). TinyStrata preserves its fast server exit and releases
 draft resources while the device context is still live.
+
+The Intel Qwen4 conversation cache and PLE reader recovery changes follow
+Niko1221/Strata #9486 (aktalascloud, d2fb1b9e4c) and #9493 (adapted from
+jesdga95/basalt, edd09ff3f), under the MIT license.

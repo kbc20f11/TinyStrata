@@ -192,6 +192,7 @@
 !/tests/test_api_key_isolation.py
 !/tests/test_structured_output.py
 !/tests/qwen4-cache-ple-recovery.cpp
+!/tests/qwen4-sycl-ple-recovery.cpp
 !/tests/mmq-ids-margin.cpp
 !/tests/native-iq-vnni.cpp
 !/tests/native-kq-grouped-parity.cu
