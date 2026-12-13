@@ -232,8 +232,15 @@ button, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 .terminal-stat strong { font-size: 12px; font-weight: 600; color: #c0edcf; }
 .terminal-stat--speed { border-color: #387d50; }
 .terminal-stat--speed strong { color: var(--st-accent-text); }
-.terminal-phase { --phase-track: #26543a; display: flex; align-items: center; gap: 13px; color: #89b99b; font: 12px/1.7 var(--st-font-mono); }
+.terminal-phase { --phase-track: #26543a; --phase-pulse: #73ffc0; display: flex; align-items: center; gap: 13px; color: #89b99b; font: 12px/1.7 var(--st-font-mono); }
 .terminal-phase::before { content: ""; width: 70px; height: 2px; background: var(--phase-track); box-shadow: inset 25px 0 var(--st-accent); }
+.terminal-phase[data-state="reading"]::before,
+.terminal-phase[data-state="active"]::before {
+  background: linear-gradient(90deg, transparent, var(--phase-pulse), transparent) 0% 0 / 32px 100% no-repeat var(--phase-track);
+  box-shadow: none;
+  animation: terminal-scan 1.8s linear infinite alternate;
+}
+@keyframes terminal-scan { from { background-position: 0% 0; } to { background-position: 100% 0; } }
 .terminal-phase[data-state="generating"] { color: var(--st-accent-text); }
 .terminal-phase[data-state="error"] { color: var(--st-danger-text); }
 .terminal-phase:empty { display: none; }
@@ -744,7 +751,7 @@ html[data-theme="light"] .st-gauge__fill { stroke: var(--st-accent); }
 html[data-theme="light"] .ctx-gauge__pct,
 html[data-theme="light"] .st-metric__spark { color: var(--st-accent); }
 html[data-theme="light"] .terminal-stat--speed strong { color: #115e3c; }
-html[data-theme="light"] .terminal-phase { --phase-track: var(--st-line); color: var(--st-ink-muted); }
+html[data-theme="light"] .terminal-phase { --phase-track: var(--st-line); --phase-pulse: var(--st-accent); color: var(--st-ink-muted); }
 html[data-theme="light"] .terminal-phase[data-state="generating"] { color: var(--st-accent); }
 html[data-theme="light"] .terminal-phase[data-state="error"] { color: var(--st-danger-text); }
 html[data-theme="light"] .st-bubble blockquote { border-color: var(--st-line); }
