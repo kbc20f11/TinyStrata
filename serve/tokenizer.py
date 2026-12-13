@@ -86,25 +86,11 @@ LFM2_PATTERN = (
     r"|\s+"
 )
 
-# gpt-oss (o200k_harmony) uses llama.cpp's GPT4O pre-tokenizer: the active, lookahead spelling of the case rules
-# (groups made non-capturing) at src/llama-vocab.cpp, LLAMA_VOCAB_PRE_TYPE_GPT4O (the tokenizer.json original uses \p{Lu}-style classes).
-_CONTRACTION = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
-GPT4O_PATTERN = (
-    r"[^\r\n\p{L}\p{N}]?(?:(?=[\p{L}])[^a-z])*(?:(?=[\p{L}])[^A-Z])+" + _CONTRACTION
-    + r"|[^\r\n\p{L}\p{N}]?(?:(?=[\p{L}])[^a-z])+(?:(?=[\p{L}])[^A-Z])*" + _CONTRACTION
-    + r"|\p{N}{1,3}"
-    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
-    r"|\s*[\r\n]+"
-    r"|\s+(?!\S)"
-    r"|\s+"
-)
-
 # Gemma uses UTF-8 pieces and SentencePiece's visible space, rather than
 # GPT-2's byte alphabet. Adapted from PolyStrata tools/strata_tokenizer.py
 # at 51dc242725d9e64e791146f1d13133d5faedb0ce (MIT); merges may contain newlines.
 GEMMA4_PATTERN = r"[^\n]+|\n+"
-# Inkling 2 Mini uses the original o200k Unicode classes; the GPT4O variant
-# above is retained for other models with that pre-tokenizer declaration.
+# Inkling 2 Mini uses the original o200k Unicode classes.
 INKLING_O200K_PATTERN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
@@ -112,7 +98,7 @@ INKLING_O200K_PATTERN = (
 )
 SPACE = "\u2581"
 PRE_PATTERNS = {"qwen35": QWEN35_PATTERN, "qwen4": QWEN35_PATTERN, "qwen2": QWEN2_PATTERN,
-                "lfm2": LFM2_PATTERN, "gemma4": GEMMA4_PATTERN, "gpt-4o": GPT4O_PATTERN,
+                "lfm2": LFM2_PATTERN, "gemma4": GEMMA4_PATTERN,
                 "o200k": INKLING_O200K_PATTERN}
 
 
@@ -465,7 +451,6 @@ def extract(gguf_path, out_dir) -> dict:
         "pre_pattern_source": "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GEMMA4)" if tk.raw
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_LLAMA3)" if tk.pre == "lfm2"
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_QWEN2)" if tk.pre == "qwen2"
-                              else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GPT4O)" if tk.pre == "gpt-4o"
                               else "Strata Inkling 2 Mini o200k pre-tokenizer" if tk.pre == "o200k"
                               else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
         "ignore_merges": tk.ignore_merges,

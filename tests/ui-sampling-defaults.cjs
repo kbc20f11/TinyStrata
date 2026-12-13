@@ -13,13 +13,13 @@ function fixture() {
   const c = {health: {status: "ok", model: "qwen3.6-35b-a3b"}, $, AbortSignal,
     DEFAULTS: {temperature: 1, top_p: .95, top_k: 20},
     tr: (_, text) => text, segValue: () => "wait", headers: () => ({}),
-    thinkingPayload: () => ({enable_thinking: true}), projectionLoaded: () => false};
+    thinkingPayload: () => ({enable_thinking: true})};
   vm.createContext(c);
   vm.runInContext(block("function runtimeModelId()", "function apiMessageSerializer("), c);
   vm.runInContext(block("const OLD_DEFAULT_TEMPERATURE", "const preferences ="), c);
   vm.runInContext(block("function syncSamplingInputs(", "function renderLocalToolStatus("), c);
   vm.runInContext(block("function outputs()", 'for (const id of ["s-math"'), c);
-  vm.runInContext(block("let sharedOn =", "function projectionLoaded("), c);
+  vm.runInContext(block("let sharedOn =", "function outputs("), c);
   const payload = block("  if (!samplingUntouched(settings))", "  if (settings.seed)");
   vm.runInContext(`function requestSampling(settings) { const body = {}; ${payload} return body; }`, c);
   c.settings = c.migrateSampling({...c.DEFAULTS});

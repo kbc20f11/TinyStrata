@@ -70,11 +70,7 @@ class ThinkingTests(unittest.TestCase):
                 self.assertNotIn("bad", capabilities(model)["options"])
         self.assertEqual(capabilities("tiel-coder"), capabilities(TIEL))
         self.assertIsNone(capabilities("custom-model", "qwen35moe"))
-
-    def test_retired_models_do_not_have_active_thinking_capabilities(self):
-        for name in ("gpt-oss-20b", "gpt-oss", "gptoss"):
-            with self.subTest(name=name):
-                self.assertIsNone(capabilities(name))
+        self.assertIsNone(capabilities("unknown"))
 
     def test_defaults_all_protocols(self):
         for model in MODELS:

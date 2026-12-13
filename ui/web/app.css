@@ -1,4 +1,4 @@
-/* Strata web app - layout on top of tokens.css + components.css (the Strata UI kit). Colours, type, radii and
+/* TinyStrata UI - layout on top of tokens.css + components.css (the Strata UI kit). Colours, type, radii and
    shadows come only from the kit's tokens. */
 [hidden] { display: none !important; }
 html, body { height: 100%; }
@@ -186,7 +186,7 @@ main { flex: 1; min-height: 0; display: flex; }
    it and the theme button in the viewport. */
 @media (max-width: 955px) {
   .st-header { padding: 0 var(--st-s-3); gap: var(--st-s-2); }
-  .st-header__brand, #theme-btn, #pill, #unload-btn { flex: none; }
+  .st-header__brand, #pill, #unload-btn { flex: none; }
   .st-header .st-tabs { margin-left: 0; flex: 1 1 auto; min-width: 9rem; overflow-x: auto; }
   .st-tab { padding: 0 10px; }
   .st-tab .st-icon { display: none; }

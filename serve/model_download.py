@@ -189,20 +189,8 @@ def is_tiel_model(model_name: str | None) -> bool:
     return isinstance(model_name, str) and model_name.strip().lower() in ("tiel", "tiel-coder", "tiel-coder-35b-a3b")
 
 
-def is_gpt_oss_model(model_name: str | None) -> bool:
-    return isinstance(model_name, str) and model_name.strip().lower() in ("gpt-oss", "gptoss", "gpt-oss-20b")
-
-
-def reject_retired_model(arch: str | None = None, model_name: str | None = None) -> None:
-    """Reject active use without touching previously saved model files or chats."""
-    if is_gpt_oss_model(arch) or is_gpt_oss_model(model_name):
-        raise ValueError("GPT-OSS is no longer supported by TinyStrata. Choose another installed model. "
-                         "Existing model files and chats have been kept.")
-
-
 def manifest_for_arch(arch: str = "qwen35moe", model_name: str | None = None) -> _Manifest:
     """Resolve a supported model family to a fixed, trusted artifact."""
-    reject_retired_model(arch, model_name)
     if is_tiel_model(model_name):
         if arch != "qwen35moe":
             raise ValueError("Tiel Coder requires the qwen35moe architecture")
@@ -224,7 +212,6 @@ def manifest_for_arch(arch: str = "qwen35moe", model_name: str | None = None) ->
 
 def projector_for_arch(arch: str = "qwen35moe", model_name: str | None = None) -> _Manifest | None:
     """The projector belonging to the selected model, not just its engine."""
-    reject_retired_model(arch, model_name)
     if is_tiel_model(model_name):
         manifest_for_arch(arch, model_name)
         return FIXED_TIEL_MMPROJ

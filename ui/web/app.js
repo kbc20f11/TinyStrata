@@ -1,4 +1,4 @@
-// serve/web/app.js - the Strata web app: Chat, Monitor, About. No framework, no network beyond this server.
+// TinyStrata chat, model management, monitor and settings.
 // The Monitor tab rebuilds PR #22's dashboard idea (code-martin) on the server's own /metrics.
 "use strict";
 
@@ -174,10 +174,6 @@ function applyTheme() {
   const t = themeMode === "system" ? themeMedia?.matches ? "dark" : "light" : themeMode;
   document.documentElement.dataset.theme = t;
   document.documentElement.dataset.themeMode = themeMode;
-  setIconSymbol($("theme-icon"), t === "dark" ? "sun" : "moon");
-  $("dark-toggle").setAttribute("aria-checked", String(t === "dark"));
-  $("theme-btn").title = t === "dark" ? "ライトモードに切り替え" : "ダークモードに切り替え";
-  $("theme-btn").setAttribute("aria-label", $("theme-btn").title);
   for (const button of $("theme-options").children) {
     const selected = button.dataset.v === themeMode;
     button.setAttribute("aria-checked", String(selected));
@@ -719,7 +715,7 @@ function renderConvCache(c) {
   ]);
   $("cc-note").textContent = c.enabled
     ? tr("cache.enabledNote", "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full.")
-    : tr("cache.disabledNote", "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).");
+    : tr("cache.disabledNote", "A follow-up can reuse the last conversation’s cached prefix.");
 }
 
 function renderTotals(t) {
@@ -863,14 +859,13 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     setStableHtml(body, requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
       const [cls, text, state] = badge[r.finish] || ["", r.finish || "–", "info"];
       const t = new Date(r.time * 1000).toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-      const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="${esc(tr("monitor.projectionState", "Experimental speed projection: {state}", {state: r.projection ? tr("common.on", "on") : tr("common.off", "off")}))}">${r.projection ? "ESP" : tr("monitor.stock", "stock")}</span>`;
       // #588: the VRAM share; the PCIe share (--pcie-frac) beside it when there is one
       const hit = r.hit_rate == null ? "–" : `${(r.hit_rate * 100).toFixed(1)}%` +
-        (r.pcie_share ? ` <span class="muted" title="${esc(tr("monitor.pcieHint", "Routed experts read over PCIe or computed by another GPU"))}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
+        (r.pcie_share ? ` <span class="muted" title="${esc(tr("monitor.pcieHint", "Routed experts read over PCIe"))}">+${(r.pcie_share * 100).toFixed(1)}% PCIe</span>` : "");
       // Reused tokens are not prefetched again. Match the Monitor's existing Prefill metric.
       const fresh = r.prompt_tokens == null ? null : Math.max(0, r.prompt_tokens - (r.reused || 0));
       const prefillRate = fresh > 0 && r.prompt_ms > 0 ? fresh / (r.prompt_ms / 1000) : null;
-      return `<tr><td>${esc(t)}</td><td><span class="st-badge st-badge--icon ${cls}">${statusIcon(state)}${esc(text)}</span>${proj}</td><td class="num">${fmt(r.prompt_tokens)}</td>
+      return `<tr><td>${esc(t)}</td><td><span class="st-badge st-badge--icon ${cls}">${statusIcon(state)}${esc(text)}</span></td><td class="num">${fmt(r.prompt_tokens)}</td>
         <td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(prefillRate)}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td>
         ${memory.uma ? "" : `<td class="num">${hit}</td>`}<td class="num">${fmt(r.duration_s, 1)} s</td></tr>`;
     }).join(""));
@@ -925,12 +920,6 @@ function facts(el, rows) {
   for (const row of previous.slice(next.length)) if (row.button) clearTimeout(row.button._copyTimer);
   el._factRows = next;
 }
-// INFO cvec=project:4-44[:singleL] | add:A-B | 0
-function projectionText(c) {
-  if (!c || c === "0" || c === 0) return null;
-  const [mode, range, single] = String(c).split(":");
-  return tr("about.projection", "{mode} control vector on layers {range}{single}. Configure it for this model in Chat settings.", {mode: mode === "project" ? tr("about.projectionMode", "Projection") : tr("about.additiveMode", "Additive"), range, single: single ? " · " + single : ""});
-}
 function cloverGenerationText(eng) {
   if (eng.model !== "clover-35b-a3b-preview" && !eng.clover_mode) return null;
   const mode = eng.clover_mode || (eng.clover_draft ? "self-spec" : "causal");
@@ -957,7 +946,6 @@ function renderAbout(eng, hw, st) {
     [tr("about.speculation", "Speculation"), eng.clover_draft ? tr("about.selfDraft", "Self-speculative drafts up to {n} tokens", {n: fmt(eng.clover_draft)})
       : mtpDrafts ? tr("about.mtp", "MTP drafts up to {n} tokens", {n: fmt(mtpDrafts)}) + (eng.lookup ? tr("about.lookupOn", " · prompt lookup on") : "") : null],
     [tr("about.imageInput", "Image input"), eng.images ? tr("common.on", "on") : tr("common.off", "off")],
-    [tr("about.projectionLabel", "Experimental speed projection"), projectionText(eng.cvec)],
   ]);
   facts($("facts-hw"), [
     ["GPU", st.gpu_name ? `${st.gpu_name}${!uma && hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : (st.gpu_note || tr("about.gpuUnavailable", "GPU information unavailable"))],
@@ -1122,7 +1110,7 @@ function markdown(text) {
 // ------------------------------------------------------------------ Chat
 // Model defaults omit sampling fields; explicit slider edits always send their
 // values. Recognize the old numeric sentinel only while migrating old settings.
-const DEFAULTS = {thinkingByModel: {}, thinkingBudget: 8192, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: true,
+const DEFAULTS = {thinkingByModel: {}, thinkingBudget: 8192, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, mcp: true, math: true,
                   chatList: true, whileBusy: "wait", webSearch: true, autoCompact: true};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 const serverSamplingDefaults = new Map();
@@ -1194,7 +1182,7 @@ let modelSwitchTarget = null, modelSwitchDownload = null;
 let modelSelectionSerial = 0;
 const modelDownloads = new Map();
 let modelDownloadDialogTarget = null, modelDownloadsRecovered = false;
-const modelNames = {"qwen3.6-35b-a3b": "Qwen3.6", "qwen4-35b-a3b": "Qwen4", "gemma-4-26b-a4b-it": "Gemma 4", "lfm2.5-24b-a2b": "LFM2.5", "clover-35b-a3b-preview": "Clover", "tiel-coder-35b-a3b": "Tiel Coder", "inkling-2-mini": "Inkling 2 Mini", "gpt-oss-20b": "gpt-oss"};
+const modelNames = {"qwen3.6-35b-a3b": "Qwen3.6", "qwen4-35b-a3b": "Qwen4", "gemma-4-26b-a4b-it": "Gemma 4", "lfm2.5-24b-a2b": "LFM2.5", "clover-35b-a3b-preview": "Clover", "tiel-coder-35b-a3b": "Tiel Coder", "inkling-2-mini": "Inkling 2 Mini"};
 let modelDeleteTarget = null, modelDeleting = null, modelDeleteError = "";
 function modelIsSelectable(row) {
   return row.installed === true && row.management?.complete !== false;
@@ -3292,7 +3280,6 @@ async function generateReply(targetChat = chat) {
   }
   if (settings.seed) body.seed = +settings.seed;
   if (settings.max) body.max_tokens = +settings.max;
-  if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
   const enabledTools = owner.settings, localSession = StrataLocalTools.session(enabledTools, {headers});
@@ -3453,8 +3440,7 @@ async function generateReply(targetChat = chat) {
   if (n && firstAt) {
     const secs = (performance.now() - firstAt) / 1000;
     const rate = terminalNumber(m.stats.decodeRate) ? m.stats.decodeRate : secs > 0.25 ? n / secs : null;
-    m.meta = tr("chat.tokens", "{n} tokens", {n: fmt(n)}) + (rate != null ? ` · ${fmt(rate, 1)} tok/s` : "") + (m.stopped ? ` · ${ended}` : "") +
-             (projectionLoaded() ? (owner.settings.esp ? ` · ${tr("chat.projectionOn", "projection on")}` : ` · ${tr("chat.projectionOff", "projection off")}`) : "");
+    m.meta = tr("chat.tokens", "{n} tokens", {n: fmt(n)}) + (rate != null ? ` · ${fmt(rate, 1)} tok/s` : "") + (m.stopped ? ` · ${ended}` : "");
   } else if (m.stopped) {
     m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
   }
@@ -3495,7 +3481,7 @@ $("export-btn").onclick = () => {
     `## ${health.model}\n\n${m.reasoning ? `<details><summary>思考</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
-  a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
+  a.download = `TinyStrata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
@@ -3615,8 +3601,6 @@ function loadDrawer(s = settings) {
   syncThinkingControls(s);
   $("s-thinking-budget").value = s.thinkingBudget ?? "";
   $("s-max").value = s.max; $("s-seed").value = s.seed;
-  $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
-  $("esp-row").hidden = !projectionLoaded();
   $("s-share").setAttribute("aria-checked", String(sharedOn));
   syncSamplingInputs(s, true);
 }
@@ -3747,7 +3731,6 @@ function sharedDefaults(s) {
   }
   if (s.seed) d.seed = +s.seed;
   if (s.max) d.max_tokens = +s.max;
-  if (projectionLoaded()) d.experimental_speed_projection = s.esp !== false;
   return d;
 }
 async function saveShared(on, s) {
@@ -3771,11 +3754,6 @@ async function saveShared(on, s) {
     syncComposerControls();
   }
 }
-// the engine was started with the experimental-speed-projection control vector (INFO cvec=...)
-function projectionLoaded() {
-  const c = lastMetrics && lastMetrics.engine ? lastMetrics.engine.cvec : 0;
-  return !!c && c !== "0";
-}
 function outputs() {
   const known = $("s-temp").dataset.samplingKnown !== "false";
   const t = +$("s-temp").value;
@@ -3795,7 +3773,7 @@ for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = () => {
   $("s-temp").dataset.samplingMode = "custom";
   outputs();
 };
-for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-compact"]) {
+for (const id of ["s-math", "s-show", "s-mcp", "s-share", "s-list", "s-compact"]) {
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
 $("s-reset").onclick = () => loadDrawer(DEFAULTS);
@@ -3812,7 +3790,7 @@ $("s-apply").onclick = async () => {
   const sampling = storedSampling({temperature: +$("s-temp").value, top_p: +$("s-topp").value, top_k: +$("s-topk").value},
                                   $("s-temp").dataset.samplingMode);
   settings = {...setThinkingChoice(segValue("s-thinking")), ...sampling, thinkingBudget,
-              max: $("s-max").value.trim(), seed: $("s-seed").value.trim(), esp: checked("s-esp")};
+              max: $("s-max").value.trim(), seed: $("s-seed").value.trim()};
   const saved = saveModelSettings();
   syncComposerControls();
   const share = checked("s-share");
@@ -3821,7 +3799,7 @@ $("s-apply").onclick = async () => {
   if (!$("s-share").disabled && (share || sharedOn)) {
     try {
       await saveShared(share, settings);
-      if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), share ? tr("drawer.savedShared", "Other apps (omp, API clients) use these settings from their next request.")
+      if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), share ? tr("drawer.savedShared", "Other apps use these settings from their next request.")
                                                                             : tr("drawer.savedOwn", "Other apps use their own settings again."));
     } catch (e) {
       toast("error", tr("drawer.savedHere", "Saved here, but not for other apps"), e.message, 6000);

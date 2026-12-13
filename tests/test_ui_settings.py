@@ -42,7 +42,7 @@ class SettingsLayout(unittest.TestCase):
             "settings-search": "s-search-provider s-search-key s-search-clear s-search-concurrency",
             "settings-tools": "s-mcp",
             "settings-connection": "api-key facts-api",
-            "drawer": "s-thinking s-thinking-budget s-temp s-topp s-topk s-max s-seed s-esp s-share s-reset",
+            "drawer": "s-thinking s-thinking-budget s-temp s-topp s-topk s-max s-seed s-share s-reset",
         }
         for panel, fields in panels.items():
             with self.subTest(panel=panel):
@@ -52,6 +52,15 @@ class SettingsLayout(unittest.TestCase):
         for node in self.nodes["view-about"].iter():
             self.assertNotIn(node.tag, {"input", "select", "textarea"})
             self.assertNotIn(node.get("role"), {"switch", "radio", "radiogroup"})
+
+    def test_upstream_only_settings_are_absent(self):
+        self.assertFalse({"s-esp", "esp-row", "theme-btn", "dark-toggle"}.intersection(self.nodes))
+        sources = "\n".join((WEB / file).read_text(encoding="utf-8")
+                            for file in ("index.html", "app.js", "locales/ja.json"))
+        for obsolete in ("experimental_speed_projection", "projectionLoaded", "eng.cvec",
+                         "models.description.gptoss", "docs/DETAILS.md", "実験的な速度補正"):
+            self.assertNotIn(obsolete, sources)
+        self.assertNotRegex(sources, r"\bomp\b")
 
     def test_gear_is_a_sibling_of_the_collapsible_history(self):
         rail = self.nodes["view-chat"].find(".//*[@id='sidebar']/..")

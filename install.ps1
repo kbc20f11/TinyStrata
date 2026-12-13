@@ -2415,7 +2415,6 @@ def collect(source,work):
             if health['model'] not in profiles:raise RuntimeError('The API active model is not supported by its backend')
             model=health['model'];family,filename,statename=profiles[model]
             active=runtime/'.tinystrata'/filename
-            if not intel and family=='qwen36' and active.exists() and read(active).get('arch')=='gpt-oss':active=active.with_name('config-qwen36.json')
             if not active.is_file():raise RuntimeError('The active model profile is missing; the API was left running')
             if intel and (read(active).get('backend')!='sycl' or read(active).get('model_name')!=model or
                           read(active).get('intel_profile')!=health.get('intel_profile')):
@@ -2918,11 +2917,6 @@ function Invoke-TinyStrataInstaller {
     $configPath = Join-Path (Join-Path $runtimeRoot '.tinystrata') $selectedFamily.ConfigFile
     $statePath = Join-Path $runtimeRoot $selectedFamily.StateFile
     $cfg = Get-TinyStrataConfig -Path $configPath
-    # Preserve a retired model in the legacy primary file during an update.
-    if ($Backend -ne 'sycl' -and $selectedFamily.Name -eq 'qwen36' -and $cfg -and $cfg.arch -eq 'gpt-oss') {
-        $configPath = Join-Path (Join-Path $runtimeRoot '.tinystrata') 'config-qwen36.json'
-        $cfg = Get-TinyStrataConfig -Path $configPath
-    }
     $selectedBackend = Get-TinyStrataBackend -Requested $Backend -Configuration $cfg
     if ($Vision -and $Vision -notin @('gpu','cpu','no')) { throw 'Vision must be gpu, cpu or no.' }
     if ($IntelRuntimeDirectory -and $selectedBackend -ne 'sycl') { throw '-IntelRuntimeDirectory requires an Intel backend selection; use -Backend sycl explicitly.' }
@@ -3534,7 +3528,7 @@ try {
                 if (-not $PSBoundParameters.ContainsKey('UiPort') -and $tinyStrataSavedSettings.port -ge 1 -and $tinyStrataSavedSettings.port -le 65535) {
                     $UiPort = [int]$tinyStrataSavedSettings.port
                 }
-            } catch { } # Invalid/retired selections use the normal supported default.
+            } catch { } # Invalid selections use the normal supported default.
         }
     }
     $tinyStrataIntelForward = @{}

@@ -1,7 +1,7 @@
 """serve/server.py - plan v0.3 P8: OpenAI and Anthropic endpoints over any engine that maps token ids to tokens.
 
     python -m serve.server --engine mock --port 8095            (a scripted engine, for clients and tests)
-    python -m serve.server --engine strata --config strata.json --port 8080   (the real engine, resident)
+    python run.py --port 18080                                  (the configured TinyStrata engine)
 
 Endpoints: POST /v1/chat/completions (OpenAI, stream and non-stream), POST /v1/chat/token-count (prompt planning),
 POST /v1/messages (Anthropic, stream and
@@ -55,14 +55,14 @@ from typing import Iterator, Protocol
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
-from serve.frontend import (HM_ANALYSIS, THINK_END, ChatTemplate, Event, InklingOutputParser, OutputParser, anthropic_to_messages,  # noqa: E402
-                            effort_kwargs, forced_call, forced_call_prefill, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages,
+sys.path.insert(0, str(ROOT))   # run as a script as well as a module
+from serve.frontend import (THINK_END, ChatTemplate, Event, InklingOutputParser, OutputParser, anthropic_to_messages,  # noqa: E402
+                            effort_kwargs, forced_call, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages,
                             tool_choice_of, unmark_think_literals)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
-from serve import config  # noqa: E402
+from serve import PRODUCT_VERSION, USER_AGENT, config  # noqa: E402
 from serve import inkling_vision  # noqa: E402
-from serve.tinyconfig import clover_vision_enabled  # noqa: E402
+from serve.tinyconfig import clover_vision_enabled, single_gpu_index  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
 from serve.winjob import start_contained  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json  # noqa: E402
@@ -74,6 +74,7 @@ from serve.model_switch import ModelControlError, ModelSwitcher  # noqa: E402
 
 IM_END = "<|im_end|>"
 IMAGE_PAD = "<|image_pad|>"
+SUPPORT_URL = "https://github.com/kbc20f11/TinyStrata/issues"
 
 
 def popen(what: str, args: list, **kw):
@@ -89,10 +90,9 @@ def popen(what: str, args: list, **kw):
         return start_contained(args, **kw)
     except OSError as e:
         if getattr(e, "winerror", None) in (4551, 1260):
-            raise OSError(f"Windows blocked {what} ({args[0]}): Smart App Control, or an application-control policy, does "
-                          "not let a program that is not signed run. Turn Smart App Control off (Windows Security > App "
-                          "& browser control > Smart App Control settings), or - for the image encoder only - run setup "
-                          "with --vision no (see docs/TROUBLESHOOTING.md)") from e
+            raise OSError(f"Windows が{what}の起動をブロックしました（{args[0]}、WinError {e.winerror}）。"
+                          "Windows セキュリティの保護の履歴とファイルの配布元を確認してください。"
+                          "管理対象の PC では管理者にお問い合わせください。") from e
         raise
 
 
@@ -102,17 +102,16 @@ def listen_problem(host: str, port: int, e: OSError) -> str:
     import errno
     code = getattr(e, "winerror", None) or e.errno
     if code in (errno.EADDRINUSE, 10048):
-        return (f"port {port} is already in use - is Strata (or another server) already running? "
-                f"Close it, or start this one with a different --port")
+        return (f"ポート {port} は使用中です。TinyStrata がすでに起動していないか確認してください。"
+                "別のポートを使う場合は --port で指定してください。")
     what = e.strerror or str(e)
     if code in (10013, errno.EACCES):
-        hint = ("Windows may keep this port for itself (see `netsh int ipv4 show excludedportrange protocol=tcp`) "
-                "or a firewall rule forbids it: start this one with a different --port")
+        hint = "予約済みのポートか、アクセスが制限されている可能性があります。--port で別のポートを指定してください。"
     elif code in (10049, errno.EADDRNOTAVAIL):
-        hint = f"{host} is not an address of this PC: check \"host\" in the model's strata-<model>.json or --host"
+        hint = f"{host} はこの PC のアドレスではありません。モデル設定の host または --host を確認してください。"
     else:
-        hint = "check --host and --port"
-    return f"cannot listen on {host}:{port}: {what} [{code}]. {hint}"
+        hint = "--host と --port を確認してください。"
+    return f"{host}:{port} で待ち受けを開始できません。{what} [{code}]。{hint}"
 
 
 def combined_embeddings_path(vision_dir: Path, nbytes: int) -> Path:
@@ -574,16 +573,31 @@ ENGINE_REQUEST = re.compile(
 _echoing: set[str] = set()      # the logs echo_requests already follows (restart() runs StrataEngine.__init__ again)
 
 DRAFT_HEAD_FAIL = "the draft head does not fit"
-DRAFT_HEAD_HINT = ("a smaller draft vocabulary needs less VRAM: --draft-vocab cyrillic (English, code and the Cyrillic "
-                   "script) or --draft-vocab en (English and code, ~215 MiB less than the default). Start once with "
-                   "it - START-HERE.bat --draft-vocab en (Windows) or ./setup.sh --draft-vocab en - and the model "
-                   "keeps it; or a smaller --context in setup.")
+DRAFT_HEAD_HINT = ("MTP に必要な VRAM が不足しています。GPU を使う他のアプリを閉じるか、"
+                   "最大コンテキスト長を短くして再試行してください。")
+
+
+def native_error_summary(line: str) -> str:
+    """Replace upstream setup advice in displayed errors only. Keep the engine log and diagnostic data intact."""
+    if line.strip().startswith("strata mtp: hint:") and "--draft-vocab" in line:
+        return DRAFT_HEAD_HINT
+    if "(run tools/mtp_rt.py)" in line:
+        return line.replace("(run tools/mtp_rt.py)", "（モデル管理で MTP 用ファイルの準備状況を確認してください）")
+    if "setup --draft-vocab" in line:
+        # The native error also reports the number of MiB needed by the context and draft head.
+        line = line.replace("--kv q4_0, ", "")
+        line = line.replace("the English draft subset (setup --draft-vocab en; the draft head takes ", "(draft head: ")
+        return line.replace("setup --draft-vocab en, ", "")
+    if " - rebuild it for this card" in line or "; compile it for this card" in line:
+        detail = line.partition(" - rebuild it for this card")[0].partition("; compile it for this card")[0]
+        return detail.replace("this Strata engine", "this engine") + "。この GPU に対応する TinyStrata をお使いください。"
+    if "a DLL it imports is missing" in line and "; run " in line:
+        return line.partition("; run ")[0] + "。TinyStrata の配布ファイルが揃っているか確認してください。"
+    return line
 
 
 def start_failure_hint(log: str | None, offset: int) -> str:
-    """#474: what to change when the engine stopped at the start because the MTP draft head did not fit the VRAM
-    left: the engine's own `strata mtp:` lines after that failure (0.1.36+: what it needs, what is free, the smaller
-    subsets), else the same advice in words for an older engine.  "" for any other failure: the log says why."""
+    """Include this start's MTP allocation figures, without the upstream launcher's suggested flags."""
     if not log:
         return ""
     try:
@@ -595,8 +609,8 @@ def start_failure_hint(log: str | None, offset: int) -> str:
     if DRAFT_HEAD_FAIL not in text:
         return ""
     said = [x.strip()[len("strata mtp: "):] for x in text.splitlines()
-            if x.strip().startswith("strata mtp: ") and ("draft head over" in x or "hint:" in x)]
-    return ". mtp: " + DRAFT_HEAD_FAIL + ". " + (" ".join(said) if said else "Hint: " + DRAFT_HEAD_HINT)
+            if x.strip().startswith("strata mtp: the draft head over ")]
+    return "\n" + " ".join([DRAFT_HEAD_HINT, *said])
 
 
 def start_log_tail(log: str | None, offset: int, n: int = 20) -> str:
@@ -614,10 +628,10 @@ def start_log_tail(log: str | None, offset: int, n: int = 20) -> str:
     except (OSError, ValueError):
         return ""
     lines = text.splitlines()[1 if start > offset else 0:]   # not a line cut in half
-    lines = [x.rstrip() for x in lines if x.strip()][-n:]
+    lines = [summary for x in lines if (summary := native_error_summary(x.rstrip())).strip()][-n:]
     if not lines:
         return ""
-    return "\nthe engine log's last lines:\n" + "\n".join("  " + x for x in lines)
+    return "\nエンジンログの末尾\n" + "\n".join("  " + x for x in lines)
 
 
 # Windows NTSTATUS exit codes of a process the system ended (a crash, not an error the engine reported)
@@ -679,16 +693,16 @@ def start_exit_note(rc: int | None) -> str:
     words = engine_exit_words(rc)
     if not words:
         return ""
-    note = f"\nthe engine process ended: {words}"
+    note = f"\nエンジンの終了状態　{words}"
     if rc is not None and ((rc < 0 and os.name != "nt" and -rc == int(getattr(signal, "SIGILL", 4))) or
                            (rc & 0xFFFFFFFF) == 0xC000001D):
         isa, missing = cpu_isa_words()
-        note += "\n  An illegal instruction: the engine ran an instruction this CPU cannot execute"
+        note += "\nCPU で不正な命令を検出しました。"
         if isa and missing:
-            note += f" ({', '.join(m.upper() for m in missing)} missing; {isa})"
+            note += f"この環境では {', '.join(m.upper() for m in missing)} を利用できません（{isa}）。"
         elif isa:
-            note += f"; the CPU reports AVX, AVX2, FMA and F16C ({isa}), so this is a bug in the engine"
-        note += ".  Please report it with the CPU model (github.com/Niko1221/Strata/issues)."
+            note += f"CPU は AVX、AVX2、FMA、F16C に対応しています（{isa}）。"
+        note += f"不具合を報告する場合は CPU の型番をお知らせください。{SUPPORT_URL}"
     return note
 
 
@@ -961,8 +975,8 @@ class StrataEngine:
             tl.last = value
 
     def __init__(self, exe: str, args: list[str], cwd: str | None = None, log: str | None = None,
-                 env: dict | None = None, lazy: bool = False, cpus: list[int] | None = None, _attempt: int = 0):
-        self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
+                 env: dict | None = None, lazy: bool = False, _attempt: int = 0):
+        self.spawn = (exe, list(args), cwd, log, env, False)   # to start it again after it died (issue #27)
         self.session_save_reclaim = '--session-save-reclaim' in args
         paths = {k: v for k, v in zip(args, args[1:]) if k in ("--model", "--native", "--pack")}
         self.model_path = paths.get("--model") or paths.get("--native") or paths.get("--pack", "")
@@ -1013,13 +1027,10 @@ class StrataEngine:
             except OSError:
                 pass
         self.max_context = 0                             # before the new process is visible: never its predecessor's
-        pin = {}
-        if cpus and hasattr(os, "sched_setaffinity"):    # replicas: this engine's own physical cores (serve/replicas.py)
-            pin["preexec_fn"] = lambda: os.sched_setaffinity(0, cpus)
         spawned_at = time.monotonic()
         try:
-            self.proc = popen("the Strata engine", [exe, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, **pin)
+            self.proc = popen("TinyStrata エンジン", [exe, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
         except BaseException:
             loading.set()
             if narrator is not None:
@@ -1097,19 +1108,20 @@ class StrataEngine:
                           f"ready yet: starting it again in {wait_s:.0f} s (try {_attempt + 2} of {START_RETRIES + 1})",
                           flush=True)
                 time.sleep(wait_s)
-                StrataEngine.__init__(self, exe, args, cwd, log, env, lazy, cpus, _attempt + 1)
+                StrataEngine.__init__(self, exe, args, cwd, log, env, lazy, _attempt=_attempt + 1)
                 return
-            why = timeout_reason or "the engine exited before it was ready"
+            why = timeout_reason or "エンジンが起動処理の途中で終了しました。"
             # EngineDied, not bare RuntimeError: a request waiting on this load must end with a 503
             # through the request path's handler - a RuntimeError there left the turn with no answer (#1527)
-            note = (" Set STRATA_ENGINE_READY_S to allow a longer startup." if timeout_reason
+            note = (" 起動待ち時間は STRATA_ENGINE_READY_S で延長できます。" if timeout_reason
                     else start_exit_note(self.proc.returncode))
             tail = start_log_tail(log, log_start)
             lines = [x for x in tail.split("\n")[2:] if x.strip()]
             if tail and lines and not protocol_error and all(x.strip().startswith("[strata]") for x in lines):
-                tail += "\n  (those are the launcher's own lines: the engine itself wrote nothing)"
-            failure = f"\nNative startup: {protocol_error}" if protocol_error else ""
-            message = why + (f" (see {log})" if log else "") + note + failure + start_failure_hint(log, log_start) + tail
+                tail += "\n  （起動処理の記録のみで、エンジンからのログ出力はありません）"
+            failure = f"\n起動エラー　{native_error_summary(protocol_error)}" if protocol_error else ""
+            hint = "" if DRAFT_HEAD_HINT in tail else start_failure_hint(log, log_start)
+            message = why + (f"（ログ {log}）" if log else "") + note + failure + hint + tail
             raise EngineDied(message)
         self.known_ctx = self.max_context   # survives a failed restart: requests keep their limit and restart it
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
@@ -1127,7 +1139,7 @@ class StrataEngine:
             print(f"[strata] parallel requests: {asked} asked, the engine runs {self.batch or 'one at a time'} "
                   "(its log says why)", flush=True)
         _bg = args[args.index("--batch-groups") + 1] if "--batch-groups" in args else "default"
-        # no `--batch-groups` (the default on a layer split) or `auto`: the engine picks the groups and says so
+        # no `--batch-groups` or `auto`: the engine picks the groups and says so
         # (INFO batch_groups=G); a number is the group count asked for (1 = off)
         groups = int(self.info.get("batch_groups") or 1) if _bg in ("auto", "default") else int(_bg)
         groups = groups if self.batch and groups > 0 and self.batch % groups == 0 else 1
@@ -1231,30 +1243,30 @@ class StrataEngine:
         # #1705: STRATA_VERIFY_TRACE dumps are ~30 KB and push the watchdog's line out of a 4 KB tail
         for line in reversed(wide.splitlines()):
             if "issue #29" in line:
-                return ("The engine stopped itself because it had stopped making progress - a hang it caught. Its log "
-                        "line: " + line.strip() + " - please report it at github.com/Niko1221/Strata/issues.")
+                return (f"エンジンが処理の停滞を検出し、自動停止しました。{native_error_summary(line.strip())}\n"
+                        f"繰り返し発生する場合の報告先　{SUPPORT_URL}")
         proc = self.proc                                 # None while a restart has not started the next one yet
         rc = proc.poll() if proc is not None else None
         crashed = engine_crashed(rc)
         if rc is not None and rc >= 0 and not crashed and self.last_err:
-            return (f"The engine exited (code {rc}) after it reported: {self.last_err} - please report it at "
-                    "github.com/Niko1221/Strata/issues with the log.")
+            return (f"エンジンが終了しました（終了コード {rc}）。{native_error_summary(self.last_err)}\n"
+                    f"繰り返し発生する場合の報告先　{SUPPORT_URL}")
         last = next((x.strip() for x in reversed(tail.splitlines()) if x.strip().startswith(("strata", "ERR"))), "")
         if rc is not None and rc >= 0 and not crashed and last:
-            return (f"The engine exited (code {rc}). Its last log line: {last} - if that does not explain it, please "
-                    "report it at github.com/Niko1221/Strata/issues with the log.")
+            return (f"エンジンが終了しました（終了コード {rc}）。最終ログ　{native_error_summary(last)}\n"
+                    f"繰り返し発生する場合の報告先　{SUPPORT_URL}")
         detail = engine_exit_words(rc)
         windows = os.name == "nt"
         killed = not windows and rc == -signal.SIGKILL
         if crashed and not killed:
-            note = f"The system ended the engine ({detail})."
+            note = f"システムがエンジンを終了しました（{detail}）。"
             if windows and (rc & 0xFFFFFFFF) not in (0xC0000017, 0xC000012D):
-                note += " Check the Windows Event Viewer Application log for the faulting module."
+                note += "Windows のイベント ビューアーの「アプリケーション」ログで障害モジュールを確認してください。"
             return note
         diagnostic = self.last_err or next((x.strip() for x in reversed(tail.splitlines()) if x.strip()), "")
         if re.search(r"\b(?:bad_alloc|cannot allocate memory|not enough (?:memory|ram)|out of memory|memory allocation failed)\b",
                      diagnostic, re.I):
-            return f"The engine reported a memory allocation failure: {diagnostic}."
+            return f"エンジンがメモリの確保に失敗しました。{native_error_summary(diagnostic)}"
         if rc is None:
             return "The engine stopped and its exit status is unavailable."
         if killed and sys.platform.startswith("linux"):
@@ -1336,7 +1348,7 @@ class StrataEngine:
                             self.proc.wait(timeout=60)
                         except (subprocess.TimeoutExpired, OSError):
                             if owns_live_process(self):
-                                raise EngineStuck("Strata is still releasing GPU/RAM; startup cannot be retried yet")
+                                raise EngineStuck("TinyStrata が GPU と RAM を解放中です。完了してから再試行してください。")
                     if i == tries - 1:
                         raise
                     print(f"[strata] the engine did not start (try {i + 1} of {tries}); again in "
@@ -1446,7 +1458,7 @@ class StrataEngine:
         seed = sampling.get("seed")
         if isinstance(seed, int) and seed > 0:
             keys += f" seed={seed}"
-        # setup's calibration (tools/calibrate.py): engine settings for this request only, measured without a restart
+        # Per-request tuning accepted by the Qwen4 runtime, without a restart.
         tune = sampling.get("strata_tune")
         if not inkling and isinstance(tune, dict):
             for k in ("pcie_frac", "spec_min_p"):
@@ -1482,14 +1494,7 @@ class StrataEngine:
             pn = prefix.get("tokens")
             if isinstance(pn, int) and not isinstance(pn, bool) and pn > 0:
                 keys += f" pin={pn}"
-        return keys if inkling else keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
-
-    @staticmethod
-    def projection_key(sampling: dict) -> str:
-        """`cvec=0|1`: the experimental-speed-projection control vector for this request, when the engine was
-        started with one (--control-vector-scaled; an engine without one ignores the key).  Absent = on."""
-        on = sampling.get("experimental_speed_projection")
-        return f" cvec={int(on)}" if isinstance(on, bool) else ""
+        return keys if inkling else keys + bias_api.engine_key(sampling.get("logit_bias"))
 
     def _send(self, text: str, *, target=None):
         btrace("send>", text[:60])
@@ -2314,9 +2319,8 @@ class StrataEngine:
     def _silent(self, what: str) -> EngineSilent:
         """#481: end an engine that lost step with the server (its main thread waits for a command the server never
         sends), so the next request starts it again: killed now, its GPU and RAM go back with the process."""
-        self.silent_note = ("The engine and the server lost step (issue #481; a very slow PC can raise "
-                            "\"engine_silence_s\" in the config, 0 = wait forever). If it happens again, please add "
-                            "the end of the engine log to github.com/Niko1221/Strata/issues/481.")
+        self.silent_note = ("エンジンからの応答が途絶えたため停止しました。応答待ち時間はモデル設定の "
+                            f"engine_silence_s で調整できます。繰り返し発生する場合の報告先　{SUPPORT_URL}")
         self.ended = True                               # not alive from now: the next request restarts it
         proc = self.proc
         try:
@@ -2433,7 +2437,7 @@ class StrataEngine:
         if proc is None:
             return
         self.ended = True
-        stop_native_process(proc, "Strata", engine_quit_wait(getattr(self, "info", None)), 20, terminate_wait=20)
+        stop_native_process(proc, "TinyStrata", engine_quit_wait(getattr(self, "info", None)), 20, terminate_wait=20)
         if self.pump is not None and self.pump.ident is not None:   # a restart can stop before starting it
             self.pump.join(timeout=2)
         try:
@@ -2584,7 +2588,7 @@ class Vision:
         except (OSError, ValueError):
             pass
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
-        self.proc = popen("the image encoder", args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = popen("画像エンコーダー", args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=log or subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
                           cwd=self.dir)
         strays = []
@@ -2884,7 +2888,7 @@ class Vision:
         filled the memory.  One that cannot be read is a ValueError (a 400 that says so), not a dropped connection."""
         too_big = f"the image URL's file is over {IMAGE_URL_MAX >> 20} MiB"
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "strata"}), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=60) as r:
                 size = r.headers.get("Content-Length") or ""
                 if size.isdigit() and int(size) > IMAGE_URL_MAX:
                     raise ValueError(too_big)
@@ -3046,31 +3050,13 @@ class Vision:
 
 
 def gpu_list(cfg: dict) -> list[int]:
-    """The config's "gpu": one card (2), or several for a layer split ([0, 2] or "0,2"), numbered as nvidia-smi
-    numbers them; [] when it names none."""
+    """Keep the list interface used by telemetry and live switching, with at most one GPU."""
     if cfg.get("backend") == "sycl":
         from serve.intel_backend import engine_args as intel_engine_args
         args = intel_engine_args(cfg, allow_uninstalled=True)
         return [int(args[args.index("--device") + 1])]
-    g = cfg.get("gpu")
-    if g is None or g == "":
-        return []
-    items = g if isinstance(g, (list, tuple)) else str(g).split(",")
-    return [int(str(x).strip()) for x in items if str(x).strip() != ""]
-
-
-def engine_binary(exe: str, cfg: dict | None = None) -> str:
-    """The file that holds the engine's own option strings, for a feature check that reads it.  The Intel launcher
-    (sycl/serve/strata-sycl.sh) is a shell script that runs its repo's STRATA_SYCL_BIN (default build-sycl-aot/strata)
-    in a container, so the check reads that binary, not the script.  Any other `exe` is the engine itself."""
-    p = Path(exe)
-    if p.name == "strata-sycl.sh":
-        rel = ((cfg or {}).get("env") or {}).get("STRATA_SYCL_BIN") or os.environ.get("STRATA_SYCL_BIN") \
-            or "build-sycl-aot/strata"
-        b = p.resolve().parents[2] / rel
-        if b.is_file():
-            return str(b)
-    return exe
+    index = single_gpu_index(cfg.get("gpu"))
+    return [] if index is None else [index]
 
 
 def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
@@ -3084,17 +3070,17 @@ def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
     if pos == "start":
         return None
     try:
-        with open(engine_binary(exe, cfg), "rb") as f:
+        with open(exe, "rb") as f:
             known = b"--tail-role-token" in f.read()
     except OSError:
         known = False
     role = tok.encode("system", parse_special=True)
     if not known or len(role) != 1:
-        print("[strata] effort_position \"end\" needs engine 0.1.39 or newer (--tail-role-token): the reasoning "
-              "effort stays at the top of the prompt", flush=True)
+        print('[strata] このエンジンとトークナイザーの組み合わせでは effort_position の "end" を使用できません。'
+              '思考レベルはプロンプトの先頭で指定します。', flush=True)
         return None
-    print("[strata] effort_position end: a request's non-default reasoning effort goes right before the answer, so "
-          "changing it keeps the cached conversation", flush=True)
+    print("[strata] effort_position end が有効です。思考レベルの変更を回答の直前に挿入し、"
+          "会話のキャッシュを再利用します。", flush=True)
     return ["--tail-role-token", str(role[0])]
 
 
@@ -3109,49 +3095,8 @@ def engine_silence_s(cfg: dict) -> float:
     return float(v)
 
 
-def layer_split_value(cfg: dict) -> str:
-    """#644: the config's "layer_split" as the engine's --layer-split value: "auto" (the default), or the FIRST LAYER of
-    each later GPU's share - one rising number per GPU after the first, e.g. "24,36,42" for 4 GPUs (layers 0-23 on the
-    first card, 24-35, 36-41, 42 to the end) - as a string or a JSON list ([24, 36, 42]).  ValueError with the format
-    and an example for anything else, such as per-card layer counts ("24,16,12,12")."""
-    v = cfg.get("layer_split")
-    if v is None or (isinstance(v, str) and v.strip().lower() in ("", "auto")):
-        return "auto"
-    n = len(gpu_list(cfg))
-    items = v if isinstance(v, (list, tuple)) else str(v).split(",") if isinstance(v, (str, int)) else None
-    vals = []
-    for x in items or []:
-        try:
-            if isinstance(x, bool) or isinstance(x, float):
-                raise ValueError
-            vals.append(int(str(x).strip()))
-        except ValueError:
-            vals = None
-            break
-    want = max(n - 1, 1)
-    example = ",".join(str(round(48 * (i + 1) / (want + 1))) for i in range(want))
-    hint = (f'"layer_split" is the first layer of each later GPU, one rising number per GPU after the first '
-            f'({want} for {n} GPUs), not a count of layers per card - e.g. "{example}" (or [{example.replace(",", ", ")}])'
-            f' for an even share of 48 layers, or "auto" (the default) to place them by each card\'s free VRAM')
-    if not vals:
-        raise ValueError(f"{hint}; got {v!r}")
-    if n > 1 and len(vals) != n - 1:
-        raise ValueError(f"{hint}; got {len(vals)} number(s) ({v!r}) for {n} GPUs")
-    if vals[0] < 2 or any(b <= a for a, b in zip(vals, vals[1:])):
-        raise ValueError(f"{hint}; got {v!r}, which does not rise from 2 or more")
-    return ",".join(str(x) for x in vals)
-
-
-def layer_split_of(cfg: dict) -> bool:
-    """Several GPUs in the config are a layer split, unless the args put the later card(s) to another use: with
-    --peer-device the second card is an expert-cache tier, and the engine refuses that beside --layer-split (#665)."""
-    return len(gpu_list(cfg)) > 1 and "--peer-device" not in cfg["args"]
-
-
 def engine_args(cfg: dict) -> list[str]:
-    """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
-    config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
-    layer_split_value)."""
+    """Translate the selected model's settings for its single native engine."""
     if cfg.get("backend") == "sycl":
         from serve.intel_backend import engine_args as intel_engine_args
         return intel_engine_args(cfg)
@@ -3175,17 +3120,11 @@ def engine_args(cfg: dict) -> list[str]:
     # (only when the config has no reserve of its own).
     if isinstance(cfg.get("vision"), dict) and "--vision" not in args:
         args.append("--vision")
-        note = "added --vision"
+        note = "--vision"
         if cfg["vision"].get("gpu") and "--vram-reserve-mib" not in args:
             args += ["--vram-reserve-mib", "700"]
-            note += " and --vram-reserve-mib 700"
-        print(f'[strata] the config has a "vision" section but no --vision in its args: {note} (run setup again with '
-              "--vision to write them)", flush=True)
-    if layer_split_of(cfg) and "--layer-split" not in args:
-        args += ["--layer-split", layer_split_value(cfg)]
-    # opt-in: an auto split runs on the first card alone when it holds every profiled expert and the KV
-    if layer_split_of(cfg) and cfg.get("split_skip_if_fits") and "--split-skip-if-fits" not in args:
-        args.append("--split-skip-if-fits")
+            note += " --vram-reserve-mib 700"
+        print(f"[strata] モデルの画像設定に合わせて起動引数に {note} を追加しました。", flush=True)
     # #533 (opt-in): "vram_elastic": true - the expert cache in segments, so POST /v1/vram can give VRAM back to other
     # programs and take it back; "vram_segment_mib" sets the segment size (the engine's default: 512)
     if cfg.get("vram_elastic") is True and "--vram-elastic" not in args:
@@ -3283,123 +3222,10 @@ def learned_profile_args(cfg: dict, args: list[str]) -> list[str]:
 
 
 def hip_visible(cfg: dict) -> list[int]:
-    """AMD: the devices the engine should see, as the HIP runtime numbers them (HIP_VISIBLE_DEVICES).
-
-    On Linux setup's KFD order is HIP's order, so the config's "gpu" is it.  On Windows setup finds the cards in the
-    display-adapter order, and an integrated Radeon that HIP also enumerates takes ordinal 0 and pushes the discrete
-    card to 1 (#325): setup records the ordinal `strata-device --list-devices` gave the card as "hip_ordinal", which
-    wins for a one-card config.  Without it (a config from before), the config's "gpu"."""
-    ordinal = cfg.get("hip_ordinal")
-    if ordinal is not None and str(ordinal).strip() != "" and len(gpu_list(cfg)) <= 1:
-        try:
-            return [int(str(ordinal).strip())]
-        except ValueError:
-            pass
-    return ordered_gpus(cfg)
-
-
-def gpu_speed_scores(indices: list[int]) -> dict[int, float] | None:
-    """Multiprocessors x max clock for each NVIDIA card, numbered as nvidia-smi numbers them (the CUDA driver API,
-    which every driver ships: no toolkit needed); None when it cannot say for every one of them."""
-    code = (
-        "import ctypes,sys,os\n"
-        "os.environ['CUDA_DEVICE_ORDER']='PCI_BUS_ID'\n"
-        "lib=ctypes.CDLL('nvcuda.dll' if os.name=='nt' else 'libcuda.so.1')\n"
-        "assert lib.cuInit(0)==0\n"
-        "n=ctypes.c_int()\n"
-        "assert lib.cuDeviceGetCount(ctypes.byref(n))==0\n"
-        "for i in range(n.value):\n"
-        "    d=ctypes.c_int()\n"
-        "    assert lib.cuDeviceGet(ctypes.byref(d),i)==0\n"
-        "    sm=ctypes.c_int(); mhz=ctypes.c_int()\n"
-        "    lib.cuDeviceGetAttribute(ctypes.byref(sm),16,d)\n"
-        "    lib.cuDeviceGetAttribute(ctypes.byref(mhz),13,d)\n"
-        "    print(i,sm.value,mhz.value)\n")
-    try:
-        env = dict(os.environ)
-        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        env.pop("CUDA_VISIBLE_DEVICES", None)
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, env=env)
-        got = {}
-        for line in r.stdout.splitlines():
-            i, sm, khz = (int(x) for x in line.split())
-            got[i] = float(sm) * float(khz)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return got if all(i in got and got[i] > 0 for i in indices) else None
-
-
-def hip_speed_scores(indices: list[int], root: str = "/sys/class/kfd/kfd/topology/nodes") -> dict[int, float] | None:
-    """AMD on Linux: SIMDs x max engine clock of each card, from the KFD topology (the order setup and the engine use
-    for "gpu" there: the GPU nodes in node order).  None when the files are not there (Windows, no ROCm driver)."""
-    try:
-        nodes = sorted((int(n) for n in os.listdir(root) if n.isdigit()))
-    except OSError:
-        return None
-    cards = []
-    for n in nodes:
-        try:
-            props = dict(line.split() for line in open(os.path.join(root, str(n), "properties")) if len(line.split()) == 2)
-            simd, clk = int(props.get("simd_count", 0)), int(props.get("max_engine_clk_fcompute", 0))
-        except (OSError, ValueError):
-            continue
-        if simd > 0:
-            cards.append(float(simd) * float(clk or 1))
-    got = dict(enumerate(cards))
-    return got if all(i in got for i in indices) else None
-
-
-def gpu_vram_mib(indices: list[int], hip: bool = False) -> dict[int, int] | None:
-    """Total VRAM of each card in MiB (NVML / amdgpu sysfs); None when any of them cannot be read."""
-    try:
-        from serve.telemetry import gpu_reader
-    except ImportError:
-        return None
-    out = {}
-    for i in indices:
-        g = gpu_reader(i, amd=hip)
-        if not g.ok():
-            return None
-        total = g.read().get("mem_total")
-        if total is None:
-            return None
-        out[i] = int(total) >> 20
-    return out
-
-
-def ordered_gpus(cfg: dict, scores=None, vrams=None) -> list[int]:
-    """#1352: the cards of a layer split in the order the engine stages them.  With "layer_split": "auto" (the
-    default) the faster card goes LAST - the last stage runs the head, the draft layer and the verify, and a prompt
-    chunk waits on it (the reporter's 4070 Ti SUPER + 5060 Ti: a 6K prompt took 50 s one way round and 15 s the
-    other); "faster" is multiprocessors x max clock.  Equal cards - scores within 5% - keep the config's order, and
-    so does anything we cannot measure.  "gpu_order": "as_given" keeps the config's order whatever the cards.  A
-    manual "layer_split" ("24") also keeps it: the user placed the layers.  #1576: the reorder is skipped when it
-    would land the last stage on a card with less total VRAM than the one the config put there - that stage's head,
-    draft and verify have a floor the smaller card cannot afford.  scores/vrams: {index: value} (tests); None asks
-    the driver - injected scores without injected vrams means no VRAM check (a test seam is a test seam)."""
-    gl = gpu_list(cfg)
-    if len(gl) < 2 or cfg.get("gpu_order") == "as_given":
-        return gl
-    args = cfg.get("args") or []
-    if "--peer-device" in args or "--layer-split" in args or layer_split_value(cfg) != "auto":
-        return gl
-    hip = cfg.get("backend") == "hip"
-    sc = scores if scores is not None else (hip_speed_scores(gl) if hip else gpu_speed_scores(gl))
-    if not sc or any(i not in sc for i in gl):
-        return gl
-    if max(sc[i] for i in gl) < 1.05 * min(sc[i] for i in gl):
-        return gl     # #1760: cards within 5% of each other are the same card (two 5070 Ti read 1.2% apart on the clock): keep the order
-    out = sorted(gl, key=lambda i: sc[i])
-    if out != gl:
-        vram = vrams if vrams is not None else (None if scores is not None else gpu_vram_mib(gl, hip))
-        if vram is not None and all(i in vram for i in gl) and vram[out[-1]] < vram[gl[-1]]:
-            print(f"[strata] layer split: keeping card order {','.join(map(str, gl))} - the faster card has "
-                  f"less VRAM than the one the split ends on ({vram[out[-1]]} vs {vram[gl[-1]]} MiB, #1576)",
-                  flush=True)
-            return gl
-        print(f"[strata] layer split: card order {','.join(map(str, out))} (the faster card last; "
-              f'"gpu_order": "as_given" keeps {",".join(map(str, gl))}, #1352)', flush=True)
-    return out
+    """Windows may enumerate the discrete GPU differently in HIP and in the display adapter list."""
+    selected = gpu_list(cfg)
+    ordinal = single_gpu_index(cfg.get("hip_ordinal"), "hip_ordinal")
+    return selected if ordinal is None else [ordinal]
 
 
 def child_env(cfg: dict) -> dict:
@@ -3416,11 +3242,12 @@ def child_env(cfg: dict) -> dict:
         env.setdefault("TINYSTRATA_Q36_EXPERT_PROFILE_DIR",
                        str(Path(cfg["log"]).expanduser().resolve().parent / "expert-profiles"))
         env.setdefault("TINYSTRATA_Q36_EXPERT_TOPIC", "1")
-    if hip_visible(cfg) and cfg.get("backend") == "hip":   # AMD: numbered as HIP numbers them (hip_visible)
-        env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in hip_visible(cfg))
-    elif gpu_list(cfg):                              # issue #51: the GPU(s) to run on, numbered as nvidia-smi does; CUDA's
-        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # own default order (fastest first) can number the cards otherwise
-        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
+    if cfg.get("backend") == "hip":
+        if devices := hip_visible(cfg):
+            env["HIP_VISIBLE_DEVICES"] = str(devices[0])
+    elif devices := gpu_list(cfg):
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # use nvidia-smi device numbering
+        env["CUDA_VISIBLE_DEVICES"] = str(devices[0])
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
     if cfg.get("arch") == qwen4.ARCH:
@@ -3548,12 +3375,12 @@ def vision_env(cfg: dict, env: dict) -> dict:
             if left.resolve() != right.resolve():
                 import hashlib
                 if hashlib.sha256(left.read_bytes()).digest() != hashlib.sha256(right.read_bytes()).digest():
-                    raise ValueError("The model and GPU image encoder select different HIP runtimes. "
-                                     "Reinstall the matching TinyStrata engine and image encoder together.")
+                    raise ValueError("推論エンジンと画像エンコーダーの HIP ランタイムが異なります（different HIP runtimes）。"
+                                     "同じ TinyStrata 配布版のエンジンと画像エンコーダーを使用してください。")
             from serve.hip_runtime import runtime_fingerprint
             if runtime_fingerprint(primary) != runtime_fingerprint(encoder):
-                raise ValueError("The model and GPU image encoder select different HIP SDK dependencies. "
-                                 "Reinstall the matching engines and SDK together.")
+                raise ValueError("推論エンジンと画像エンコーダーが使う HIP SDK の依存ファイルが異なります"
+                                 "（different HIP SDK dependencies）。両方で同じバージョンを使用してください。")
         env = runtime_environment(vcfg, env)
     dev = vision.get("cuda_device")
     if dev is None:
@@ -3628,8 +3455,7 @@ def tokenizer_stop_ids(tokenizer) -> set[int]:
     if isinstance(eos, int) and not isinstance(eos, bool) and eos >= 0:
         result.add(eos)
     known = set(getattr(tokenizer, "control_tokens", ())) | set(getattr(tokenizer, "special_tokens", ()))
-    for marker in (IM_END, "<|endoftext|>", "<turn|>", "<|tool_response>", "<|return|>", "<|call|>",
-                   "<|content_model_end_sampling|>"):
+    for marker in (IM_END, "<|endoftext|>", "<turn|>", "<|tool_response>", "<|content_model_end_sampling|>"):
         if marker in known:
             result.update(tokenizer.encode(marker, parse_special=True))
     return result
@@ -4301,8 +4127,8 @@ class Service:
         """The server window's line for an engine that died (or was ended, #481) in the middle of a request."""
         note = self.engine.death_note() if hasattr(self.engine, "death_note") else ""
         log = getattr(self.engine, "log_path", None)
-        print(f"[strata] {e}. {note} The next request starts the engine again."
-              f"{' Its log: ' + log if log else ''}", flush=True)
+        print(f"[strata] {e} {note}\n次のリクエストでエンジンを再起動します。"
+              f"{'ログ ' + log if log else ''}", flush=True)
 
     def load(self, *, retry_vision=False):
         """POST /load and every generation request: start the engine now if it is unloaded (raises GpuBusy)."""
@@ -4594,8 +4420,6 @@ class Service:
                         admitting=int(getattr(self.engine, "admitting", 0) or 0))
             if running and state == "idle":
                 live["state"] = "generating"
-        if hasattr(self.engine, "replica_view"):        # opt-in replicas: each one's state and requests routed to it
-            live["replicas"] = self.engine.replica_view()
         engine = {"model": self.model, "max_context": self.reported_ctx(),
                   **dict(getattr(self.engine, "info", {}) or {})}
         if self.model == qwen4.MODEL and engine.get("experts") is not None:
@@ -4765,9 +4589,8 @@ class Service:
         self.clover_request_settings(req)
         kw = self.template_defaults(kw, req)
         ids = self.encode_prompt(messages, tools, kw)
-        prefill = forced_call_prefill(force, kw.get("enable_thinking", True) is not False, self.call_format)
-        if prefill:
-            ids += self.tok.encode(prefill, parse_special=True)
+        if force and kw.get("enable_thinking") is False:
+            ids += self.tok.encode(force, parse_special=True)
         images = images_of(messages)
         count = len(ids)
         counted_images = 0
@@ -5057,9 +4880,8 @@ class Service:
         self.embeddings.clover_limit_flexible = False
         fetched = self._note_unreadable_tool_images(messages, cancel)
         ids = self.encode_prompt(messages, tools, kwargs)
-        prefill = forced_call_prefill(force, kwargs.get("enable_thinking", True) is not False, self.call_format)
-        if prefill:
-            ids = ids + self.tok.encode(prefill, parse_special=True)
+        if force and kwargs.get("enable_thinking") is False:
+            ids = ids + self.tok.encode(force, parse_special=True)
         self.embeddings.path = None
         self.embeddings.keys = None
         self.embeddings.pad = None
@@ -5165,10 +4987,9 @@ class Service:
             elif max_new > room:
                 if not self.fit_max_tokens and not default_limit:
                     raise ValueError("request exceeds the context window: "
-                                     f"prompt ({prompt_tokens} tokens) + max tokens ({max_new}) exceeds the context "
-                                     f"({ctx}); requests are never truncated. Send a smaller "
-                                     f"max_tokens (at most {max(0, room)} here), or add \"fit_max_tokens\": true to the "
-                                     "model's strata-<model>.json to shorten it to the room left (#545)")
+                                     f"入力 {prompt_tokens} トークンと最大出力 {max_new} トークンの合計が"
+                                     f"上限 {ctx} トークンを超えています。max_tokens を {max(0, room)} 以下にしてください。"
+                                     '出力上限を自動調整するには、モデル設定で "fit_max_tokens" を true にします。')
                 max_new = max(1, room)          # --fit-max-tokens: a shorter completion beats a 400
             max_new = self.fit_clover_preview(len(ids), max_new, ctx, allow_clamp=flexible_limit, req=req)
             if native_images:
@@ -5352,7 +5173,7 @@ class Service:
         if isinstance(turn_at, int) and not isinstance(turn_at, bool) and 0 < turn_at < len(ids):
             sampling["_tinystrata_turn_at"] = turn_at
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
-        budget = self.reasoning_budget(sampling) if thinking and self.call_format != "harmony" else None
+        budget = self.reasoning_budget(sampling) if thinking else None
         think_end = "<channel|>" if self.call_format == "gemma" else THINK_END
         reasoning_close = "\n<channel|>" if self.call_format == "gemma" else REASONING_CLOSE
         reasoning_wrap = REASONING_WRAP_UP.replace(THINK_END, think_end)
@@ -5372,9 +5193,7 @@ class Service:
         parser = InklingOutputParser(tools) if self.call_format == "inkling2" else OutputParser(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
                               call_format=self.call_format, repair_tail=repair_tool_tail,
                               opened=(self.call_format == "gemma" and
-                                      self.tok.decode(ids[-32:]).endswith("<|channel>thought\n")) or
-                                     (self.call_format == "harmony" and
-                                      self.tok.decode(ids[-32:]).endswith(HM_ANALYSIS)))
+                                      self.tok.decode(ids[-32:]).endswith("<|channel>thought\n")))
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         if self.call_format == "inkling2":
             special_ids = set(getattr(self.tok, "special_tokens", {}).values())
@@ -5634,9 +5453,6 @@ class Service:
                                     elif parser.state == "content" and not parser.buf and not detok.pending():
                                         opens = True
                                         break
-                                    elif self.call_format == "harmony" and parser.state == "hm_head" and not parser.buf:
-                                        opens = True   # the enforced analysis turn ended at <|end|>
-                                        break
                         except EngineNonFinite:
                             nonfinite = True
                         except EngineDied as e:
@@ -5754,8 +5570,6 @@ class Service:
                             text = budget_wrap + (force or "")
                         elif self.call_format == "inkling2":
                             text = force
-                        elif self.call_format == "harmony":
-                            text = "<|start|>assistant" + force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
                         extra = self.tok.encode(text, parse_special=True)
@@ -5783,14 +5597,11 @@ class Service:
                     if cancel.is_set():
                         finish = "cancel"
                     elif looped:
-                        print(f"[strata] the thinking repeated the same passages (coverage={repeat_coverage:.3f}) at "
-                              f"{n} tokens: ended as \"length\" (reasoning_loop_recovery: \"stop\" in "
-                              "strata-<model>.json; remove it to turn this off)", flush=True)
+                        print(f"[strata] 思考の繰り返しを検出したため、{n} トークンで生成を終了しました"
+                              f'（coverage={repeat_coverage:.3f}、length、reasoning_loop_recovery="stop"）。', flush=True)
                     elif repeated:
-                        print(f"[strata] the reply repeated one token ({self.tok.decode([run_tok])!r}) "
-                              f"{run_len} times in a row: ended as \"length\" (repeat_stop_tokens in "
-                              "strata-<model>.json; 0 turns this off). If a new request with a short prompt does the "
-                              "same, restart the server and report it (#606)", flush=True)
+                        print(f"[strata] 同じトークン（{self.tok.decode([run_tok])!r}）が {run_len} 回連続したため"
+                              "生成を終了しました（length、repeat_stop_tokens）。短い入力で再試行してください。", flush=True)
                 except GeneratorExit:                   # the client disconnected mid-stream
                     finish = "disconnect"
                     raise
@@ -5801,18 +5612,13 @@ class Service:
                         if st.get("busy"):
                             last = request_stats(segments)          # only this request's own DONEs count
                             started = st.get("started", time.time())
-                            cvec = (getattr(self.engine, "info", {}) or {}).get("cvec", 0)
-                            loaded = str(cvec) not in ("0", "", "None")
                             hit_rate = round(last["hits"] / last["lookups"], 3) if last.get("lookups") else None
-                            # #588: the share the GPU read over PCIe (--pcie-frac) or another GPU computed - not in
-                            # the hit rate's lookups, which is the VRAM share of the rest (None: an older engine)
+                            # The PCIe share is separate from the VRAM cache hit rate.
                             routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
                             pcie_share = round(last["offloaded"] / routed, 3) \
                                 if last.get("offloaded") is not None and routed else None
                             seen = prompt_tokens_seen(prompt_size, last)   # #471: less when cancelled mid-read
                             self.history.append({
-                                "projection": (sampling or {}).get("experimental_speed_projection") is not False
-                                if loaded else None,
                                 "time": started, "duration_s": round(time.time() - started, 1), "finish": finish,
                                 "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
                                 # the request's whole prompt, and the tokens read of it (None: an older engine)
@@ -5855,9 +5661,9 @@ class Service:
                             print(f"[strata] done: {n} tokens in {el:.0f} s ({rate:.1f} tok/s) "
                                   f"({finish}, cancel={cancel.is_set()}){hit_msg}", flush=True)
                             if finish == "length" and parser.state in ("reasoning", "rcall"):   # #530
-                                print("[strata] the reply reached max tokens while still thinking, so it has no "
-                                      "answer: a thinking budget (reasoning_budget_tokens, in the request or in "
-                                      "strata-<model>.json for every request) leaves room to answer", flush=True)
+                                print("[strata] 思考中に出力上限に達したため、回答本文がありません。"
+                                      "リクエストまたはモデル設定の reasoning_budget_tokens を小さくし、"
+                                      "回答に使うトークン数を確保してください。", flush=True)
                             if os.environ.get("STRATA_DEBUG") and raw_ids:
                                 print(f"[strata] raw: {self.tok.decode(raw_ids)!r}", flush=True)
                         st["busy"] = False
@@ -6534,14 +6340,12 @@ def make_handler(svc: Service):
             host = self.headers.get("Host")
             if svc.api_key or host_allowed(host, svc.host_names, "*" in svc.allowed_hosts):
                 return True
-            print(f"[strata] refused a request for Host {host!r} from {self.client_address[0]}: not a name this server "
-                  f"answers to (add it to \"allowed_hosts\" in the config or STRATA_ALLOWED_HOSTS, or set an API key)",
-                  flush=True)
+            print(f"[strata] 許可されていない Host {host!r} へのリクエストを拒否しました"
+                  f"（接続元 {self.client_address[0]}）。", flush=True)
             self._json(403, {"error": {"type": "forbidden", "message":
-                             f"Host {host!r} is not allowed (DNS rebinding protection). Reaching Strata under this "
-                             f"name on purpose? Add it to \"allowed_hosts\" in the config (strata-<model>.json) or to "
-                             f"the STRATA_ALLOWED_HOSTS environment variable, or set an API key (\"api_key\"), which "
-                             f"turns this check off"}})
+                             f"DNS リバインディング対策のため Host {host!r} へのアクセスを拒否しました。"
+                             "TinyStrata の接続先を確認してください。信頼するホスト名はモデル設定の "
+                             "allowed_hosts または環境変数 STRATA_ALLOWED_HOSTS で指定できます。"}})
             return False
 
         def _foreign_page(self) -> bool:
@@ -6553,12 +6357,10 @@ def make_handler(svc: Service):
                 return False
             if not origin_allowed(origin, self.headers.get("Host"), svc.host_names,
                                   [*svc.trusted_origins, *svc.cors_origins]):
-                print(f"[strata] refused an API request from the web page {origin!r} (no API key; add its host to "
-                      f"\"allowed_hosts\" or its origin to \"cors_origins\" in the config)", flush=True)
+                print(f"[strata] 許可されていない接続元 {origin!r} からの API リクエストを拒否しました。", flush=True)
                 self._json(403, {"error": {"type": "forbidden", "message":
-                                 f"web pages of {origin} may not use this server without an API key; set \"api_key\", "
-                                 f"or add the page's host to \"allowed_hosts\" (or its origin to \"cors_origins\") "
-                                 f"in the config"}})
+                                 f"{origin} からの API リクエストは許可されていません。"
+                                 "接続元を確認し、信頼できる場合のみモデル設定の cors_origins に指定してください。"}})
                 return True
             if not self.headers.get("Content-Type", "").startswith("application/json"):
                 self._json(415, {"error": {"message": "send application/json"}})
@@ -6847,10 +6649,10 @@ def make_handler(svc: Service):
             if path in ("/unload", "/load") and not self._control_body():
                 return
             # JSON from Strata's own page only, as /settings: else a plain form POST from any site unloads the model
-            if path in ("/unload", "/load") and not self._own_page("the model can be loaded or unloaded"):
+            if path in ("/unload", "/load") and not self._own_page("モデルの読み込みと解放"):
                 return
             # the same for the slot files: else any site could overwrite a saved conversation or replace the live one
-            if path.startswith("/slots/") and not self._own_page("conversations can be saved or restored"):
+            if path.startswith("/slots/") and not self._own_page("会話の保存と復元"):
                 return
             if path == "/unload":                            # give the GPU back now (between requests)
                 try:
@@ -6876,7 +6678,7 @@ def make_handler(svc: Service):
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path == "/v1/model/expert-placement":
-                    if not self._own_page("expert placement can be changed"):
+                    if not self._own_page("Expert の配置変更"):
                         return
                     if getattr(svc, "backend", None) == "sycl":
                         raise ValueError("Intel UMA expert placement is unsupported")
@@ -6894,7 +6696,7 @@ def make_handler(svc: Service):
                         self._json(202 if result['operation']['switching'] else 200, result)
                     return
                 if path == "/v1/model/intel-memory-reserve":
-                    if not self._own_page("the Intel Windows memory reserve can be changed"):
+                    if not self._own_page("Intel GPU の Windows 用メモリ予約の変更"):
                         return
                     if set(req) != {"model", "gib"}:
                         raise ValueError("send a JSON object containing only model and gib")
@@ -6905,7 +6707,7 @@ def make_handler(svc: Service):
                         self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/vision":
-                    if not self._own_page("image settings can be changed"):
+                    if not self._own_page("画像設定の変更"):
                         return
                     if set(req) != {"model", "enabled"} or not isinstance(req["model"], str):
                         raise ValueError("send a JSON object with the model id and enabled")
@@ -6916,7 +6718,7 @@ def make_handler(svc: Service):
                         self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/switch":
-                    if not self._own_page("the active model can be changed"):
+                    if not self._own_page("モデルの切り替え"):
                         return
                     if set(req) != {"model"}:
                         raise ValueError("send a JSON object containing only model")
@@ -6927,7 +6729,7 @@ def make_handler(svc: Service):
                         self._json(202 if state["switching"] else 200, state)
                     return
                 if path == "/v1/model/delete":
-                    if not self._own_page("managed model files can be deleted"):
+                    if not self._own_page("管理中のモデルファイルの削除"):
                         return
                     if set(req) != {"model"}:
                         raise ValueError("send a JSON object containing only model")
@@ -6937,7 +6739,7 @@ def make_handler(svc: Service):
                         self._json(200, svc.models.delete(req["model"]))
                     return
                 if path in ("/v1/model/download", "/v1/model/download/cancel"):
-                    if not self._own_page("the fixed model can be downloaded or its download cancelled"):
+                    if not self._own_page("モデルのダウンロードと中止"):
                         return
                     if set(req) - {"model"} or (req and svc.models is None):
                         raise ValueError("send {} or a supported model name; the model source and destination are fixed")
@@ -6963,7 +6765,7 @@ def make_handler(svc: Service):
                                                          "whole conversation to POST /v1/responses", code="not_found"))
                     return
                 if path in ("/v1/load", "/v1/unload"):
-                    if not self._own_page("the model can be loaded or unloaded"):
+                    if not self._own_page("モデルの読み込みと解放"):
                         return
                     if req.get("model") not in (None, svc.model):
                         self._json(404, {"error": {"message": "model not found"}})
@@ -6989,7 +6791,7 @@ def make_handler(svc: Service):
                     self._json(200, {"status": result, **svc.v1_status()})
                     return
                 if path == "/v1/vram":                       # #533: give VRAM back to other programs, or take it
-                    if not self._own_page("the VRAM reserve can be changed"):
+                    if not self._own_page("VRAM 予約の変更"):
                         return
                     r = req.get("reserve_mib")
                     if r is not None and (isinstance(r, bool) or not isinstance(r, int) or r < 0):
@@ -7013,7 +6815,7 @@ def make_handler(svc: Service):
                 elif path == "/v1/chat/completions":
                     self._openai(req)
                 elif path == "/v1/chat/token-count":
-                    if req.get("strata_mcp") is True and svc.mcp is not None and not self._own_page("MCP tools can be used"):
+                    if req.get("strata_mcp") is True and svc.mcp is not None and not self._own_page("MCP ツールの実行"):
                         return
                     self._json(200, svc.chat_token_count(req))
                 elif path == "/v1/messages":
@@ -7087,9 +6889,7 @@ def make_handler(svc: Service):
             props.update(intel_feature_fields(svc))
             if getattr(svc.engine, "model_path", None):
                 props["model_path"] = svc.engine.model_path
-            version = getattr(svc.engine, "info", {}).get("version")
-            if version:
-                props["build_info"] = "Strata " + str(version)
+            props["build_info"] = f"TinyStrata v{PRODUCT_VERSION}"
             self._json(200, props)
 
         def _control_body(self) -> bool:
@@ -7134,8 +6934,8 @@ def make_handler(svc: Service):
                 self._json(415, {"error": {"message": "send application/json"}})
                 return False
             if self._foreign_origin():
-                self._json(403, {"error": {"message": f"{what} only from Strata's own page (or an origin in the "
-                                                      f"config's trusted_origins)"}})
+                self._json(403, {"error": {"message": f"{what}は TinyStrata の画面または "
+                                                      "trusted_origins で許可された接続元からのみ実行できます。"}})
                 return False
             return True
 
@@ -7157,14 +6957,13 @@ def make_handler(svc: Service):
             client that is no browser.  ValueError (a 400)."""
             if self._foreign_origin() and any(not src.startswith(("data:", "http://", "https://"))
                                               for src in images_of(messages)):
-                raise ValueError("a web page of another origin cannot have a file on this computer read as an "
-                                 "image: send it as a data: URL (or add the page's origin to the config's "
-                                 "trusted_origins)")
+                raise ValueError("別の接続元のページから、この PC の画像ファイルを直接読み込むことはできません。"
+                                 "画像は data: URL で送信してください。")
 
         def _settings(self):
             # They change what every client gets, so only the app's own page may set them
             body = self._body()
-            if not self._own_page("settings can be changed"):
+            if not self._own_page("設定の変更"):
                 return
             try:
                 req = json.loads(body or b"{}")
@@ -7219,7 +7018,7 @@ def make_handler(svc: Service):
             use_mcp = req.get("strata_mcp") is True and svc.mcp is not None      # Explicit per-request opt-in (serve/mcp.py).
             own = {t.get("name") for t in tools or [] if isinstance(t, dict)}   # #592: a second line of defence
             if use_mcp:
-                if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
+                if not self._own_page("MCP ツールの実行"):   # tools run with the user's rights on this PC
                     return
                 svc.mcp.wait(10)                                  # servers still starting (only right after start)
                 extra = svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
@@ -7503,7 +7302,7 @@ def make_handler(svc: Service):
 
 class Server(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second server bind a port that is already serving, and requests then land on
-    # either one (a forgotten second start of run-<model>.bat).  Without it the second start fails loudly instead.
+    # either one. Without it the second start fails loudly instead.
     allow_reuse_address = os.name != "nt"
     # socketserver listens with a backlog of 5: a burst of 30-40 clients at once got "connection reset by peer" on the
     # first ones (measured on 4 x R9700, also with one request at a time); the requests wait in the server, not the kernel
@@ -7540,11 +7339,9 @@ def warn_tight_ram(arena_mib) -> None:
         return
     left = total / 2**30 - arena_mib / 1024
     if left < 6:
-        print(f"[strata] WARNING: RAM is tight - the model's experts take {arena_mib / 1024:.1f} GB of this PC's "
-              f"{total / 2**30:.0f} GB, leaving {left:.1f} GB for everything else. "
-              + ("Linux may stop the engine in the middle of an answer. " if os.name != "nt" else
-                 "Windows will slow down (paging to disk). ")
-              + "Close other programs, or run START-HERE --setup and pick a smaller size (Q2_0 / IQ2_XS).", flush=True)
+        print(f"[strata] RAM 不足の可能性があります。搭載量 {total / 2**30:.1f} GiB に対して"
+              f"モデルの Expert が {arena_mib / 1024:.1f} GiB を使います。処理が遅くなったり停止したりする場合は、"
+              "他のアプリを閉じるか、使用メモリの少ないモデルを選択してください。", flush=True)
 
 
 def warn_budget_over_ram(args) -> str | None:
@@ -7563,9 +7360,9 @@ def warn_budget_over_ram(args) -> str | None:
         return None
     if budget <= free and budget <= total - 6:
         return None
-    msg = (f"WARNING: the RAM budget for experts is {budget:g} GiB (--resident-budget-gib), but this PC has "
-           f"{free:.0f} GiB free of {total:.0f} GiB: what does not fit goes to swap or is read from disk, which can make "
-           "decoding very slow. Lower it (setup sizes it for this PC) or remove the argument to let the engine choose.")
+    msg = (f"Expert 用の RAM 設定は {budget:g} GiB です（--resident-budget-gib）。"
+           f"搭載量 {total:.0f} GiB のうち空きは {free:.0f} GiB です。ディスクへの退避による速度低下を防ぐため、"
+           "設定値を小さくするか、この引数を外して自動設定にしてください。")
     print("[strata] " + msg, flush=True)
     return msg
 
@@ -7593,11 +7390,10 @@ def desktop_vram_note(backend, vram_free_mib, args: list, desktop: bool) -> str:
         reserve = 700
     if reserve >= DESKTOP_RESERVE_MIB:
         return ""
-    return (f"[strata] note: {vram_free_mib} MiB of VRAM free with the model loaded. If this AMD card also drives your "
-            "desktop and the desktop or apps crash after the start (the driver moves the expert cache to RAM and "
-            "the OOM killer ends the session), keep more VRAM free: ./setup.sh --vram-reserve-mib "
-            f"{DESKTOP_RESERVE_MIB} (remembered; the expert cache gets "
-            f"{(DESKTOP_RESERVE_MIB - reserve) / 1024:.1f} GB less, a few % of speed)")
+    return (f"[strata] モデル読み込み後の空き VRAM は {vram_free_mib} MiB です。"
+            "この AMD GPU を画面表示にも使用していて動作が不安定な場合は、"
+            f"run.py の起動時に --vram-reserve-mib {DESKTOP_RESERVE_MIB} を指定してください。"
+            f"Expert キャッシュに使える容量は約 {(DESKTOP_RESERVE_MIB - reserve) / 1024:.1f} GiB 減ります。")
 
 
 def lan_addresses() -> list[str]:
@@ -7667,7 +7463,7 @@ def allowed_hosts_of(value, env: str = "") -> list[str]:
         dot = x.startswith(".")
         name = host_name(x[1:] if dot else x)
         if not name:
-            raise ValueError(f"allowed_hosts: {raw!r} is not a host name like strata.example.com")
+            raise ValueError(f"allowed_hosts の {raw!r} は無効です。ホスト名を指定してください（例 api.example.com）。")
         out.append("." + name if dot else name)
     return list(dict.fromkeys(out))
 
@@ -7800,10 +7596,6 @@ def origins_of(value, key: str, wildcard: bool) -> list[str]:
     return out
 
 
-SHARED_KEYS = ("enable_thinking", "reasoning_effort", "reasoning_budget_tokens", "temperature", "top_p", "top_k", "seed", "max_tokens",
-               "experimental_speed_projection")
-
-
 def clean_shared_defaults(d, model: str | None = None) -> dict:
     """The shared inference defaults other apps get (POST /settings): only known keys, each checked; ValueError names a bad one."""
     if d is None:
@@ -7843,9 +7635,6 @@ def clean_shared_defaults(d, model: str | None = None) -> dict:
             if not number or value != int(value) or value < 0:
                 raise ValueError("reasoning_budget_tokens: a whole number of tokens (0: no budget)")
             value = int(value)
-        elif key == "experimental_speed_projection":
-            if not isinstance(value, bool):
-                raise ValueError("experimental_speed_projection: true or false")
         else:
             raise ValueError(f"unknown setting {key!r}")
         out[key] = float(value) if key in ("temperature", "top_p") else value
@@ -7885,32 +7674,18 @@ def lift_reasoning_effort_arg(cfg: dict) -> None:
           f"{cfg['reasoning_effort']!r}", flush=True)
 
 
-# #1819: llama.cpp clients call the repetition penalty and its window repeat_penalty / repeat_last_n; they are the
-# same settings as repetition_penalty / penalty_last_n (the /props answer already reports them under those names)
-SAMPLING_ALIASES = {"repeat_penalty": "repetition_penalty", "repeat_last_n": "penalty_last_n"}
-
-
 def sampling_defaults_from_config(cfg: dict) -> dict:
     """The run config's optional `sampling` block: defaults for the sampling fields a request leaves out, so
     a plain client gets configured sampling instead of greedy.  Supported: temperature, top_p, top_k, min_p,
-    presence_penalty, repetition_penalty (also written repeat_penalty), frequency_penalty, penalty_last_n (also
-    repeat_last_n), seed.  The request's own fields
+    presence_penalty, repetition_penalty, frequency_penalty, penalty_last_n, seed. The request fields
     always win - an explicit temperature=0 still means greedy, a field set to null falls back to the default.
     A bad value refuses to start the server (a typo'd config should not quietly change sampling); unknown keys
     are named at startup and ignored."""
-    from serve.model_download import reject_retired_model
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
     out = {}
     from serve.tinyconfig import (DEFAULT_SAMPLING, LFM2_SAMPLING, GEMMA4_SAMPLING, CLOVER_SAMPLING, TIEL_SAMPLING,
                                   INKLING_SAMPLING)
     from serve.model_download import is_tiel_model
     block = dict(cfg.get("sampling") or {})
-    for alias, canon in SAMPLING_ALIASES.items():      # #1819: llama.cpp's names for the same two fields
-        if block.get(alias) is not None:
-            if block.get(canon) is not None:
-                raise SystemExit(f"[strata] config sampling: both {alias!r} and {canon!r} are set; they are the same "
-                                 f"setting, keep one")
-            block[canon] = block.pop(alias)
     defaults = {"lfm2moe": LFM2_SAMPLING, "gemma4": GEMMA4_SAMPLING,
                 "clover_moe": CLOVER_SAMPLING, "inkling2_loop": INKLING_SAMPLING,
                 qwen4.ARCH: qwen4.THINKING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING)
@@ -7958,57 +7733,9 @@ def sampling_defaults_from_config(cfg: dict) -> dict:
             if not number or value != int(value) or value <= 0:
                 raise SystemExit(f"[strata] config sampling.seed={value!r}: expected a positive integer")
             out[key] = int(value)
-        elif key == "experimental_speed_projection":
-            if not isinstance(value, bool):
-                raise SystemExit(f"[strata] config sampling.experimental_speed_projection={value!r}: expected true or "
-                                 "false (the default for requests that leave it out, when the engine has the vector)")
-            out[key] = value
         else:
             print(f"[strata] config sampling.{key}={value!r}: unknown key, ignored", flush=True)
     return out
-
-
-def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: list[str], lazy: bool):
-    """Opt-in data-parallel replicas (serve/replicas.py): one StrataEngine per card group, each with its own cards, log
-    and CPU cores, started together; the ReplicaEngine in front spreads the requests."""
-    from serve import replicas as rp
-    n = len(groups)
-    cpus = rp.cpu_sets(n, cfg.get("replica_cpus") is not False)
-    print(f"[strata] {n} replicas on the cards {' | '.join(','.join(map(str, g)) for g in groups)}"
-          f"{' (own CPU cores each)' if cpus else ''}: requests go to the least busy one, a conversation back to its own",
-          flush=True)
-    engines: list = [None] * n
-    errors: list = []
-
-    def one(i: int):
-        rc = rp.replica_cfg(cfg, i, groups[i])
-        try:
-            engines[i] = StrataEngine(exe, engine_args(rc) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
-                                      env=child_env(rc), lazy=lazy, cpus=cpus[i] if cpus else None)
-        except BaseException as e:        # noqa: BLE001
-            errors.append((i, e))
-    rc0 = rp.replica_cfg(cfg, 0, groups[0])
-    warn_budget_over_ram(engine_args(rc0) if "args" in rc0 else [])
-    if os.environ.get("STRATA_REPLICA_START", "") == "serial":
-        for i in range(n):
-            one(i)
-    else:
-        ts = [threading.Thread(target=one, args=(i,)) for i in range(n)]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
-    if errors:
-        for e in engines:
-            if e is not None:
-                try:
-                    e.close()
-                except Exception:        # noqa: BLE001
-                    pass
-        i, e = errors[0]
-        raise SystemExit(f"[strata] replica {i} did not start: {e}")
-    load = int(cfg.get("replica_load_tokens") or rp.LOAD_TOKENS)
-    return rp.ReplicaEngine(engines, load_tokens=load)
 
 
 def check_request_sampling(req) -> None:
@@ -8060,8 +7787,7 @@ FAMILY_MODEL_NAMES = {"qwen35moe": "qwen3.6-35b-a3b", "lfm2moe": "lfm2.5-24b-a2b
 
 def default_model_name(cfg: dict) -> str:
     """The configured API name, or TinyStrata's Qwen3.6 model name."""
-    from serve.model_download import is_tiel_model, reject_retired_model
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    from serve.model_download import is_tiel_model
     if is_tiel_model(cfg.get("model_name")):
         return "tiel-coder-35b-a3b"
     return cfg.get("model_name") or FAMILY_MODEL_NAMES.get(cfg.get("arch", "qwen35moe"), FAMILY_MODEL_NAMES["qwen35moe"])
@@ -8185,12 +7911,14 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                 raise ValueError("the Qwen4 model bundle is incomplete; retry model preparation")
         exe = resolve_executable(updated)
         if exe is None or not Path(exe).is_file():
-            raise ValueError("the model is downloaded, but the native executable is missing; build TinyStrata "
-                             "and configure it with run.py --exe PATH, then retry")
+            raise ValueError("モデルはダウンロード済みですが、推論エンジンが見つかりません。"
+                             "TinyStrata の配布ファイルを確認してください。"
+                             "自分でビルドした場合は run.py の --exe で実行ファイルを指定できます。")
         want_vision = updated.get("arch") != "lfm2moe" and updated.get("vision_mode") != "no"
         if want_vision and not (updated.get("vision") or updated.get("inkling_vision")):
-            raise ValueError("the model and projector are verified, but tinystrata-vision is missing; "
-                             "reinstall or build the image encoder, then retry")
+            raise ValueError("モデルと画像用プロジェクターは確認済みですが、tinystrata-vision が見つかりません。"
+                             "画像エンコーダーの配置を確認してください。"
+                             "自分でビルドした場合は run.py の --vision-exe で指定できます。")
         tpath = Path(updated["tokenizer"])
         tokenizer = model_tokenizer(tpath)
         template = ChatTemplate(tpath / "chat_template.jinja", clover_vision=want_vision and clover_vision_enabled(updated))
@@ -8243,7 +7971,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                 if configured(updated):
                     validate_actual(candidate.info, resolution(updated)["resolved_mtp"])
                 if image_candidate is not None and candidate.info.get("vision") != 1:
-                    raise ValueError("the native engine does not support image embeddings; rebuild TinyStrata")
+                    raise ValueError("この推論エンジンは画像入力に対応していません。画像対応版の TinyStrata を使用してください。")
                 with svc.install_lock:
                     if svc.stopping.is_set() or getattr(owned_download, "closed", False):
                         raise RuntimeError("the API stopped while the model was loading")
@@ -8357,7 +8085,7 @@ def main() -> int:
 
     configure_utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", choices=["mock", "tinystrata", "strata"], default="mock")
+    ap.add_argument("--engine", choices=["mock", "tinystrata"], default="mock")
     ap.add_argument("--config", help="engine config (JSON: exe, args, cwd, tokenizer, model_name)")
     ap.add_argument("--host", default=None,
                     help="the address to listen on: 127.0.0.1 = this PC only (the default), 0.0.0.0 = also other devices "
@@ -8366,8 +8094,7 @@ def main() -> int:
                     help="the mock engine's answer (default: a short greeting); given more than once, requests get "
                          "them in turn and the last one repeats")
     ap.add_argument("--port", type=int, default=8095)
-    ap.add_argument("--gpu", help="the GPU to run on, as nvidia-smi numbers them, or several for a layer split "
-                                  "(\"0,2\"; also \"gpu\" in the config)")
+    ap.add_argument("--gpu", type=int, help="one GPU index in the selected backend's device list")
     ap.add_argument("--tokenizer", default=str(ROOT / "pack/full/tokenizer"),
                     help="pack tokenizer directory (falls back to a byte tokenizer if absent)")
     ap.add_argument("--fit-max-tokens", action="store_true",
@@ -8392,25 +8119,19 @@ def main() -> int:
     ap.add_argument("--slot-save-path", default=None, metavar="DIR",
                     help="enable POST /slots/0?action=save|restore {\"filename\": NAME} (llama-server's API): the "
                          "conversation the engine holds, to or from DIR/NAME (also \"slot_save_path\" in the config)")
-    ap.add_argument("--replicas", type=int, default=None, metavar="N",
-                    help="data-parallel replicas (opt-in): cut the \"gpu\" list into N equal groups and run one engine on "
-                         "each, requests spread over them (also \"replicas\" in the config: a number, or "
-                         "[{\"gpus\": [0, 1]}, {\"gpus\": [2, 3]}])")
     a = ap.parse_args()
+    if a.engine == "tinystrata" and not a.config:
+        ap.error("--engine tinystrata needs --config")
     from serve.install_guard import assert_installation_ready
     try:
         assert_installation_ready(a.config)
     except ValueError as error:
         ap.error(str(error))
-    if a.engine == "tinystrata":
-        a.engine = "strata"  # keep the upstream engine adapter and protocol
     cfg = json.loads(Path(a.config).read_text(encoding="utf-8-sig")) if a.config else {}   # Notepad adds a BOM
-    from serve.tinyconfig import migrate_image_generation_settings
-    cfg, image_generation_retired = migrate_image_generation_settings(cfg)
 
     runtime_config_changed = False
-    settings_migrated = bool(image_generation_retired and a.config)
-    if a.engine == "strata" and a.config and cfg.get("arch") == "inkling2_loop":
+    settings_migrated = False
+    if a.engine == "tinystrata" and a.config and cfg.get("arch") == "inkling2_loop":
         from serve.model_setup import installed_model_path, migrate_managed_model, prepare_installed_model
         original = cfg
         cfg = migrate_managed_model(cfg, a.config)
@@ -8425,14 +8146,14 @@ def main() -> int:
                 except ValueError as error:
                     ap.error(str(error))
         runtime_config_changed = cfg != original
-    if a.engine == "strata" and cfg.get("backend") == "hip":
+    if a.engine == "tinystrata" and cfg.get("backend") == "hip":
         from serve.hip_runtime import migrate_installed_runtime
         migrated_runtime = migrate_installed_runtime(cfg, a.config)
         if migrated_runtime is not cfg:
             cfg = migrated_runtime
             runtime_config_changed = True
 
-    if (a.engine == "strata" and a.config and cfg.get("arch") == qwen4.ARCH and
+    if (a.engine == "tinystrata" and a.config and cfg.get("arch") == qwen4.ARCH and
             qwen4.managed_mtp(cfg) and
             qwen4.mtp_pack(cfg, allow_uninstalled=True) is None):
         from serve.model_setup import (installed_model_path, model_path, prepare_installed_model,
@@ -8449,7 +8170,7 @@ def main() -> int:
             cfg.pop("tokenizer", None)
         runtime_config_changed = True
 
-    if a.engine == "strata" and cfg.get("backend") == "sycl":
+    if a.engine == "tinystrata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
         from serve.model_setup import installed_model_path, intel_managed_primary
         try:
@@ -8460,29 +8181,29 @@ def main() -> int:
         except ValueError as error:
             ap.error(str(error))
     lift_reasoning_effort_arg(cfg)
-    bootstrap = a.engine == "strata" and cfg.get("model_bootstrap") is True
-    if a.engine == "strata":
+    bootstrap = a.engine == "tinystrata" and cfg.get("model_bootstrap") is True
+    if a.engine == "tinystrata":
         from serve.tinyconfig import migrate_settings, validate
         try:
             cfg, migrated = migrate_settings(cfg)
             from serve.backend import configure_backend
             cfg = configure_backend(cfg)
             validate(cfg, allow_uninstalled=bootstrap)
-            settings_migrated = bool((migrated or image_generation_retired) and a.config)
+            settings_migrated = bool(migrated and a.config)
         except ValueError as e:
             ap.error(str(e))
-    if a.replicas is not None:
-        cfg["replicas"] = a.replicas
     if a.gpu is not None:
-        cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
+        cfg["gpu"] = int(a.gpu)
+        if cfg["gpu"] < 0:
+            ap.error("--gpu requires a non-negative device index")
         cfg.pop("hip_ordinal", None)
-    if a.engine == "strata" and cfg.get("arch") == qwen4.ARCH:
+    if a.engine == "tinystrata" and cfg.get("arch") == qwen4.ARCH:
         from serve.model_setup import resolve_executable
         try:
             qwen4.validate_runtime(cfg, resolve_executable(cfg))
         except ValueError as error:
             ap.error(str(error))
-    if a.engine == "strata" and cfg.get("backend") == "sycl":
+    if a.engine == "tinystrata" and cfg.get("backend") == "sycl":
         from serve.intel_backend import validate_config
         candidate = dict(cfg)
         if a.min_free_vram_mib is not None:
@@ -8500,13 +8221,11 @@ def main() -> int:
         Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
     except OSError as e:
         ap.error(listen_problem(a.host, a.port, e))
-    if a.engine == "strata" and (a.replicas is not None or len(gpu_list(cfg)) > 1):
-        ap.error("TinyStrata currently supports one GPU and one resident engine")
     if cfg.get("tokenizer"):
         a.tokenizer = cfg["tokenizer"]
     tok = ByteTokenizer()
     tpath = Path(a.tokenizer)
-    if a.engine == "strata" and not bootstrap and not (tpath / "vocab.json").exists():
+    if a.engine == "tinystrata" and not bootstrap and not (tpath / "vocab.json").exists():
         ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run run.py --model MODEL.gguf")
     if (tpath / "vocab.json").exists():
         tok = model_tokenizer(tpath)
@@ -8521,14 +8240,12 @@ def main() -> int:
                   "other settings were retained and the earlier config was backed up.", flush=True)
 
     if bootstrap:
-        effort_end, groups = None, []
+        effort_end = None
         engine, vision = UnavailableEngine(), None
         sampling_defaults = sampling_defaults_from_config(cfg)
         print("[tinystrata] model not ready; the API starts now. POST /v1/model/download installs the fixed model.",
               flush=True)
-    elif a.engine == "strata":
-        if not cfg:
-            ap.error("--engine strata needs --config")
+    elif a.engine == "tinystrata":
         vision = None
         env = child_env(cfg)
         if cfg.get("backend") == "sycl":
@@ -8556,15 +8273,6 @@ def main() -> int:
         print("model unloaded; the first request loads it ..." if lazy else
               "loading the model (the first start takes a minute or two) ...", flush=True)
         warn_budget_over_ram(engine_args(cfg) if "args" in cfg else [])      # #1080
-        if layer_split_of(cfg):
-            try:
-                split = layer_split_value(cfg)          # #644: before the (minutes-long) start
-            except ValueError as e:
-                raise SystemExit(f"[strata] config {e}")
-            print(f"[strata] layer split across GPUs {gpu_list(cfg)} ({split})", flush=True)
-        elif len(gpu_list(cfg)) > 1:
-            print(f"[strata] GPUs {gpu_list(cfg)}: the later card(s) serve as the peer expert tier (--peer-device)",
-                  flush=True)
         # a relative "exe" is the config's cwd's: Windows' CreateProcess resolves "engine/strata.exe" against nothing
         # it is told about (WinError 2), so it is made absolute here
         exe = cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
@@ -8576,27 +8284,16 @@ def main() -> int:
             effort_end = effort_end_args(cfg, exe, tok)  # #458
         except ValueError as e:
             raise SystemExit(f"[strata] config {e}")
-        if cfg.get("backend") == "sycl":
-            groups = []
-        else:
-            from serve import replicas as rp
-            try:
-                groups = rp.gpu_groups(cfg)
-            except rp.ReplicaConfigError as e:
-                raise SystemExit(f"[strata] config {e}")
-        if groups:
-            engine = start_replicas(cfg, groups, exe, effort_end or [], lazy)
-        else:
-            engine = StrataEngine(exe, engine_args(cfg) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
-                                  env=env, lazy=lazy)
+        engine = StrataEngine(exe, engine_args(cfg) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
+                              env=env, lazy=lazy)
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
         if vision is not None and not lazy and engine.info.get("vision") != 1:
             engine.close()
             vision.shutdown()
-            raise SystemExit("[tinystrata] the native engine does not support image embeddings; rebuild TinyStrata")
+            raise SystemExit("[tinystrata] この推論エンジンは画像入力に対応していません。画像対応版の TinyStrata を使用してください。")
         warn_tight_ram(engine.info.get("arena_mib"))
         note = desktop_vram_note(cfg.get("backend"), engine.info.get("vram_free_mib"), engine.spawn[1],
-                                 linux_desktop()) if not groups and cfg.get("backend") != "sycl" else None
+                                 linux_desktop()) if cfg.get("backend") != "sycl" else None
         if note:                                        # #560 #516: account for desktop VRAM use
             print(note, flush=True)
     else:
@@ -8605,7 +8302,7 @@ def main() -> int:
             "Thinking about it.</think>\n\nHello from the mock engine."]), None, {}
     # the model's own chat template (exported with its tokenizer), else the original model's
     tpl = tpath / "chat_template.jinja"
-    if a.engine == "strata" and not bootstrap and not tpl.is_file():
+    if a.engine == "tinystrata" and not bootstrap and not tpl.is_file():
         engine.close()
         ap.error("The model chat template is missing; run run.py --model MODEL.gguf again")
     svc = Service(engine, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja",
@@ -8719,11 +8416,8 @@ def main() -> int:
         raise SystemExit("[strata] config \"reasoning_loop_recovery\" must be false, \"stop\" or \"recover\", "
                          f"not {recovery!r}")
     svc.reasoning_loop_recovery = recovery
-    svc.gpu_index = (gpu_list(cfg) or [0])[0]           # Metrics sample the card running the engine.
-    svc.gpu_indices = gpu_list(cfg)                     # ... or every card of a layer split (issue #112)
-    if a.engine == "strata" and groups:                 # replicas: every card of every group
-        svc.gpu_indices = [c for g in groups for c in g]
-        svc.gpu_index = svc.gpu_indices[0]
+    svc.gpu_indices = gpu_list(cfg)
+    svc.gpu_index = (svc.gpu_indices or [0])[0]
     svc.backend = cfg.get("backend")                    # "hip": the AMD cards' readings come from sysfs (#301)
     svc.telemetry_env = child_env(cfg) if svc.backend == "hip" and os.name == "nt" else None
     if a.config:                                        # the shared inference defaults shared with other apps, from last time
@@ -8742,7 +8436,7 @@ def main() -> int:
               f"{', '.join(hub.servers)}", flush=True)
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
-    if a.engine == "strata" and a.config:
+    if a.engine == "tinystrata" and a.config:
         configure_model_downloads(svc, cfg, a.config)
         svc.models = ModelSwitcher(svc, cfg, a.config, sys.modules[__name__])
     httpd = serve(svc, host=a.host, port=a.port)
@@ -8765,7 +8459,7 @@ def main() -> int:
                   "to the config (clients send it as their API key)", flush=True)
         if os.name == "nt":
             print("       nothing arrives? Windows Firewall blocks it until allowed: accept its prompt for Python, or run "
-                  "in an admin PowerShell:\n         New-NetFirewallRule -DisplayName \"Strata " + str(a.port) + "\" "
+                  "in an admin PowerShell:\n         New-NetFirewallRule -DisplayName \"TinyStrata " + str(a.port) + "\" "
                   "-Direction Inbound -Protocol TCP -LocalPort " + str(a.port) + " -Action Allow -Profile Private\n"
                   "       (and set this network to Private in Windows' network settings)", flush=True)
     # #96: docker stop sends SIGTERM, which Python ignores by default, so the container's PID 1 would be killed after

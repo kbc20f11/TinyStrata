@@ -2,7 +2,7 @@
 // values as the fallback for models the user has not customized yet.
 (function (root) {
   "use strict";
-  const localKeys = ["temperature", "top_p", "top_k", "samplingMode", "thinkingBudget", "max", "seed", "esp"];
+  const localKeys = ["temperature", "top_p", "top_k", "samplingMode", "thinkingBudget", "max", "seed"];
   function pick(source, keys) {
     return Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
   }
@@ -12,7 +12,9 @@
     const inherited = pick(base, localKeys);
     let common = pick(base, commonKeys);
     let thinkingByModel = {...base.thinkingByModel};
-    let modelPreferences = {...base.modelPreferences};
+    // Keep only editable sampling fields, including when re-saving an older profile.
+    let modelPreferences = Object.fromEntries(Object.entries(base.modelPreferences || {})
+      .map(([id, profile]) => [id, pick(profile || {}, localKeys)]));
     const valid = id => typeof id === "string" && id.trim() && id !== "strata";
     function forModel(id) {
       const profile = valid(id) && Object.hasOwn(modelPreferences, id) ? modelPreferences[id] : null;

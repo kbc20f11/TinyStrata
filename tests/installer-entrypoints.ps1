@@ -98,9 +98,6 @@ foreach ($header in @($entrypointCoreHeader, $entrypointUiHeader)) {
         $result = Invoke-EntrypointHeader -Header $header -Invocation Call -Arguments @{ ModelFamily = $family; CheckOnly = $true }
         Assert-Entrypoint ($result.Reached -and $result.ModelFamily -eq $family) 'Tiel family and alias bind in both installers'
     }
-    foreach ($family in @('gpt-oss', 'gptoss', 'gpt-oss-20b')) {
-        Assert-EntrypointThrows { Invoke-EntrypointHeader -Header $header -Invocation Call -Arguments @{ ModelFamily = $family } } 'retired model cannot bind either installer entrypoint'
-    }
     foreach ($invalid in @(@{ Backend = 'vulkan' }, @{ ModelFamily = 'other' }, @{ Port = 65536 }, @{ UiPort = 0 })) {
         Assert-EntrypointThrows { Invoke-EntrypointHeader -Header $header -Invocation Call -Arguments $invalid } 'other ValidateSet/Range rejects invalid explicit input'
     }
@@ -335,9 +332,7 @@ foreach ($family in @('tiel', 'tiel-coder')) {
     Assert-Entrypoint ($selected.Name -eq 'tiel' -and $selected.ConfigFile -eq 'config-tiel-coder.json' -and $selected.StateFile -eq 'server-state-tiel-coder.json') 'Tiel installer has independent config and state'
     Assert-Entrypoint ($selected.NativeFile -eq 'tinystrata.exe' -and $selected.Port -eq 18084) 'Tiel reuses the Qwen engine with a separate standalone port'
 }
-foreach ($family in @('gpt-oss', 'gptoss')) {
-    Assert-EntrypointThrows { Get-TinyStrataModelFamily -Name $family } 'retired model cannot resolve an installer profile'
-}
+Assert-EntrypointThrows { Get-TinyStrataModelFamily -Name 'unknown' } 'unsupported model cannot resolve an installer profile'
 $readinessFunction = $readinessAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-TinyStrataInferenceReady' }, $true)
 if (-not $readinessFunction) { throw 'Installer readiness helper is missing.' }
 Invoke-Expression $readinessFunction.Extent.Text
@@ -352,14 +347,6 @@ foreach ($arch in @('clover_moe', 'lfm2moe')) {
 Assert-Entrypoint (-not (Test-TinyStrataInferenceReady ([pscustomobject]@{ loaded = $false; images = $true }) ([pscustomobject]@{ arch = 'clover_moe'; vision_mode = 'gpu' }))) 'Clover readiness still requires loaded language engine'
 
 # Parse only the compiler-version predicates; never execute nvcc or install.
-# The retired model must not add its dedicated HIP compilation option.
-# No native configure, compiler, SDK or GPU is invoked.
-$mxfp4Configure = @($readinessAst.FindAll({ param($node)
-    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-    $node.Left.Extent.Text -eq '$configure' -and $node.Right.Extent.Text -match 'STRATA_HIP_MXFP4_MMQ'
-}, $true))
-Assert-Entrypoint ($mxfp4Configure.Count -eq 0) 'installer does not configure the retired HIP MXFP4 implementation'
-
 foreach ($name in @('Get-TinyStrataCudaCompilerVersion', 'Test-TinyStrataCudaCompilerVersion')) {
     $versionFunction = $readinessAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $versionFunction) { throw "Installer CUDA version helper is missing: $name" }

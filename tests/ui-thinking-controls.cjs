@@ -42,7 +42,7 @@ function fixture(saved={thinking:'high'}){
  const ctx={console,StrataModelLibrary:{describe:id=>({name:id})},document:{createElement:tag=>new Element(tag)},$:element,
   health:{status:'ok',model:ids[0]},modelNames:{},modelCatalog:[],modelSwitching:false,sharedSaving:false,
   tr:(_key,fallback)=>fallback,store:{get:key=>key==='sampling'?plain(saved):{},set:(key,value)=>{storage[key]=plain(value);return true;}},
-  outputs(){},projectionLoaded:()=>false,sharedOn:false,resourceOperation:null,toast(){},
+  outputs(){},sharedOn:false,resourceOperation:null,toast(){},
   saveGlobalTools:async()=>assert.fail('per-model settings must not write global tool preferences'),
   loadShared:async()=>{},saveShared:async()=>{}};
  vm.createContext(ctx);vm.runInContext(library,ctx);vm.runInContext(preferences,ctx);
@@ -175,7 +175,7 @@ async function main(){
  const locale=JSON.parse(fs.readFileSync(path.join(web,'locales/ja.json'),'utf8'));
  for(const key of ['thinking.on','thinking.alwaysOn','thinking.high','drawer.thinkingBudget','drawer.thinkingBudgetDefault',
     'drawer.thinkingBudgetNote'])ok(typeof locale[key]==='string'&&locale[key].length>0,'localized concise thinking labels');
- const retired=T.migrate({thinkingByModel:{'gpt-oss-20b':'high',[ids[4]]:'xhigh'},seed:'123'});
+ const retired=T.migrate({thinkingByModel:{'unknown-model':'high',[ids[4]]:'xhigh'},seed:'123'});
  equal(retired,{thinkingByModel:{[ids[4]]:'xhigh'},seed:'123'},'retired model preference is dropped without changing supported preferences');
  const g=fixture(),shown=x=>['s-temp','s-topp','s-topk'].map(id=>+x.element(id).value);
  for(const id of ids){
@@ -198,10 +198,10 @@ async function main(){
  legacy.model(ids[2]);legacy.ctx.openDrawer(true);
  equal(shown(legacy),[.85,.8,37],'resetting Qwen preserves the old shared values as the initial Gemma preferences');
  legacy.element('s-thinking-budget').value='4096';legacy.element('s-max').value='12345';
- legacy.element('s-temp').value='.42';legacy.element('s-esp').setAttribute('aria-checked','false');
+ legacy.element('s-temp').value='.42';
  await legacy.element('s-apply').onclick();
  const profiles=plain(legacy.storage.sampling.modelPreferences);
- equal(profiles[ids[2]],{samplingMode:'custom',temperature:.42,top_p:.8,top_k:37,thinkingBudget:4096,max:'12345',seed:'123',esp:false},
+ equal(profiles[ids[2]],{samplingMode:'custom',temperature:.42,top_p:.8,top_k:37,thinkingBudget:4096,max:'12345',seed:'123'},
   'Apply scopes all generation preferences to Gemma');
  legacy.ctx.openDrawer(true);legacy.element('s-thinking-budget').value='57';
  legacy.model(ids[0]);

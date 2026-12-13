@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from serve import config, qwen4_runtime as qwen4
-from serve.model_download import reject_retired_model
+from serve.tinyconfig import configured_architecture
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENIZER_FILES = ("vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja")
@@ -37,17 +37,16 @@ def model_architecture(path: str | Path) -> str:
     from serve.gguf_reader import GGUFFile
     from serve.tinyconfig import MODEL_NAMES
     arch = GGUFFile(Path(path)).metadata.get("general.architecture")
-    reject_retired_model(arch)
     if arch == "inkling2":
         arch = "inkling2_loop"
-    if arch not in MODEL_NAMES:
+    if not isinstance(arch, str) or arch not in MODEL_NAMES:
         raise ValueError(f"Unsupported GGUF model architecture: {arch}")
     return arch
 
 
 def shared_library_dirs(cfg: dict) -> dict:
     """Reuse a matching installed GPU runtime for another model config."""
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    configured_architecture(cfg)
     if cfg.get("backend") == "sycl":
         # The staged executable owns its runtime; Intel must never borrow CUDA
         # or HIP directories from another model's saved configuration.
@@ -197,7 +196,7 @@ def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
 
 def resolve_executable(cfg: dict) -> Path | None:
     """Resolve an existing engine, also finding a build made after API startup."""
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    configured_architecture(cfg)
     from serve.backend import executable_backend
     def usable(path: Path) -> bool:
         if not path.is_file():
@@ -646,24 +645,23 @@ def _migrate_managed_artifact(cfg: dict, config_path: str | Path, legacy: tuple[
 
 def configure_download(cfg: dict, config_path: str | Path) -> dict:
     """Choose the managed destination locally, never from an HTTP request."""
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
     from serve.model_download import manifest_for_arch
 
     args = cfg.get("args", [])
     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         raise ValueError("args must be a list of engine argument strings")
+    artifact = manifest_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name"))
     cfg = migrate_managed_model(cfg, config_path)
     args = cfg["args"] if "args" in cfg else []
     new = {**cfg, "args": list(args)}
     directory = Path(config_path).expanduser().resolve().parent / "model-files"
     new["download_dir"] = str(directory)
     if "--model" not in new["args"]:
-        artifact = manifest_for_arch(cfg.get("arch", "qwen35moe"), cfg.get("model_name"))
         new["args"].extend(("--model", str(directory / artifact.filename)))
         if cfg.get("arch") in ("clover_moe", "inkling2_loop", "qwen4exp"):
             new["model_source"] = "managed"
     elif cfg.get("arch") == qwen4.ARCH and "model_source" not in new:
-        if model_path(new) == directory / manifest_for_arch(qwen4.ARCH).filename:
+        if model_path(new) == directory / artifact.filename:
             new["model_source"] = "managed"
     return new
 
@@ -675,7 +673,6 @@ def _extract_tokenizer(model: Path, cache: Path) -> None:
     from serve.tinyconfig import MODEL_NAMES
 
     md = GGUFFile(model).metadata
-    reject_retired_model(md.get("general.architecture"))
     if md.get("general.architecture") not in (*MODEL_NAMES, "inkling2"):
         raise ValueError(f"Unsupported GGUF model architecture: {md.get('general.architecture')}")
     if not md.get("tokenizer.chat_template"):

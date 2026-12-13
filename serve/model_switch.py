@@ -173,11 +173,6 @@ class ModelSwitcher:
             return
         if not isinstance(name, str):
             raise ValueError('model must be a string')
-        from serve.model_download import reject_retired_model
-        try:
-            reject_retired_model(model_name=name)
-        except ValueError as error:
-            raise ModelControlError(404, str(error)) from None
         with self._lock:
             try:
                 target = self.profiles.get(name).id

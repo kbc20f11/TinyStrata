@@ -835,7 +835,6 @@ html[data-theme="light"] .model-download-dialog::backdrop { background: rgba(23,
   .st-header__brand { margin-right: auto; }
   #pill { max-width: 130px; font-size: 9px; }
   #unload-btn { height: 28px; min-height: 28px; }
-  #theme-btn { width: 28px; height: 28px; min-height: 28px; }
   .chat { padding: 24px 18px; gap: 29px; }
   .st-msg--user { max-width: 92%; }
   .st-msg--user .st-bubble { padding: 12px 15px; }

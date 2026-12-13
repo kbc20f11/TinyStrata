@@ -168,7 +168,7 @@ try {
     $tokens=$null; $parseErrors=$null
     $installerAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repository 'install.ps1'), [ref]$tokens, [ref]$parseErrors)
     Assert-Intel ($parseErrors.Count -eq 0) 'installer parses under PowerShell 5.1'
-    foreach ($name in @('Invoke-TinyStrataInstaller','Get-TinyStrataBackend','Get-TinyStrataConfig','Get-TinyStrataModelFamily',
+    foreach ($name in @('Invoke-TinyStrataInstaller','Get-TinyStrataRunningApiProfiles','Get-TinyStrataBackend','Get-TinyStrataConfig','Get-TinyStrataModelFamily',
         'Enter-TinyStrataInstallationGuard','Exit-TinyStrataInstallationGuard','Remove-TinyStrataNativeGeneration','Initialize-TinyStrataShellLink','Initialize-TinyStrataDesktopShortcut',
         'Assert-TinyStrataIntelCapabilities','Assert-TinyStrataIntelManagedDeviceSelection','Test-TinyStrataIntelRuntimeCurrent','Get-TinyStrataIntelRuntimeSelection','Select-TinyStrataBackend','Test-TinyStrataInteractiveConsole','Get-VerifiedDownload')) {
         $definition = $installerAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
@@ -330,10 +330,10 @@ function Invoke-TinyStrataInstaller {
 }
 '@
     $entry=[scriptblock]::Create($header + "`n" + $familyDefinition + "`n" + $capture + "`n" + $tail)
-    $freshEntry=& $entry -SourceDir $shortcutSource -WorkDir $shortcutWork -Backend sycl -WithUI -IntelRuntimeDirectory $stage
+    $freshEntry=& $entry -SourceRevision ('a' * 40) -SourceDir $shortcutSource -WorkDir $shortcutWork -Backend sycl -WithUI -IntelRuntimeDirectory $stage
     Assert-Intel ($freshEntry.UiPort -eq 3005 -and $freshEntry.Family -eq 'qwen36' -and $freshEntry.IntelRuntimeDirectory -eq $stage) 'Intel entrypoint forwards stage/profile and isolated fresh UI default'
     Write-IntelFixture $shortcutWork 'runtime\ui-sycl\settings.json' '{"model_family":"qwen36","port":3017}'
-    $repeatEntry=& $entry -SourceDir $shortcutSource -WorkDir $shortcutWork -Backend sycl -WithUI
+    $repeatEntry=& $entry -SourceRevision ('a' * 40) -SourceDir $shortcutSource -WorkDir $shortcutWork -Backend sycl -WithUI
     Assert-Intel ($repeatEntry.UiPort -eq 3017 -and $repeatEntry.IntelProfile -eq 'b390-qwen36') 'Intel entrypoint preserves its custom saved UI port'
     function Test-TinyStrataSource { param($Directory) return $true }
     foreach($family in @('gemma4','lfm2','clover')) {
@@ -346,6 +346,7 @@ function Invoke-TinyStrataInstaller {
     function Get-TinyStrataSavedProcess { param($StatePath,$ConfigPath,$SourcePath,$ApiPort) return $null }
     function Get-NetTCPConnection { param($LocalPort,$State,$ErrorAction) return @() }
     function Assert-TinyStrataInstallationIdle { param($SourceRoot,$WorkRoot) }
+    function Stop-TinyStrataOwnedServicesForUpdate { return $null }
     function Initialize-TinyStrataPython { param($WorkRoot,$SourceRoot,$CacheRoot,$Transaction) return 'Invoke-IntelFixturePython' }
     function Complete-TinyStrataPythonTransaction { param($Transaction,[switch]$Rollback) }
     function Restore-TinyStrataSource { param($Change) }
@@ -466,7 +467,7 @@ exec(compile(Path(code_path).read_text(encoding="utf-8-sig"), "shipping-installe
         $caught=$false
         $runtimeArgs=if($fromPackage){@{BuildAgain=$true}}else{@{IntelRuntimeDirectory=$stage}}
         try { Invoke-TinyStrataInstaller -SourceDirectory $source -WorkingDirectory $work -Backend sycl -Family $family -DoNotStart $true -DoNotDownload $true @runtimeArgs }
-        catch { if (-not $fail) { throw }; $caught=$true }
+        catch { if (-not $fail -or ($scenario -ne 'package-bad-sha' -and -not $script:probeCallCount)) { throw }; $caught=$true }
         Assert-Intel ($caught -eq $fail) 'configure failure rolls back, successful configure commits'
         Assert-Intel ($script:probeCallCount -eq $(if($scenario -eq 'package-bad-sha'){0}else{1})) 'only verified copied executable reaches native metadata/device inspection'
         if ($scenario -notin @('configure-fail','success','tiel-success','package-success')) {
@@ -633,6 +634,7 @@ class IntelLauncherFixtures(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.source = Path(self.temp.name) / 'source'
         self.source.mkdir()
+        for filename in ("requirements.txt", "run.py"): (self.source/filename).touch()
         self.work = Path(self.temp.name) / 'custom-work'
         self.normal = self.work / 'runtime' / 'ui'
         self.normal.mkdir(parents=True)
@@ -659,10 +661,11 @@ class IntelLauncherFixtures(unittest.TestCase):
         with mock.patch.object(launch,'port_occupied',return_value=True), mock.patch.object(launch,'request_json',return_value=health), mock.patch.object(self.launcher,'spawn') as spawn:
             self.launcher.ensure_api(no_start=True)
             spawn.assert_not_called()
-        for field, value in [('backend','cuda'),('backend','hip'),('intel_profile','generic'),('experimental',False),('model','gemma-4-26b-a4b-it')]:
+        for field, value in [('backend','cuda'),('backend','hip'),('intel_profile','generic'),('experimental',None),('model','gemma-4-26b-a4b-it')]:
             with self.subTest(field=field,value=value), mock.patch.object(launch,'port_occupied',return_value=True), mock.patch.object(launch,'request_json',return_value={**health,field:value}), mock.patch.object(self.launcher,'spawn') as spawn, self.assertRaises(RuntimeError):
                 self.launcher.ensure_api(no_start=True)
                 spawn.assert_not_called()
+        self.assertTrue(self.launcher.selected_api_identity({**health,'experimental':False}))
         self.assertFalse(self.launcher.selected_api_identity({k:v for k,v in health.items() if k!='backend'}))
 
     def test_preparation_and_state_use_selected_config(self):
@@ -682,7 +685,7 @@ class IntelLauncherFixtures(unittest.TestCase):
         self.assertFalse((self.launcher.runtime/'server-state.json').exists())
 
     def test_unsupported_family_is_rejected(self):
-        for family in ('gemma4','clover','tiel','lfm2','gpt-oss'):
+        for family in ('gemma4','clover','tiel','lfm2','unknown'):
             self.args.model_family=family
             with self.subTest(family=family), self.assertRaises(ValueError):
                 launch.Launcher(self.args,self.source,self.work)
@@ -726,7 +729,7 @@ class IntelLauncherFixtures(unittest.TestCase):
         self.assertEqual((normal.api_port,normal.port),(18080,3000))
         self.assertTrue(normal.selected_api_identity({'status':'ok','service':'strata','model':'gemma-4-26b-a4b-it'}))
 
-    def test_cuda_hip_update_refuses_intel_api_before_profile_mapping_or_unload(self):
+    def test_update_refuses_unverified_intel_api_before_profile_mapping_or_unload(self):
         runtime=self.work/'runtime'
         config=runtime/'.tinystrata/config-sycl.json'
         config.parent.mkdir()
@@ -737,17 +740,20 @@ class IntelLauncherFixtures(unittest.TestCase):
         health={'status':'ok','service':'strata','backend':'sycl','model':'qwen3.6-35b-a3b'}
         request=mock.Mock(return_value=health)
         hold=mock.Mock(side_effect=AssertionError('no termination handle'))
-        with mock.patch.dict(n,process=lambda pid:object(),meta=lambda p:{'pid':555,'started':100,'command':command},verify_process=lambda *a:None,listeners=lambda port:{555},request=request,hold=hold,verify_connection_settings=mock.Mock(side_effect=AssertionError('no CUDA profile mapping'))), self.assertRaisesRegex(RuntimeError,'separate Intel'):
+        with mock.patch.dict(n,process=lambda pid:object(),meta=lambda p:{'pid':555,'started':100,'command':command},verify_process=lambda *a:None,listeners=lambda port:{555},request=request,hold=hold,verify_connection_settings=mock.Mock(side_effect=AssertionError('no CUDA profile mapping'))), self.assertRaisesRegex(RuntimeError,'active Intel model/profile differs'):
             n['stop'](self.source,self.work)
         self.assertEqual([c.args[1] for c in request.call_args_list],['/health'])
         hold.assert_not_called()
 
-    def test_cuda_hip_update_refuses_isolated_intel_ui_before_any_service_mutation(self):
-        state={'pid':555,'started':datetime.datetime.fromtimestamp(100,datetime.timezone.utc).isoformat()}
+    def test_update_refuses_intel_ui_with_another_history_directory_before_any_service_mutation(self):
+        command=[sys.executable,'-B',str(self.source/'ui/server.py'),'--port','3005','--api-port','18085','--data-dir',str(self.normal)]
+        state={'pid':555,'started':datetime.datetime.fromtimestamp(100,datetime.timezone.utc).isoformat(),'command':command}
         (self.launcher.state_dir/'ui-process.json').write_text(json.dumps(state),encoding='utf-8')
         request=mock.Mock(side_effect=AssertionError('no HTTP needed'))
         hold=mock.Mock(side_effect=AssertionError('no termination handle'))
-        with mock.patch.dict(n,process=lambda pid:object(),meta=lambda p:{'pid':555,'started':100},request=request,hold=hold), self.assertRaisesRegex(RuntimeError,'separate Intel'):
+        with mock.patch.dict(n,process=lambda pid:object(),meta=lambda p:{'pid':555,'started':100,'command':command},
+                             verify_process=lambda *a:None,interpreter_images=lambda python:(sys.executable,),
+                             request=request,hold=hold), self.assertRaisesRegex(RuntimeError,'UI history directory belongs to another'):
             n['stop'](self.source,self.work)
         request.assert_not_called()
         hold.assert_not_called()

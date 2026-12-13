@@ -1,7 +1,7 @@
 """serve/mcp.py - optional tools from MCP (Model Context Protocol) servers for API requests.
 
 The user lists servers in the run config (`"mcp_servers"`, or Claude Desktop's `"mcpServers"` block pasted as is) or
-in a separate file (`--mcp-config`).  Each one is either a program Strata starts (`command`, `args`, `env`, `cwd`:
+in a separate file (`--mcp-config`).  Each one is either a program TinyStrata starts (`command`, `args`, `env`, `cwd`:
 the stdio transport, newline-delimited JSON-RPC 2.0 on its stdin/stdout) or an address (`url`, `headers`: the
 Streamable HTTP transport, JSON-RPC POSTed, answered as JSON or as an event stream).  Both are implemented here with
 the standard library only; no MCP SDK is needed.
@@ -31,9 +31,10 @@ import time
 import urllib.error
 import urllib.request
 
+from serve import PRODUCT_VERSION, USER_AGENT
 from serve.winjob import start_contained
 
-PROTOCOL = "2025-06-18"               # the MCP revision Strata asks for; the server's answer is used as given
+PROTOCOL = "2025-06-18"               # the MCP revision TinyStrata asks for; the server's answer is used as given
 DEFAULTS = {"timeout_s": 60.0, "max_result_chars": 20000, "max_rounds": 8, "start_timeout_s": 120.0}
 
 
@@ -77,7 +78,7 @@ def _wait(slot: _Slot, timeout: float, cancel: threading.Event | None, what: str
 
 # ------------------------------------------------------------------------------------------------ transports
 class StdioTransport:
-    """A server Strata starts: JSON-RPC messages one per line on its stdin and stdout; its stderr is its log."""
+    """A server TinyStrata starts: JSON-RPC messages one per line on its stdin and stdout; its stderr is its log."""
     kind = "stdio"
 
     def __init__(self, name: str, cfg: dict):
@@ -269,7 +270,7 @@ class HttpTransport:
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-             "User-Agent": "strata", **self.headers}
+             "User-Agent": USER_AGENT, **self.headers}
         if self.session:
             h["Mcp-Session-Id"] = self.session
         if self.protocol:
@@ -404,7 +405,8 @@ class McpServer:
         try:
             t.start()
             res = t.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                           "clientInfo": {"name": "strata", "title": "Strata", "version": "1"}},
+                                           "clientInfo": {"name": "tinystrata", "title": "TinyStrata",
+                                                          "version": PRODUCT_VERSION}},
                             timeout)
             t.protocol = str(res.get("protocolVersion") or PROTOCOL)
             self.info = {k: v for k, v in (res.get("serverInfo") or {}).items() if k in ("name", "title", "version")}
@@ -424,14 +426,14 @@ class McpServer:
                     break
             self.tools, self.status = tools, "ready"
             names = ", ".join(x["name"] for x in tools[:8]) + (", ..." if len(tools) > 8 else "")
-            print(f"[strata] MCP server {self.name!r}: {len(tools)} tool{'s' * (len(tools) != 1)}"
+            print(f"[tinystrata] MCP サーバー {self.name!r} で {len(tools)} 件のツールを利用できます。"
                   f"{' (' + names + ')' if tools else ''}", flush=True)
             return True
         except McpError as e:
             self.status, self.error, self.tools = "failed", str(e), []
             t.close()
-            print(f"[strata] MCP server {self.name!r} did not start: {e}. Its tools are left out; the chat works "
-                  "without them.", flush=True)
+            print(f"[tinystrata] MCP サーバー {self.name!r} に接続できませんでした。{e}\n"
+                  "このサーバーのツールを使わずにチャットを続けられます。", flush=True)
             return False
 
     def call(self, tool: str, arguments: dict, timeout: float, cancel=None) -> dict:
@@ -441,7 +443,7 @@ class McpServer:
                 # start is tried again at most every 10 s, so a broken command does not run on every call
                 if self.status == "failed" and time.monotonic() - self.last_start < 10:
                     raise McpError(f"the server is not running ({self.error or 'it stopped'})")
-                print(f"[strata] MCP server {self.name!r} had stopped; starting it again", flush=True)
+                print(f"[tinystrata] 停止した MCP サーバー {self.name!r} に再接続します。", flush=True)
                 if not self._start():
                     raise McpError(f"the server could not be started again: {self.error}")
             t = self.transport
@@ -599,20 +601,20 @@ class McpHub:
 # ------------------------------------------------------------------------------------------------ config
 def _check_server(name, cfg, where) -> dict:
     if not isinstance(cfg, dict):
-        raise SystemExit(f"[strata] {where}: MCP server {name!r} must be an object with \"command\" or \"url\"")
+        raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} は command または url を含むオブジェクトで指定してください。")
     if cfg.get("url"):
         if cfg.get("type") == "sse":
-            raise SystemExit(f"[strata] {where}: MCP server {name!r} uses the old SSE transport (\"type\": \"sse\"); "
-                             "Strata speaks Streamable HTTP - most servers offer it at /mcp")
+            raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} は旧方式の SSE を指定しています。"
+                             "TinyStrata では Streamable HTTP の接続先（例 /mcp）を指定してください。")
         if not isinstance(cfg.get("headers") or {}, dict):
-            raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"headers\" must be an object")
+            raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} の headers はオブジェクトで指定してください。")
         return cfg
     if not isinstance(cfg.get("command"), str) or not cfg["command"].strip():
-        raise SystemExit(f"[strata] {where}: MCP server {name!r} needs \"command\" (a program to start) or \"url\"")
+        raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} に起動コマンド command または接続先 url を指定してください。")
     if not isinstance(cfg.get("args") or [], list):
-        raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"args\" must be a list")
+        raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} の args は配列で指定してください。")
     if not isinstance(cfg.get("env") or {}, dict):
-        raise SystemExit(f"[strata] {where}: MCP server {name!r}: \"env\" must be an object")
+        raise SystemExit(f"[tinystrata] {where} の MCP サーバー {name!r} の env はオブジェクトで指定してください。")
     return cfg
 
 
@@ -621,7 +623,7 @@ def servers_from(block, where: str) -> dict[str, dict]:
     if block is None:
         return {}
     if not isinstance(block, dict):
-        raise SystemExit(f"[strata] {where}: the MCP servers must be an object {{\"name\": {{...}}}}")
+        raise SystemExit(f'[tinystrata] {where} は {{"name": {{...}}}} 形式のオブジェクトで指定してください。')
     return {str(n): _check_server(n, c, where) for n, c in block.items()
             if not (isinstance(c, dict) and c.get("disabled") is True)}
 
@@ -633,14 +635,14 @@ def settings_from(cfg: dict) -> dict:
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
         if key in ("timeout_s", "start_timeout_s"):
             if not number or value <= 0:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a number of seconds > 0")
+                raise SystemExit(f"[tinystrata] mcp.{key}={value!r} は無効です。0 より大きい秒数を指定してください。")
             out[key] = float(value)
         elif key in ("max_result_chars", "max_rounds"):
             if not number or value != int(value) or value < 1:
-                raise SystemExit(f"[strata] config mcp.{key}={value!r}: expected a positive integer")
+                raise SystemExit(f"[tinystrata] mcp.{key}={value!r} は無効です。正の整数を指定してください。")
             out[key] = int(value)
         else:
-            print(f"[strata] config mcp.{key}={value!r}: unknown key, ignored", flush=True)
+            print(f"[tinystrata] 未知の設定 mcp.{key}={value!r} を無視しました。", flush=True)
     return out
 
 
@@ -655,10 +657,10 @@ def hub_from_config(cfg: dict, mcp_config_path: str | None = None) -> McpHub | N
             with open(mcp_config_path, encoding="utf-8-sig") as f:
                 data = json.load(f)
         except (OSError, ValueError) as e:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: {e}") from None
+            raise SystemExit(f"[tinystrata] --mcp-config {mcp_config_path} を読み込めません。{e}") from None
         block = data.get("mcpServers", data.get("mcp_servers")) if isinstance(data, dict) else None
         if block is None:
-            raise SystemExit(f"[strata] --mcp-config {mcp_config_path}: expected {{\"mcpServers\": {{...}}}}")
+            raise SystemExit(f'[tinystrata] --mcp-config {mcp_config_path} は {{"mcpServers": {{...}}}} 形式で指定してください。')
         servers.update(servers_from(block, f"--mcp-config {mcp_config_path}"))
     if not servers:
         return None
@@ -669,7 +671,7 @@ if __name__ == "__main__":                               # python -m serve.mcp c
     hub = hub_from_config(json.load(open(sys.argv[1], encoding="utf-8-sig")) if len(sys.argv) > 1 else {},
                           sys.argv[2] if len(sys.argv) > 2 else None)
     if hub is None:
-        sys.exit("no MCP servers configured")
+        sys.exit("MCP サーバーが設定されていません。")
     hub.start(wait=True)
     print(json.dumps(hub.status(), indent=1))
     hub.close()

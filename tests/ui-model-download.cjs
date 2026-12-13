@@ -112,7 +112,7 @@ function fixture(saved=[]){
  return {ctx,element,backend,calls,toasts,timers,storage,t:ctx.test,
   useProductionHealth:()=>vm.runInContext(healthFunction,ctx)};
 }
-{ const retired=fixture();ok(retired.ctx.StrataModelLibrary.get('gpt-oss-20b')===null,'retired GPT-OSS is absent from active model library');ok(source.includes('\"gpt-oss-20b\": \"gpt-oss\"'),'historical GPT-OSS chat label remains readable'); }
+
 const posts=(f,path)=>f.calls.filter(c=>c.method==='POST'&&c.path===path);
 const drain=()=>new Promise(resolve=>setImmediate(resolve));
 const catalogSnapshot=(f,active)=>JSON.parse(JSON.stringify(f.t.catalog())).map(row=>({...row,active:row.id===active,

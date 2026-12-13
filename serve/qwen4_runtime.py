@@ -33,29 +33,31 @@ DIRECT_SAMPLING = {**THINKING_SAMPLING, "temperature": 0.7, "top_p": 0.80, "pres
 
 def _device(cfg: dict):
     from serve.telemetry import gpu_reader
+    from serve.tinyconfig import single_gpu_index
 
     if cfg.get("backend", "cuda") != "cuda":
         return None
-    gpu = cfg.get("gpu")
-    if gpu in (None, "", [], ()):
-        gpu = 0
-    if isinstance(gpu, (list, tuple)) and len(gpu) == 1:
-        gpu = gpu[0]
-    if not isinstance(gpu, int) or isinstance(gpu, bool):
+    try:
+        gpu = single_gpu_index(cfg.get("gpu"))
+    except ValueError:
         return None
-    reader = gpu_reader(gpu)
+    reader = gpu_reader(0 if gpu is None else gpu)
     return reader if reader.ok() else None
 
 
 def _hip_device(cfg: dict, exe: Path | None = None) -> dict:
     from serve.hip_runtime import runtime_environment
-    from serve.server import gpu_list, hip_visible
+    from serve.server import hip_visible
     from serve.windows_amd_telemetry import hip_cards
 
-    if os.name != "nt" or len(gpu_list(cfg)) > 1:
+    if os.name != "nt":
         return {}
+    try:
+        devices = hip_visible(cfg)
+    except ValueError:
+        return {}  # Unsupported selections must not probe the default adapter.
     env = dict(os.environ)
-    if devices := hip_visible(cfg):
+    if devices:
         env["HIP_VISIBLE_DEVICES"] = str(devices[0])
     for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         if name in (cfg.get("env") or {}):

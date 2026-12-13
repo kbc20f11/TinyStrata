@@ -121,8 +121,8 @@ def _executable_backend(executable: str, modified_ns: int, size: int,
 
 def configure_backend(cfg: dict, requested: str | None = None, *, explicit_kv: str | None = None) -> dict:
     """Keep automatic KV selection in the engine and preserve saved HIP choices."""
-    from serve.model_download import reject_retired_model
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    from serve.tinyconfig import configured_architecture
+    configured_architecture(cfg)
     saved = cfg.get("backend")
     if saved not in (None, "cuda", "hip", "sycl"):
         raise ValueError("backend must be cuda, hip or sycl")

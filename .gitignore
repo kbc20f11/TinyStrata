@@ -20,7 +20,6 @@
 !/docs/
 /docs/**
 !/docs/development-memory.md
-!/docs/gpt-oss-reintroduction.md
 !/docs/qwen-ui-model-identity-20261112.md
 !/docs/intel-windows.md
 !/CMakeLists.txt
@@ -184,7 +183,7 @@
 !/tests/ui-thinking-controls.cjs
 !/tests/test_model_library.py
 !/tests/test_download_chat_concurrency.py
-!/tests/test_harmony_frontend.py
+!/tests/test_server_product_messages.py
 !/tests/test_server_stream_stability.py
 !/tests/mmq-ids-margin.cpp
 !/tests/native-iq-vnni.cpp
@@ -418,7 +417,6 @@ CMakeFiles/
 !/benchmark/results/intel-uma-windows-20261114.json
 !/benchmark/results/intel-review-20261115.json
 !/benchmark/results/gemma-prefill-diagnosis-20261112.json
-!/tests/test_retired_model.py
 !/tests/test_retired_image_generation.py
 !/tests/test_image_generation_removed_api.py
 !/tests/test_image_generation_profile_migration.py

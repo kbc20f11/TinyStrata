@@ -292,7 +292,7 @@ class IntelServerIntegration(unittest.TestCase):
     def test_native_args_resolve_auto_without_cuda_learning_or_duplicate_serve(self):
         original = deepcopy(self.cfg)
         with patch.object(server, "learned_profile_args", side_effect=AssertionError("CUDA learning")), \
-             patch.object(server, "ordered_gpus", side_effect=AssertionError("CUDA ordinal")):
+             patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")):
             args = server.engine_args(self.cfg)
         self.assertNotIn("--serve", args)
         self.assertEqual(args[args.index("--max-context") + 1], "auto")
@@ -350,7 +350,7 @@ class IntelServerIntegration(unittest.TestCase):
 
     def test_child_environment_uses_only_intel_runtime_policy(self):
         with patch.dict(os.environ, {"PATH": "parent-path"}, clear=True), \
-             patch.object(server, "ordered_gpus", side_effect=AssertionError("CUDA ordinal")), \
+             patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")), \
              patch.object(server, "hip_visible", side_effect=AssertionError("HIP ordinal")):
             env = server.child_env(self.cfg)
             self.assertEqual(os.environ["PATH"], "parent-path")
@@ -365,7 +365,7 @@ class IntelServerIntegration(unittest.TestCase):
         cfg = deepcopy(self.cfg)
         cfg.pop("gpu")
         cfg["args"] += ["--device", "2"]
-        with patch.object(server, "ordered_gpus", side_effect=AssertionError("CUDA ordinal")):
+        with patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")):
             self.assertEqual(server.gpu_list(cfg), [2])
             profiles = ModelProfiles(self.path, cfg)
         self.assertEqual(profiles.get(QWEN).config["gpu"], 2)
@@ -814,7 +814,7 @@ class IntelServerIntegration(unittest.TestCase):
     def test_server_main_rejects_before_config_migration_save_or_native_start(self):
         before = self.path.read_bytes()
         self.capabilities["experimental_profiles"] = {}
-        with patch("sys.argv", ["serve.server", "--engine", "strata", "--config", str(self.path)]), \
+        with patch("sys.argv", ["serve.server", "--engine", "tinystrata", "--config", str(self.path)]), \
              patch.object(model_setup, "save_settings") as save, patch.object(server, "StrataEngine") as native, \
              patch.object(server, "Server") as listener, redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as stopped:

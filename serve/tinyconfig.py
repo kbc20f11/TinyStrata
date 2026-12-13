@@ -1,4 +1,4 @@
-"""Validate the subset of upstream configuration supported by TinyStrata."""
+"""Validate TinyStrata model and runtime settings."""
 from __future__ import annotations
 
 import math
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from serve import config
 from serve import qwen4_runtime as qwen4
-from serve.model_download import is_tiel_model, reject_retired_model
+from serve.model_download import is_tiel_model
 
 MEMORY_POLICY_VERSION = 1
 VISION_POLICY_VERSION = 1
@@ -35,6 +35,13 @@ MODEL_NAMES = {"qwen35moe": "qwen3.6-35b-a3b", "lfm2moe": "lfm2.5-24b-a2b",
                "inkling2_loop": "inkling-2-mini", qwen4.ARCH: qwen4.MODEL}
 INKLING_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
                     "repetition_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0}
+
+
+def configured_architecture(cfg: dict) -> str:
+    arch = cfg.get("arch", "qwen35moe")
+    if not isinstance(arch, str) or arch not in MODEL_NAMES:
+        raise ValueError(f"Unsupported model architecture: {arch}")
+    return arch
 
 
 def clover_decode_defaults(cfg: dict, *, process_env=None) -> dict:
@@ -155,9 +162,6 @@ def migrate_generation_settings(cfg: dict) -> tuple[dict, bool]:
                      qwen4.ARCH: qwen4.THINKING_SAMPLING}.get(cfg.get("arch"), DEFAULT_SAMPLING))
     if is_tiel_model(cfg.get("model_name")):
         defaults = dict(TIEL_SAMPLING)
-    # Preserve the upstream spelling as well as the canonical spelling.
-    if sampling.get("repeat_penalty") is not None:
-        defaults.pop("repetition_penalty")
     sampling = {**defaults, **sampling}
     new = {**cfg, "sampling": sampling, "generation_policy_version": GENERATION_POLICY_VERSION}
     new.setdefault("enable_thinking", True)
@@ -265,22 +269,10 @@ def disable_vision(cfg: dict) -> dict:
     return new
 
 
-def migrate_image_generation_settings(cfg: dict) -> tuple[dict, bool]:
-    """Discard only the retired generator's top-level config, without opening or deleting its files.
-
-    Image understanding uses ``vision`` / ``vision_mode``. Nested ``images`` values in user data and saved
-    conversations are unrelated and remain intact. Call before backend validation, including Intel startup.
-    """
-    if "images" not in cfg:
-        return cfg, False
-    return {key: value for key, value in cfg.items() if key != "images"}, True
-
-
 def migrate_settings(cfg: dict) -> tuple[dict, bool]:
-    """Retain backend preferences while removing retired generator and web UI settings."""
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    """Apply TinyStrata policy updates while preserving explicit model preferences."""
+    configured_architecture(cfg)
     original = cfg
-    cfg, _ = migrate_image_generation_settings(cfg)
     if cfg.get("backend") == "sycl":
         from copy import deepcopy
         # Intel has one physical RAM pool. Discrete expert-budget and historical
@@ -289,7 +281,6 @@ def migrate_settings(cfg: dict) -> tuple[dict, bool]:
         new = deepcopy(cfg)
         new["vision_mode"] = check_vision_options(new)
         new, _ = migrate_generation_settings(new)
-        new = {key: value for key, value in new.items() if key not in {"open_browser", "api_monitor"}}
         return new, new != original
     # Check the existing memory-policy marker before the memory migration adds it.
     new, changed = migrate_chunk_settings(cfg)
@@ -311,18 +302,30 @@ def migrate_settings(cfg: dict) -> tuple[dict, bool]:
     elif isinstance(new.get("vision"), dict) and new["vision"]:
         new = {**new, "vision": {**new["vision"], "gpu": mode == "gpu"},
                "vision_policy_version": VISION_POLICY_VERSION}
-    retired = {"open_browser", "api_monitor"}
-    if retired.intersection(new):
-        new = {key: value for key, value in new.items() if key not in retired}
-        changed = True
     return new, changed or new != original
 
 
+def single_gpu_index(value, name: str = "gpu") -> int | None:
+    """Accept an optional device index as an integer or decimal string."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdigit():
+            value = int(text)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must select one GPU by a non-negative integer index")
+    return value
+
+
 def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    arch = configured_architecture(cfg)
     check_vision_options(cfg)
     if cfg.get("backend") not in (None, "cuda", "hip", "sycl"):
         raise ValueError("backend must be cuda, hip or sycl")
+    for key in ("peer_device", "replica_cpus", "replica_load_tokens", "gpu_order"):
+        if cfg.get(key) is not None:
+            raise ValueError(f"TinyStrata uses one GPU and does not support {key}")
     if "placement_reserve_mib" in cfg:
         if not config.supports_expert_placement_reserve(cfg):
             raise ValueError("This runtime does not support a VRAM reserve for Expert placement")
@@ -336,15 +339,17 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
         from serve.intel_backend import validate_config
         validate_config(cfg, allow_uninstalled=allow_uninstalled)
         return
-    arch = cfg.get("arch", "qwen35moe")
-    if arch not in MODEL_NAMES:
-        raise ValueError(f"Unsupported model architecture: {arch}")
+    single_gpu_index(cfg.get("gpu"))
+    if cfg.get("backend") == "hip":
+        single_gpu_index(cfg.get("hip_ordinal"), "hip_ordinal")
     if arch == "lfm2moe" and cfg.get("enable_thinking", True) is False:
         raise ValueError("LFM2.5-24B-A2B always uses thinking")
-    for key in ("images", "replicas", "layer_split", "vram_elastic", "slot_save_path",
-                "expert_profile_save", "split_skip_if_fits"):
+    for key in ("replicas", "layer_split", "split_skip_if_fits"):
+        if cfg.get(key) is not None and cfg[key] is not False and cfg[key] != "":
+            raise ValueError(f"TinyStrata uses one GPU and does not support {key}")
+    for key in ("images", "vram_elastic", "slot_save_path", "expert_profile_save"):
         if cfg.get(key):
-            raise ValueError(f"{key} is not supported by TinyStrata's Qwen3.6 engine")
+            raise ValueError(f"{key} is not supported by TinyStrata")
     vision = cfg.get("vision")
     if vision:
         if not isinstance(vision, dict) or not all(isinstance(vision.get(key), str) and vision[key]
@@ -487,7 +492,7 @@ def validate(cfg: dict, *, allow_uninstalled: bool = False) -> None:
 
 
 def check_files(cfg: dict, *, allow_uninstalled: bool = False) -> None:
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+    configured_architecture(cfg)
     base = Path(cfg.get("cwd") or ".")
     for label, name in (("executable", cfg.get("exe")),
                         ("model", cfg["args"][cfg["args"].index("--model") + 1])):

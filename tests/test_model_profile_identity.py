@@ -287,7 +287,7 @@ class SameArchitectureProfiles(unittest.TestCase):
                                     "model_source": "managed", "vision_mode": "no", "inkling_previous_model": old.name,
                                     "args": ["--model", str(old)], "cwd": str(self.root),
                                     "tokenizer": "legacy-tokenizer"}), encoding="utf-8")
-        args = ["server", "--engine", "strata", "--config", str(path), "--port", "0",
+        args = ["server", "--engine", "tinystrata", "--config", str(path), "--port", "0",
                 "--tokenizer", str(self.root / "unused")]
 
         class ReachedHTTPServer(Exception):
@@ -338,6 +338,10 @@ class SameArchitectureProfiles(unittest.TestCase):
             self.assertEqual(bundle.call_args.kwargs["_manifests"],
                              (model_download.FIXED_MODEL, model_download.FIXED_MMPROJ))
 
+    def test_unsupported_shared_settings_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unknown setting"):
+            server.clean_shared_defaults({"experimental_speed_projection": True}, QWEN)
+
     def test_tiel_sampler_defaults_are_shared_by_migration_and_api(self):
         original = {"arch": "qwen35moe", "model_name": TIEL}
         migrated, _ = tinyconfig.migrate_generation_settings(original)
@@ -367,7 +371,7 @@ class SameArchitectureProfiles(unittest.TestCase):
         old_stock = {**tinyconfig.DEFAULT_SAMPLING, "temperature": 0.7}
         choices = (old_stock, {"temperature": 0},
                    {"temperature": 0.6, "top_p": 0.8, "presence_penalty": 0.2},
-                   {"top_k": 50, "repeat_penalty": 1.1})
+                   {"top_k": 50, "repetition_penalty": 1.1})
         for choice in choices:
             with self.subTest(sampling=choice):
                 cfg = {"arch": "qwen35moe", "model_name": QWEN,
@@ -379,7 +383,7 @@ class SameArchitectureProfiles(unittest.TestCase):
                     self.assertEqual(migrated["sampling"][key], value)
                 effective = sampling_defaults_from_config(migrated)
                 for key, value in choice.items():
-                    self.assertEqual(effective["repetition_penalty" if key == "repeat_penalty" else key], value)
+                    self.assertEqual(effective[key], value)
                 self.assertFalse(migrated["enable_thinking"])
                 self.assertEqual(migrated["max_tokens"], 2048)
                 self.assertEqual(migrated["args"], cfg["args"])

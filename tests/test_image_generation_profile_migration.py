@@ -1,8 +1,4 @@
-"""Retired generator settings cannot block Intel profiles or reactivate HTTP generation.
-
-No native model/device is started. Profile checks use absent model files; the
-HTTP case runs the real server main with its explicit mock engine.
-"""
+"""Unsupported generator profiles must not be used or rewritten."""
 from copy import deepcopy
 import http.client
 import json
@@ -22,7 +18,6 @@ from serve.model_profiles import ModelProfiles
 
 
 QWEN = intel_backend.QWEN_MODEL
-TIEL = intel_backend.TIEL_MODEL
 
 
 class GeneratorProfileMigration(unittest.TestCase):
@@ -41,51 +36,25 @@ class GeneratorProfileMigration(unittest.TestCase):
             'api_key': 'private-fixture', 'private_state': {'images': ['keep-user-data']},
         })
 
-    def test_active_constructor_discards_legacy_generator_without_mutating_caller(self):
-        for legacy in ({'exe': 'never-run-generator.exe'}, 'malformed', True, None):
-            with self.subTest(legacy=legacy):
-                cfg = self.configuration(QWEN)
-                cfg['images'] = legacy
-                before = deepcopy(cfg)
-                profiles = ModelProfiles(self.active_path, cfg)
-                normalized = profiles.get(QWEN).config
-                self.assertNotIn('images', normalized)
-                self.assertEqual(cfg, before)
-                self.assertEqual(normalized['private_state'], before['private_state'])
-                self.assertEqual(normalized['sampling'], before['sampling'])
-                self.assertEqual(normalized['api_key'], before['api_key'])
+    def test_invalid_generator_profile_is_rejected_without_modifying_the_source(self):
+        cfg = self.configuration(QWEN)
+        cfg['images'] = {'exe': 'unsupported.exe'}
+        before = deepcopy(cfg)
+        with self.assertRaisesRegex(ValueError, 'image generation is unsupported'):
+            ModelProfiles(self.active_path, cfg)
+        self.assertEqual(cfg, before)
+        self.assertFalse(self.active_path.exists())
 
-    def test_inactive_profile_can_be_listed_and_prepared_for_switch_without_rewriting_it(self):
-        active = self.configuration(QWEN)
-        inactive = self.configuration(TIEL)
-        inactive['images'] = {'exe': 'never-run-generator.exe', 'out_dir': 'keep-assets'}
-        path = self.directory / MODEL_CONFIGS[TIEL]
-        path.write_text(json.dumps(inactive), encoding='utf-8')
-        saved = path.read_bytes()
-        profiles = ModelProfiles(self.active_path, active)
-        self.assertIn(TIEL, {row['id'] for row in profiles.list()})
-        self.assertNotIn('images', profiles.get(TIEL).config)
-        # prepare() rereads the on-disk profile. It must reach the genuine
-        # missing-model refusal rather than reject the retired generator.
-        with self.assertRaisesRegex(ValueError, 'is not installed'):
-            profiles.prepare(TIEL)
-        self.assertEqual(path.read_bytes(), saved)
-        self.assertEqual(profiles.get(TIEL).config['private_state'], inactive['private_state'])
-
-    def test_refreshing_a_saved_profile_drops_only_the_generator_setting(self):
-        profiles = ModelProfiles(self.active_path, self.configuration(QWEN))
-        stale = self.configuration(TIEL)
-        stale['images'] = 'malformed'
-        before = deepcopy(stale)
-        updated = profiles.update(TIEL, stale)
-        self.assertNotIn('images', updated.config)
-        self.assertEqual(stale, before)
-        self.assertEqual(updated.config['private_state'], before['private_state'])
-        self.assertEqual(updated.config['vision_mode'], before['vision_mode'])
+    def test_intel_profiles_keep_nested_image_data_and_sampling(self):
+        cfg = self.configuration(QWEN)
+        profiles = ModelProfiles(self.active_path, cfg)
+        normalized = profiles.get(QWEN).config
+        for field in ('private_state', 'sampling', 'api_key'):
+            self.assertEqual(normalized[field], cfg[field])
 
 
 class RetiredGeneratorHttp(unittest.TestCase):
-    def test_real_mock_server_main_migrates_stale_config_and_exposes_no_generator(self):
+    def test_mock_server_does_not_rewrite_user_config_or_expose_a_generator(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             config = directory / 'mock-config.json'
@@ -150,8 +119,7 @@ class RetiredGeneratorHttp(unittest.TestCase):
                         'messages': [{'role': 'user', 'content': 'test'}], 'max_tokens': 16, 'stream': False})
                     self.assertEqual(status, 200)
                     self.assertTrue(answer['choices'])
-                    migrated = json.loads(config.read_text(encoding='utf-8-sig'))
-                    self.assertEqual(migrated, {key: value for key, value in original.items() if key != 'images'})
+                    self.assertEqual(json.loads(config.read_text(encoding='utf-8-sig')), original)
                     self.assertEqual(retained.read_bytes(), b'user-owned-output-must-stay')
                 finally:
                     proc.kill()

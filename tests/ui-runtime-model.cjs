@@ -163,7 +163,7 @@ async function main() {
   f = fixture();
   const rows = [{role: "user", text: "資料の確認", files: [{name: "conditions.txt", text: "担当: 田中\n期限: 11月20日\n条件: 承認後のみ"}],
     images: [{url: "data:image/png;base64,AAAA"}]},
-    {role: "assistant", model: "gpt-oss-20b", text: "確認します。", tools: [{id: "call1", name: "run_python", arguments: {code: "print(2+2)"}, result: "4", state: "done", round: 1, at: 0}]},
+    {role: "assistant", model: "clover-35b-a3b-preview", text: "確認します。", tools: [{id: "call1", name: "run_python", arguments: {code: "print(2+2)"}, result: "4", state: "done", round: 1, at: 0}]},
     {role: "user", text: "続けて"}];
   original = copy(rows);
   wire = f.apiMessages(rows, "以前のモデルはCloverだった");

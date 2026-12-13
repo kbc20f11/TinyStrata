@@ -246,7 +246,7 @@ const $ = (id) => { if (!nodes.has(id)) nodes.set(id, element(id)); return nodes
 const location = {origin: "http://localhost"}, document = {querySelectorAll: () => []};
 const statusIcon = () => "";
 const health = {status: "ok", model: "qwen3.6-35b-a3b"};
-const cloverGenerationText = () => null, projectionText = () => null;
+const cloverGenerationText = () => null;
 const output = {}, facts = (el, rows) => { output[el.id] = rows.filter((r) => r[1] != null && r[1] !== ""); };
 const metrics = {}, setGpuMetric = (key, value, unit, sub) => {metrics[key] = {value, unit, sub};};
 const setMetric = () => {}, spark = () => {}, modelOp = null, busy = null;

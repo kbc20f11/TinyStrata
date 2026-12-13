@@ -12,8 +12,72 @@ import unittest
 from unittest.mock import patch
 
 import run as launcher
-from serve import backend, hip_runtime, install_guard, model_setup, server
+from serve import backend, hip_runtime, install_guard, model_setup, qwen4_runtime, server, tinyconfig
 from serve.hip_runtime import HipRuntime, RUNTIME_ENV
+
+
+class SingleGpuSelection(unittest.TestCase):
+    def test_one_cuda_gpu_is_used_for_the_engine_and_monitor(self):
+        with patch.dict(os.environ, {}, clear=True):
+            for cfg in ({}, {"gpu": ""}):
+                self.assertEqual(server.gpu_list(cfg), [])
+                self.assertNotIn("CUDA_VISIBLE_DEVICES", server.child_env(cfg))
+            for selected in (2, "2"):
+                cfg = {"gpu": selected, "backend": "cuda"}
+                with self.subTest(selected=selected):
+                    self.assertEqual(server.gpu_list(cfg), [2])
+                    env = server.child_env(cfg)
+                    self.assertEqual(env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
+                    self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "2")
+                    self.assertNotIn("HIP_VISIBLE_DEVICES", env)
+
+    def test_device_lists_do_not_select_or_probe_an_adapter(self):
+        for selected in ([], [2], ["2"], [0, 1]):
+            with self.subTest(selected=selected), patch("serve.telemetry.gpu_reader") as reader:
+                cfg = {"gpu": selected}
+                with self.assertRaisesRegex(ValueError, "one GPU"):
+                    server.gpu_list(cfg)
+                self.assertIsNone(qwen4_runtime._device(cfg))
+                reader.assert_not_called()
+
+    def test_hip_ordinal_wins_only_for_valid_device_selections(self):
+        cfg = {"backend": "hip", "gpu": 2, "hip_ordinal": 0}
+        self.assertEqual(server.gpu_list(cfg), [2])
+        self.assertEqual(server.hip_visible(cfg), [0])
+        self.assertEqual(server.hip_visible({"backend": "hip", "gpu": 2}), [2])
+        for invalid in ({"gpu": [0, 1]}, {"gpu": "0,1"}, {"hip_ordinal": "0,1"}, {"hip_ordinal": -1}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                server.hip_visible({**cfg, **invalid})
+
+    def test_invalid_config_and_retired_flags_fail_before_saving_or_listening(self):
+        base = {"backend": "cuda", "args": ["--model", "local.gguf"], "model_bootstrap": True,
+                "vision_mode": "no", "gpu": 0}
+        tinyconfig.validate(base, allow_uninstalled=True)
+        cases = [({"gpu": value}, []) for value in ([], [2], ["2"], [0, 1], "0,1", "0,", ",1", [0, ""], -1, True, 1.5, "bad")]
+        cases += [(cfg, []) for cfg in (
+            {"replicas": 2}, {"replicas": [{"gpus": [0]}, {"gpus": [1]}]}, {"layer_split": "auto"},
+            {"split_skip_if_fits": True}, {"peer_device": 0}, {"replica_load_tokens": 256},
+            {"backend": "hip", "hip_ordinal": "0,1"},
+            {"args": [*base["args"], "--peer-device", "1"]},
+            {"args": [*base["args"], "--layer-split", "auto"]})]
+        cases += [({}, args) for args in (["--replicas", "2"], ["--gpu", "0,1"], ["--gpu", "-1"],
+                                           ["--layer-split", "auto"], ["--peer-device", "1"])]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for overrides, args in cases:
+                original = json.dumps({**base, **overrides})
+                path.write_text(original, encoding="utf-8")
+                argv = ["serve.server", "--engine", "tinystrata", "--config", str(path), *args]
+                with self.subTest(overrides=overrides, args=args), patch("sys.argv", argv), \
+                        patch.object(server, "Server") as listener, patch.object(server, "StrataEngine") as engine, \
+                        patch.object(model_setup, "save_settings") as save, contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as failure:
+                        server.main()
+                    self.assertEqual(failure.exception.code, 2)
+                    listener.assert_not_called()
+                    engine.assert_not_called()
+                    save.assert_not_called()
+                    self.assertEqual(path.read_text(encoding="utf-8"), original)
 
 
 class AutomaticDeviceRefresh(unittest.TestCase):

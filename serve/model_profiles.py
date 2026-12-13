@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from serve import config, model_setup, tinyconfig
-from serve.model_download import manifest_for_arch, reject_retired_model
+from serve.model_download import manifest_for_arch
 from serve.thinking import capabilities
 from serve import qwen4_runtime as qwen4
 
@@ -86,7 +86,6 @@ class ModelProfiles:
     """Keep model settings separate while sharing the selected GPU/runtime."""
 
     def __init__(self, config_path: str | Path, cfg: dict):
-        cfg, _ = tinyconfig.migrate_image_generation_settings(cfg)
         current_path = Path(config_path).expanduser().resolve()
         self._intel = cfg.get("backend") == "sycl"
         self._generic_intel = self._intel and cfg.get("intel_profile", "generic") == "generic"
@@ -97,7 +96,6 @@ class ModelProfiles:
             # but reject unsupported Intel jobs before the controller starts one.
             self.resolve = self._resolve_intel
         current_arch = cfg.get("arch", "qwen35moe")
-        reject_retired_model(current_arch, cfg.get("model_name"))
         if current_arch not in _MODELS.values():
             raise ValueError(f"Unsupported model profile architecture: {current_arch}")
         self.current_id = self._configured_model(cfg)
@@ -175,7 +173,6 @@ class ModelProfiles:
 
     @staticmethod
     def resolve(name: str) -> str:
-        reject_retired_model(model_name=name)
         if not isinstance(name, str):
             raise ValueError("model must be one of TinyStrata's supported model names")
         key = name.strip().lower()
@@ -200,7 +197,6 @@ class ModelProfiles:
         default. A recognized explicit model name must agree with its engine.
         """
         arch = cfg.get("arch", "qwen35moe")
-        reject_retired_model(arch, cfg.get("model_name"))
         try:
             selected = cls.resolve(cfg.get("model_name"))
         except ValueError:
@@ -286,7 +282,6 @@ class ModelProfiles:
                 (len(parts) == 2 or len(parts) == 3 and parts[1] == "release"))
 
     def _settings(self, cfg: dict, profile: ModelProfile) -> dict:
-        cfg, _ = tinyconfig.migrate_image_generation_settings(cfg)
         if self._intel:
             from serve.intel_backend import configure_backend, validate_config
             if cfg.get("backend") != "sycl":

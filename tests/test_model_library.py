@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,6 @@ CLOVER = 'clover-35b-a3b-preview'
 TIEL = 'tiel-coder-35b-a3b'
 INKLING = 'inkling-2-mini'
 CATALOG_IDS = {QWEN, GEMMA, CLOVER, TIEL, INKLING, 'lfm2.5-24b-a2b'}
-GPT_OSS = 'gpt-oss-20b'
 
 
 class NoInference(MockEngine):
@@ -92,6 +92,60 @@ class LibraryTests(unittest.TestCase):
     def inventory(self, model=GEMMA):
         return L.inventory(self.f.profiles.get(model), tuple(self.f.profiles._profiles.values()))
 
+    def test_unknown_model_cannot_be_selected_downloaded_or_removed(self):
+        for action in (self.f.profiles.get, self.f.control.start, self.f.control.delete,
+                       lambda name: self.f.control.download(name, start=True)):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'Unknown TinyStrata model'):
+                action('unsupported-model')
+        self.assertFalse(self.f.control._downloads)
+
+    def test_unknown_architecture_is_rejected_before_setup_or_device_selection(self):
+        import run
+        from serve import backend, tinyconfig
+        path = self.f.root / 'unsupported.json'
+        cfg = dict(arch='unsupported-architecture', args=['--model', 'existing.gguf'])
+        original = json.dumps(cfg).encode()
+        path.write_bytes(original)
+        args = SimpleNamespace(model=None, model_family=None, config=path, configure_only=True)
+        with patch.object(backend, 'hardware_backend', side_effect=AssertionError('Unexpected device probe')):
+            with self.assertRaisesRegex(ValueError, 'Unsupported model architecture'):
+                run.prepare(args)
+            args.model_family = 'unknown'
+            with self.assertRaisesRegex(ValueError, 'Unknown TinyStrata model family'):
+                run.prepare(args)
+        self.assertEqual(path.read_bytes(), original)
+        for action in (tinyconfig.validate, tinyconfig.migrate_settings, backend.configure_backend,
+                       lambda cfg: model_setup.configure_download(cfg, path)):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'Unsupported .*architecture'):
+                action(cfg)
+        for lookup in (D.manifest_for_arch, D.projector_for_arch):
+            with self.subTest(lookup=lookup), self.assertRaisesRegex(ValueError, 'Unsupported .*architecture'):
+                lookup(cfg['arch'])
+
+    def test_unknown_gguf_architecture_is_rejected_from_the_local_header(self):
+        model = self.f.root / 'existing.gguf'
+        key = b'general.architecture'
+        value = b'unsupported-architecture'
+        # GGUF v3, no tensors and one string metadata field.
+        model.write_bytes(struct.pack('<4sIQQQ', b'GGUF', 3, 0, 1, len(key)) + key +
+                          struct.pack('<IQ', 8, len(value)) + value)
+        with self.assertRaisesRegex(ValueError, 'Unsupported GGUF model architecture'):
+            model_setup.model_architecture(model)
+
+    def test_unknown_saved_ui_family_fails_without_changing_settings_or_starting_a_child(self):
+        from ui import launch
+        settings = self.f.root / 'runtime/ui/settings.json'
+        settings.parent.mkdir(parents=True)
+        for saved, family in (('unsupported-model', None), (['invalid'], None), ('qwen36', 'unsupported-model')):
+            original = json.dumps({'model_family': saved}).encode()
+            settings.write_bytes(original)
+            args = SimpleNamespace(api_port=18080, port=3000, model_family=family)
+            with self.subTest(saved=saved, family=family), patch('subprocess.Popen') as spawn:
+                with self.assertRaisesRegex(ValueError, 'Unknown .*model family'):
+                    launch.Launcher(args, ROOT, self.f.root)
+                spawn.assert_not_called()
+                self.assertEqual(settings.read_bytes(), original)
+        self.assertEqual(launch.profile_path(self.f.root / 'runtime', 'qwen36').name, 'config.json')
 
     def test_catalog_metadata_is_cheap_and_missing_models_stay_downloadable(self):
         with patch('hashlib.file_digest', side_effect=AssertionError('No artifact hashing in catalog')):
@@ -468,6 +522,17 @@ class LibraryHTTPTests(unittest.TestCase):
                                {'Content-Type': 'application/json', **(headers or {})})
             response = connection.getresponse(); return response.status, json.loads(response.read())
         finally: connection.close()
+
+    def test_unknown_model_returns_404_before_loading_across_dialects(self):
+        self.start_http()
+        for path, body in (('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'test'}]}),
+                           ('/v1/responses', {'input': 'test'}),
+                           ('/v1/messages', {'messages': [{'role': 'user', 'content': 'test'}], 'max_tokens': 16})):
+            with self.subTest(path=path), patch.object(self.f.svc, 'load') as load:
+                status, result = self.http(path=path, body={'model': 'unsupported-model', **body})
+                self.assertEqual(status, 404, result)
+                self.assertIn('model not found', json.dumps(result))
+                load.assert_not_called()
 
     def test_shared_settings_are_bound_to_the_displayed_model(self):
         svc = self.f.svc

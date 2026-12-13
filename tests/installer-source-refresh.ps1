@@ -50,7 +50,7 @@ try {
     $script:fixtureArchive = Join-Path $fixtureRoot 'official-fixture.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($payloadParent, $script:fixtureArchive)
     $source = Join-Path $fixtureRoot ('source-' + [char]0x65E5 + [char]0x672C)
-    foreach ($name in @('run.py', 'requirements.txt', 'CMakeLists.txt', 'serve\server.py', 'serve\images.py', 'src\gptoss.cpp')) {
+    foreach ($name in @('run.py', 'requirements.txt', 'CMakeLists.txt', 'serve\server.py', 'serve\images.py', 'src\obsolete.cpp')) {
         Write-SourceFixture $source $name ('old fixture ' + $name)
     }
     $work = Join-Path $fixtureRoot 'work'
@@ -62,10 +62,10 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath $work -Recurse -File) { $before[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
     $change = Initialize-TinyStrataSource -SourceRoot $source -CacheRoot (Join-Path $work 'downloads') -Refresh -Revision $script:fixtureRevision
     Assert-Source ($change.Changed -and $change.Backup -and $script:fixtureRequests -eq 0 -and $script:fixtureTransfers -eq 1) 'pinned installer/source uses one revision without a second main lookup'
-    Assert-Source (-not (Test-Path -LiteralPath (Join-Path $source 'src\gptoss.cpp'))) 'full source replacement removes obsolete model files'
+    Assert-Source (-not (Test-Path -LiteralPath (Join-Path $source 'src\obsolete.cpp'))) 'full source replacement removes obsolete model files'
     Assert-Source (-not (Test-Path -LiteralPath (Join-Path $source 'serve\images.py'))) 'full source replacement removes the retired image generator'
     Assert-Source (Test-Path -LiteralPath (Join-Path $change.Backup 'serve\images.py')) 'retired generator source remains only in the reversible backup'
-    Assert-Source (Test-Path -LiteralPath (Join-Path $change.Backup 'src\gptoss.cpp')) 'previous source is retained reversibly'
+    Assert-Source (Test-Path -LiteralPath (Join-Path $change.Backup 'src\obsolete.cpp')) 'previous source is retained reversibly'
     Assert-Source (Test-TinyStrataSourceRevision -Directory $source -Revision $script:fixtureRevision) 'new source tree and revision stamp agree'
     $same = Initialize-TinyStrataSource -SourceRoot $source -CacheRoot (Join-Path $work 'downloads') -Refresh -Revision $script:fixtureRevision
     Assert-Source (-not $same.Changed -and -not $same.Backup -and $script:fixtureTransfers -eq 1) 'same intact revision does not transfer or replace sources'
@@ -80,7 +80,7 @@ try {
     foreach ($path in $before.Keys) { Assert-Source ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $before[$path]) 'work profile/model/history/key bytes stay intact' }
 
     $native = Join-Path $fixtureRoot 'native'
-    foreach ($name in @('tinystrata.exe', 'tinystrata-lfm2.exe', 'tinystrata-gemma4.exe', 'tinystrata-vision.exe', 'strata_kq.dll')) { Write-SourceFixture $native $name ('not executable fixture ' + $name) }
+    foreach ($name in @('tinystrata.exe', 'tinystrata-lfm2.exe', 'tinystrata-gemma4.exe', 'tinystrata-inkling2.exe', 'tinystrata-vision.exe', 'strata_kq.dll')) { Write-SourceFixture $native $name ('not executable fixture ' + $name) }
     $fingerprint = Get-TinyStrataSourceFingerprint -Directory $source -NativeOnly
     $originalCulture = [Threading.Thread]::CurrentThread.CurrentCulture
     try {

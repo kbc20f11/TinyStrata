@@ -61,7 +61,7 @@ def vision_tokens(value: str) -> int:
 
 def refresh_hip_device(cfg: dict) -> dict:
     """Refresh automatic Windows selection after driver/runtime device reordering."""
-    if cfg.get("backend") != "hip" or cfg.get("gpu") not in (None, "", []):
+    if cfg.get("backend") != "hip" or cfg.get("gpu") not in (None, ""):
         return cfg
     from serve.backend import hip_ordinal
     if os.name != "nt":
@@ -89,10 +89,10 @@ def prepare(a) -> tuple[dict, Path]:
     from serve.backend import configure_backend, executable_backend, hardware_backend, hip_ordinal
     from serve.tinyconfig import (CLOVER_SAMPLING, CLOVER_DECODE_POLICY_VERSION,
                                  automatic_experts, check_files, clover_decode_defaults, clover_vision_defaults,
-                                 CLOVER_VISION_POLICY_VERSION, migrate_settings, validate)
+                                 CLOVER_VISION_POLICY_VERSION, configured_architecture, migrate_settings, validate)
     from serve.model_setup import (configure_download, configure_vision, installed_model_path, model_architecture, model_path, prepare_installed_model,
                                    resolve_executable, save_settings, shared_library_dirs, migrate_managed_clover_model)
-    from serve.model_download import is_tiel_model, reject_retired_model
+    from serve.model_download import is_tiel_model
 
     requested_backend = getattr(a, "backend", None)
     intel_profile = getattr(a, "intel_profile", None)
@@ -103,13 +103,14 @@ def prepare(a) -> tuple[dict, Path]:
                         if explicit_exe and requested_backend in (None, "auto") else None)
     intel_requested = requested_backend == "sycl" or explicit_backend == "sycl" or intel_profile is not None
     selected = getattr(a, "model_family", None)
-    reject_retired_model(model_name=selected)
     requested_arch = {"qwen36": "qwen35moe", "qwen3.6": "qwen35moe",
                       "lfm2": "lfm2moe", "lfm2.5": "lfm2moe",
                       "gemma4": "gemma4", "gemma-4": "gemma4", "clover": "clover_moe",
                       "tiel": "qwen35moe", "tiel-coder": "qwen35moe",
                       "inkling2": "inkling2_loop", "inkling-2-mini": "inkling2_loop",
                       "qwen4": qwen4.ARCH, qwen4.MODEL: qwen4.ARCH}.get(selected)
+    if selected is not None and requested_arch is None:
+        raise ValueError(f"Unknown TinyStrata model family: {selected!r}")
     tiel = selected in ("tiel", "tiel-coder")
     if a.model:
         local = a.model.expanduser().resolve()
@@ -147,7 +148,7 @@ def prepare(a) -> tuple[dict, Path]:
                 del args[index:index + 2]
     else:
         cfg = config.load(path)
-    reject_retired_model(cfg.get("arch"), cfg.get("model_name"))
+        configured_architecture(cfg)
     if intel_requested and not fresh and cfg.get("backend") != "sycl":
         raise ValueError("Use a separate Intel --config path; an existing CUDA/HIP configuration is not overwritten")
     if cfg.get("backend") == "sycl" and requested_backend not in (None, "auto", "sycl"):

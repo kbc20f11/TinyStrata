@@ -203,7 +203,7 @@ async function main() {
       settings: {autoCompact: true}, globalTools: {max_concurrency: 1}, mcpInfo: {tools: 0},
       renderChat: () => {}, startTerminalClock: () => () => {}, paintLive: () => {},
       apiMessageSerializer: () => rows => rows.map(m => ({role: m.role, content: m.text})),
-      thinkingPayload: () => ({}), samplingUntouched: () => true, projectionLoaded: () => false,
+      thinkingPayload: () => ({}), samplingUntouched: () => true,
       headers: () => ({}), requestAnimationFrame: () => ++frames, cancelAnimationFrame: () => {},
       terminalBeginRound: () => {}, terminalFinalStats: value => value,
       terminalNumber: value => typeof value === "number" && Number.isFinite(value),

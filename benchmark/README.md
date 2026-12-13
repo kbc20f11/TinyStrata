@@ -111,8 +111,6 @@ $python = "$env:LOCALAPPDATA\TinyStrata-work\runtime\.venv\Scripts\python.exe"
 
 Tiel も含む5モデルの保存済み native・温度・KV・CPU・Vision 設定を維持し、生成3問を各1回、4K・16K入力を各1回、画像対応モデルでは画像も1回測ります。アプリで一度もロードしていないダウンロード済みモデルも、ベンチ専用APIでは起動時にロードします。初回ロード待ち・遅延ロードのフラグは専用設定のコピーだけから除きます。名前は別枠の `tinystrata-bench-v1-saved-profile`、`standard: false` です。通常の設定・キーは変更せず、標準 v1 の既存の4モデル・2周・4起動の条件や過去の表は変更しません。ウォームアップ 1 回を計測から除き、ログ、ポート、認証、エキスパート配置の保存先を普段の環境と分けます。終了時は通常、プロセスを終了する前にアンロードを実行し、終了処理の結果も記録します。
 
-GPT-OSSは2026-11-12に対応を終了しました。実行対象とsaved-profileの `all` から外し、[過去の測定記録](results/gptoss-adoption-20261110.md)は保持します。既存v1の入力とハッシュは変更していません。
-
 Gemma の HIP・CUDA 経路は、キャッシュ済み token／Expert を最大32組まとめて実行します。RX 9060 XT の[同配置による開発時比較](results/gemma-hip-cached-slots-20261109.md)では、短文生成が **67.55 → 70.25 tok/s（+4.00%）**、出力は一致し、入力処理はほぼ横ばいでした。NVIDIA側の採否は[CUDA再検証](results/cuda-revalidation-20261112.json)に別記しています。過去の v1 表とは別枠の結果です。診断時は `TINYSTRATA_GEMMA_SLOTS32=0` で8組へ戻せます。
 
 Windows HIP では Qwen 系の小さいルーティング転送もまとめます。6 GiB Expert 配置による[同一処理の開発時比較](results/hip-hybrid-publish-20261109.md)で、短文生成は **Qwen +26.17%、Clover 因果 +35.42%、Tiel +23.84%** となり、出力トークン・Expert 処理件数が一致しました。Qwen の4 GiB配置でも18.07%改善しました。標準 v1 表とは別枠の結果です。`TINYSTRATA_HYBRID_PUBLISH=0` で従来 DMA に戻せます。CUDA と他 OS の既定は維持します。

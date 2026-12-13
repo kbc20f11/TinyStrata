@@ -40,7 +40,7 @@ async function chatWithToolRounds(streams, {localReply, compactFinal=false}={}) 
     health:{model:'qwen',images:false},settings:{autoCompact:true,webSearch:true},mcpInfo:{tools:1},globalTools:{max_concurrency:1},
     saveChat:value=>saved.push(JSON.stringify(value)), renderChat:noop,renderSidebar:noop,terminalMessageElement:()=>null,
     startTerminalClock:()=>noop,setBusy:noop,paintLive:noop,thinkingPayload:()=>({}),samplingUntouched:()=>true,
-    projectionLoaded:()=>false,headers:()=>({}),terminalBeginRound:noop,terminalFinalStats:value=>value,
+    headers:()=>({}),terminalBeginRound:noop,terminalFinalStats:value=>value,
     terminalNumber:Number.isFinite,refreshTerminalStats:noop,requestAnimationFrame:()=>1,cancelAnimationFrame:noop,
     toast:noop,tr:(_, fallback)=>typeof fallback==='string'?fallback:fallback.other,fmt:String,settlePending:noop,
     StrataContextCompaction:require('../ui/web/context-compaction.js'),safeToolMedia:()=>false,

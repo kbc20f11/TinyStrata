@@ -1,1 +1,5 @@
-"""serve - plan v0.3 P8: the API layer (text in, token ids to the engine, text deltas out)."""
+"""TinyStrata API server."""
+
+# Product label shown in the UI. Native engine and MCP protocol versions are independent.
+PRODUCT_VERSION = "1.0.0.0"
+USER_AGENT = f"TinyStrata/{PRODUCT_VERSION}"

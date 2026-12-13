@@ -84,7 +84,7 @@ class BenchmarkProfileMigration(unittest.TestCase):
         self.assertEqual(bench.benchmark_models('all'), list(bench.MODELS))
         self.assertEqual(bench.benchmark_models('all', True), [*bench.MODELS, 'tiel'])
         with self.assertRaisesRegex(ValueError, 'Unsupported benchmark model'):
-            bench.benchmark_models('gptoss')
+            bench.benchmark_models('unknown')
         with self.assertRaises(ValueError): bench.benchmark_models('tiel')
         self.assertEqual(bench.generation_passes(False), (1, 2))
         self.assertEqual(bench.generation_passes(True), (1,))

@@ -21,9 +21,15 @@ const legacy = {temperature: .1, top_p: .88, top_k: 0, max: "1024", seed: "42", 
 const prefs = load(legacy);
 const old = prefs.forModel(gemma);
 assert.equal(old.samplingMode, "custom");
+assert(!Object.hasOwn(old, "esp"));
+const upgraded = load({modelPreferences: {[q4]: {esp: true, top_k: 17}, [gemma]: {esp: false, seed: "42"}}});
+assert.equal(upgraded.forModel(q4).top_k, 17);
+assert.equal(upgraded.forModel(gemma).seed, "42");
+assert(!Object.hasOwn(upgraded.forModel(q4), "esp"));
+assert(!JSON.stringify(upgraded.saveCommon({show: true})).includes('"esp"'));
 assert.deepEqual(thinking.payload(gemma, old), {chat_template_kwargs: {enable_thinking: false}});
 const edited = {...thinking.select(prefs.forModel(q4), q4, "xhigh"),
-  temperature: 0, top_p: .99, top_k: 32, max: "", seed: "", esp: true, thinkingBudget: 0};
+  temperature: 0, top_p: .99, top_k: 32, max: "", seed: "", thinkingBudget: 0};
 const saved = prefs.save(q4, edited);
 assert.deepEqual(prefs.forModel(q4), edited);
 assert.deepEqual(prefs.forModel(gemma), {...old, thinkingByModel: edited.thinkingByModel});
@@ -53,7 +59,7 @@ assert.equal(reloaded.forModel(q4).temperature, 0);
 const other = {...reloaded.forModel(gemma), thinkingBudget: 4096, temperature: .6, samplingMode: "custom"};
 reloaded.save(gemma, other);
 const reset = reloaded.save(q4, {...reloaded.forModel(q4), samplingMode: "model", thinkingByModel: {},
-  thinkingBudget: DEFAULTS.thinkingBudget, max: DEFAULTS.max, seed: DEFAULTS.seed, esp: DEFAULTS.esp});
+  thinkingBudget: DEFAULTS.thinkingBudget, max: DEFAULTS.max, seed: DEFAULTS.seed});
 const afterReset = load(reset);
 assert.equal(afterReset.forModel(q4).samplingMode, "model");
 assert.equal(afterReset.forModel(q4).webSearch, false);

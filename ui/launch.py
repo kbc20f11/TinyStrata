@@ -50,70 +50,13 @@ def api_source_fingerprint(source):
     return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
 
 
-def retired_model(name):
-    # The optional UI also supports an older installed core. Keep this check
-    # local rather than requiring a newly added serve module at UI startup.
-    return isinstance(name, str) and name.strip().lower() in ("gpt-oss", "gptoss", "gpt-oss-20b")
-
-
-def reject_retired_model(name):
-    if retired_model(name):
-        raise ValueError("GPT-OSS is no longer supported by TinyStrata. Choose another installed model. "
-                         "Existing model files and chats have been kept.")
-
-
 def profile_path(runtime, family, backend=None):
-    """A retired primary config stays intact; Qwen uses its separate profile."""
     parent = Path(runtime) / ".tinystrata"
     if backend == "sycl":
         if family not in INTEL_PROFILES:
             raise ValueError("Select a pinned Intel model with its own compatible runtime")
         return parent / INTEL_PROFILES[family][1]
-    path = parent / PROFILES[family][1]
-    if family == "qwen36" and path.is_file():
-        try:
-            cfg = read_json(path)
-        except (OSError, ValueError):
-            cfg = {}
-        if isinstance(cfg, dict) and cfg.get("arch") == "gpt-oss":
-            return parent / "config-qwen36.json"
-    return path
-
-
-def available_default_family(runtime):
-    """Prefer an already downloaded supported model; never download during migration."""
-    arches = {"qwen36": "qwen35moe", "gemma4": "gemma4", "lfm2": "lfm2moe",
-              "clover": "clover_moe", "tiel": "qwen35moe", "inkling2": "inkling2_loop", "qwen4": "qwen4exp"}
-    for family, (model, _) in PROFILES.items():
-        path = profile_path(runtime, family)
-        try:
-            cfg = read_json(path)
-            if not isinstance(cfg, dict) or cfg.get("arch", "qwen35moe") != arches[family]:
-                continue
-            reject_retired_model(cfg.get("arch"))
-            reject_retired_model(cfg.get("model_name"))
-            if cfg.get("model_name", model) != model:
-                continue
-            if family == "qwen4":
-                from serve.model_setup import qwen4_artifacts_ready, qwen4_projector_ready, resolve_executable
-                from serve.qwen4_runtime import runtime_available
-                if not runtime_available(cfg, resolve_executable(cfg)):
-                    continue
-                with_images = cfg.get("vision_mode") in ("cpu", "gpu")
-                if qwen4_artifacts_ready(cfg, path) and (not with_images or qwen4_projector_ready(cfg, path)):
-                    return family
-                continue
-            args = cfg.get("args", [])
-            if not isinstance(args, list) or "--model" not in args[:-1]:
-                continue
-            selected = Path(args[args.index("--model") + 1]).expanduser()
-            if not selected.is_absolute():
-                selected = Path(cfg.get("cwd") or ".") / selected
-            if selected.is_file():
-                return family
-        except (ImportError, OSError, ValueError, TypeError):
-            continue
-    return "qwen36"
+    return parent / PROFILES[family][1]
 
 
 UI_BACKEND_FILES = ("server.py", "launch.py", "stdio.py", "chat_history.py", "web_search.py", "tool_settings.py",
@@ -392,10 +335,8 @@ class Launcher:
         self.port = port_number(args.port if args.port is not None else settings.get("port", 3005 if self.backend == "sycl" else 3000))
         saved_family = settings.get("model_family", "qwen36")
         selected_family = args.model_family or saved_family
-        if args.model_family:
-            reject_retired_model(args.model_family)
-        elif retired_model(selected_family) and self.backend != "sycl":
-            selected_family = available_default_family(self.runtime)
+        if not isinstance(selected_family, str):
+            raise ValueError("Unknown saved model family, expected a family name")
         self.family = FAMILY_ALIASES.get(selected_family, selected_family)
         if self.backend == "sycl":
             if self.family not in INTEL_PROFILES:
