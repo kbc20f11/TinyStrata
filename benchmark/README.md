@@ -88,6 +88,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
+[RTX 3060 12GBでのQwen4入力処理のv3結果と新旧比較](results/qwen4-rtx3060-12gb-20261204.md#2026-12-13-cuda-int8-qsa)
+
 [RTX 3060 12GBでのQwen4とQwen3.6の測定結果](results/qwen4-rtx3060-12gb-20261204.md)
 
 [Radeon RX 9060 XT 16GBでのQwen4とQwen3.6の測定結果](results/qwen4-rx9060-xt-20261204.md)

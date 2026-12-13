@@ -24,9 +24,9 @@ Qwen4 35B-A3B（UD-IQ3_XXS、INT8 KV、MTP 1、GPU 画像入力）で、各 GPU 
 
 | GPU | 測定日 | 短文生成 | 4K 入力 | 16K 入力 |
 | --- | --- | ---: | ---: | ---: |
-| [GeForce RTX 3060 12 GB](benchmark/results/qwen4-rtx3060-12gb-20261204.md#v3-generation-with-mtp) | 2026-12-04 | 101.18 | 1,594.67 | 1,889.20 |
+| [GeForce RTX 3060 12 GB](benchmark/results/qwen4-rtx3060-12gb-20261204.md#2026-12-13-cuda-int8-qsa) | 2026-12-13 | 99.90 | 1,634.07 | 1,934.65 |
 | [Radeon RX 9060 XT 16 GB](benchmark/results/rx-9060-xt.md#qwen4-managed-v3-with-grouped-expert-transfer-events-2026-12-11) | 2026-12-11 | 95.92 | 3,010.22 | 2,901.80 |
-| [RTX PRO 4000 Blackwell SFF 24 GB](benchmark/results/qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp) | 2026-12-10 | 138.49 | 3,155.56 | 3,177.35 |
+| [RTX PRO 4000 Blackwell SFF 24 GB](benchmark/results/qwen4-mtp-dec08-blackwell-v3.md#2026-12-13-cuda-int8-qsa) | 2026-12-13 | 134.23 | 3,176.86 | 3,199.36 |
 
 短文生成は読み込み・入力処理を除いた速度です。4K／16K はそれぞれ 4,096／16,384 トークンの入力処理速度です。測定時期やエンジンの版、メモリ配置も異なります。各行のリンクから測定条件を確認できます。
 
