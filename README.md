@@ -4,19 +4,19 @@
 
 **NVIDIA Ampere 世代以降（CUDA）と AMD RDNA 4（HIP/ROCm）に対応しています。**
 
-**Intel Arc B390（共有 RAM 32 GB）** では Qwen3.6、Tiel Coder、Gemma 4、LFM2.5、Clover（因果生成 D0）を利用できます。ほかの Intel GPU 向けには汎用 SYCL 版を試験提供しています。[Intel 版の動作条件と検証状況](https://github.com/kbc20f11/TinyStrata/issues/19)
+**Intel Arc B390（共有 RAM 32 GB）** では Qwen3.6、Qwen4、Tiel Coder、Gemma 4、LFM2.5、Clover（因果生成 D0）を利用できます。ほかの Intel GPU 向けには汎用 SYCL 版を試験提供しています。[Intel 版の動作条件と検証状況](https://github.com/kbc20f11/TinyStrata/issues/19)
 
 **AMD 構成での注意**　AMD内蔵GPUと別体のRadeonを併用して推論する場合は、**Windowsを起動する前からRadeon側にモニターを接続してください**。内蔵GPU・マザーボード側の映像出力は当面使用しないでください。他ユーザーからPC全体が再起動する報告があり、検証機でも再現しました。起動後の接続変更だけでは再発を防げませんでした。原因は未特定です。[Issue #10](https://github.com/kbc20f11/TinyStrata/issues/10) を参照してください。
 
 ## はじめに
 
-1. [チャット版のインストーラー（TinyStrataUISetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataUISetup.exe) を実行します。GPU に合うファイルを自動で取得します。
+1. [チャット版のインストーラー（TinyStrataUISetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/v1.0.0.0/TinyStrataUISetup.exe) を実行します。GPU に合うファイルを自動で取得します。
 2. デスクトップの **TinyStrata** を開き、**モデル管理** から使いたいモデルをダウンロードします。既定の Qwen3.6 には約 15 GB の空き容量が必要です。
 3. チャットの入力欄でモデルを選び、メッセージを送信します。**ウェブ検索** は既定でオンです。検索語句を外部の検索サービスに送りたくない場合は、送信前にチェックを外してください。
 
-API だけ使う場合は [API 版のインストーラー（TinyStrataSetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe) を実行し、スタートメニューから API を起動します。[モデルのダウンロードと切り替え](#起動したままモデルを切り替える) は API から行えます。
+API だけ使う場合は [API 版のインストーラー（TinyStrataSetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/v1.0.0.0/TinyStrataSetup.exe) を実行し、スタートメニューから API を起動します。[モデルのダウンロードと切り替え](#起動したままモデルを切り替える) は API から行えます。
 
-[配布版の詳細](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) · [更新とソースからの導入](#インストール方法) · [対象モデル](#対象モデル) · [API の設定](#api-サーバー)
+[配布版の詳細](https://github.com/kbc20f11/TinyStrata/releases/tag/v1.0.0.0) · [更新とソースからの導入](#インストール方法) · [対象モデル](#対象モデル) · [API の設定](#api-サーバー)
 
 ## 実測速度の目安
 
@@ -38,7 +38,9 @@ Qwen4 35B-A3B（UD-IQ3_XXS、INT8 KV、MTP 1、GPU 画像入力）で、各 GPU 
 
 ### インストーラーで導入・更新する
 
-[チャット版または API 版](#はじめに) を選びます。「インストール」を押すと、GPU に合ったランタイムの取得と検証が始まります。モデルは同梱していません。更新時はスタートメニューから TinyStrata を終了し、同じ種類のインストーラーで既存のフォルダーを指定してください。PowerShell で導入した環境とは保存先が異なります。
+[チャット版または API 版](#はじめに) を選びます。「インストール」を押すと、GPU に合ったランタイムの取得と検証が始まります。モデルは同梱していません。チャット版は Microsoft Edge WebView2 を使うデスクトップアプリです。チャット版には API も含まれるため、インストーラーはどちらか 1 本で足ります。
+
+更新時は TinyStrata と API を終了し、同じ種類のインストーラーで既存のフォルダーを指定してください。モデル、設定、チャット履歴は引き継がれます。PowerShell で導入した環境とは保存先が異なります。
 
 AMD 版は初回に AMD から対応する HIP ファイルも取得します（RDNA 4 の 1 種類で約 1.3 GB）。Intel Arc B390 では Intel グラフィックスドライバーが必要です。
 
@@ -54,7 +56,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 
 新規インストールも更新も同じコマンドです。**モデル管理**を開いてモデルをダウンロードし、チャットで選択してください。UI のセットアップ中はモデルを自動ダウンロードしません。
 
-Intel Arc B390（共有 RAM 32 GB）だけを搭載した PC では、ハッシュを固定した PTL-H 向けのランタイムを取得し、3 系統のエンジンと 5 モデル分の設定を用意します。ほかの Intel GPU は汎用 SPIR-V 版で機能と RAM・VRAM の空きを確認します。Intel SDK は不要です。ローカルの `.\install.ps1 -Backend sycl -WithUI` でも指定できます。Intel 版は専用のショートカットを作成し、通常は UI に `http://127.0.0.1:3005`、API に `http://127.0.0.1:18085/v1` を使います。既存の CUDA・HIP 版の設定、鍵、履歴は保持します。
+Intel Arc B390（共有 RAM 32 GB）だけを搭載した PC では、ハッシュを固定した PTL-H 向けのランタイムを取得し、6 モデル分の設定を用意します。ほかの Intel GPU は汎用 SPIR-V 版で機能と RAM・VRAM の空きを確認します。Intel SDK は不要です。ローカルの `.\install.ps1 -Backend sycl -WithUI` でも指定できます。Intel 版は専用のショートカットを作成し、通常は UI に `http://127.0.0.1:3005`、API に `http://127.0.0.1:18085/v1` を使います。既存の CUDA・HIP 版の設定、鍵、履歴は保持します。
 
 Intel 版の Qwen3.6・Tiel Coder・Gemma・Clover で画像を使うには、画像対応のランタイムと `-Vision gpu` が必要です。画像エンコーダーを先に起動し、システム用 4 GiB、WDDM 用 768 MiB の余裕を残すため、コンテキスト容量が小さくなります。テキスト専用にするには `-Vision no` を指定してください。LFM はテキスト専用です。Gemma は補助モデルがメモリに収まる場合に MTP 3、収まらない場合に MTP 0 を使います。NPU と Clover D3 には未対応です。
 

@@ -103,6 +103,29 @@ class IntelRuntimeBundleTests(unittest.TestCase):
                   for path in self.destination.rglob("*") if path.is_file()}
         self.assertEqual(actual, self.payloads)
 
+    def test_source_installer_uses_one_versioned_windows_bundle_for_all_b390_profiles(self):
+        path = ROOT / "cmake/intel-runtime-catalog.json"
+        bundle = json.loads(path.read_bytes())["bundle"]
+        self.assertRegex(bundle["url"], r"^https://github\.com/kbc20f11/TinyStrata/releases/download/"
+                                        r"v\d+(?:\.\d+){3}/TinyStrata-api-windows-x64-sycl-[0-9a-f]{12}\.zip$")
+        self.assertGreater(bundle["unpacked_bytes"], bundle["bytes"])
+        if "/v1.0.0.0/" in bundle["url"]:
+            # The first release reuses the tested Intel ZIP pinned in Setup.
+            setup = (ROOT / "scripts/build-windows-setup.ps1").read_text(encoding="utf-8")
+            self.assertIn("'" + bundle["sha256"] + "'", setup)
+        result = self.run_powershell(
+            "$path = " + quote(path) + "; (Get-TinyStrataIntelRuntimeCatalog $path).supported_devices | "
+            "ForEach-Object { Get-TinyStrataIntelRuntimeArtifact -CatalogPath $path -Profile $_.profile } | "
+            "ConvertTo-Json -Depth 5 -Compress")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        profiles = json.loads(result.stdout)
+        self.assertCountEqual([entry["profile"] for entry in profiles],
+                              ["b390-qwen36", "b390-tiel-coder", "b390-clover",
+                               "b390-gemma4", "b390-lfm25", "b390-qwen4"])
+        for entry in profiles:
+            for key in ("url", "bytes", "sha256"):
+                self.assertEqual(entry[key], bundle[key])
+
     def test_bundle_receives_only_the_pinned_stage(self):
         entries = {f"{STAGE}/{name}": data for name, data in self.payloads.items()}
         entries.update({"TinyStrata/serve/server.py": b"unrelated API payload",
