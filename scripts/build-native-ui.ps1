@@ -62,7 +62,7 @@ $build.EnvironmentVariables['NATIVE_SRC'] = Join-Path $repository 'ui\native'
 $build.Arguments = '/d /v:off /c call "%NATIVE_VCVARS%" && rc.exe /nologo native.rc && ' +
     'cl.exe /nologo /std:c++17 /utf-8 /W4 /O2 /MT /EHsc /DUNICODE /D_UNICODE /DNOMINMAX /I. ' +
     '"%NATIVE_SRC%\main.cpp" "%NATIVE_SRC%\worker.cpp" native.res /Fe:..\TinyStrataNative.exe ' +
-    '/link /SUBSYSTEM:WINDOWS WebView2LoaderStatic.lib user32.lib gdi32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib'
+    '/link /SUBSYSTEM:WINDOWS WebView2LoaderStatic.lib user32.lib gdi32.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib dwmapi.lib dxgi.lib'
 if ($Test) {
     $build.EnvironmentVariables['WORKER_TEST'] = Join-Path $repository 'tests\native-desktop-worker.cpp'
     $build.Arguments += ' && cl.exe /nologo /std:c++17 /utf-8 /W4 /MT /EHsc "%WORKER_TEST%" worker.obj' +

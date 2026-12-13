@@ -1,8 +1,14 @@
 # TinyStrata の Windows デスクトップ版（WebView2）
 
-デスクトップ版は、インストール済みの TinyStrata の画面を専用ウィンドウに表示します。起動画面、チャット、ツール、添付、モデル管理、モニターを利用できます。ブラウザー版のショートカットと同じローカル API、モデルファイル、プロファイル、SQLite のチャット履歴を使います。
+デスクトップ版は、インストール済みの TinyStrata の画面を専用ウィンドウに表示します。起動画面、チャット、ツール、添付、モデル管理、モニターを利用できます。更新後も既存のローカル API、モデルファイル、プロファイル、SQLite のチャット履歴を使います。
 
 WebView2 は接続先ごとの設定や復旧用データを `TinyStrata-work\webview2` に保存します。ブラウザーのローカルストレージ、Cookie、API キーは取り込みません。
+
+## 画面の描画
+
+起動した画面の出力先が対応する Radeon RDNA 4（gfx1200・gfx1201）の場合は、[生成中の表示の乱れ](https://github.com/kbc20f11/TinyStrata/issues/43) を避けるため、WebView2 の描画に CPU を使います。判定は起動時のみ行います。推論の GPU 設定、画面の更新頻度、ほかのアプリの設定は変更しません。
+
+この回避策には WebView2 の `--disable-gpu` を使っています。[ブラウザーフラグの動作は将来変わる可能性があります](https://learn.microsoft.com/ja-jp/microsoft-edge/webview2/concepts/webview-features-flags)。ランタイムやドライバーの更新時は、長文生成中にモデル名と思考レベルの欄でポインターを往復し、表示の乱れ、思考欄の追従、CPU と GPU のメモリ使用量を確認してください。
 
 ## 開発用ビルド
 
