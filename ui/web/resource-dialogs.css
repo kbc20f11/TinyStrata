@@ -94,7 +94,8 @@
 .resource-dialog__vram-legend dt { display: flex; align-items: baseline; gap: var(--st-s-2); min-width: 0; }
 .resource-dialog__vram-legend dt::before { content: ""; flex: 0 0 8px; height: 8px; border-radius: 2px; }
 .resource-dialog__vram-legend dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.resource-dialog__expert-share { margin: var(--st-s-3) 0 0; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.resource-dialog__expert-share { margin: var(--st-s-4) 0 0; padding-top: var(--st-s-3); border-top: 1px solid var(--st-line-soft);
+  font-size: var(--st-fs-xs); color: var(--st-ink-soft); font-variant-numeric: tabular-nums; }
 .resource-dialog__expert-range .resource-dialog__note { margin-top: var(--st-s-2); }
 .resource-dialog__fixed-placement p { display: flex; gap: var(--st-s-2); }
 .resource-dialog__reset { margin-inline-end: auto; }

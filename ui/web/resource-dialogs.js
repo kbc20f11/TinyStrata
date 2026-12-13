@@ -9,9 +9,11 @@
     compact: "Compact now", compactNote: "Summarize older exchanges while keeping recent turns. The full original history stays saved; summaries can omit details.",
     compactDisabled: "There are no older exchanges to summarize yet.", compacting: "Summarizing earlier conversation…", compacted: "Compacted: {before} → {after} tokens", summary: "View summary",
     placementTitle: "Expert placement", placementDescription: "Adjust the GPU memory allocated to experts.",
-    fixedPolicy: "Fixed execution policy", gpu: "GPU", cpu: "CPU", target: "Expert allocation",
+    fixedPolicy: "Fixed execution policy", gpu: "GPU", cpu: "CPU", target: "Expert allocation target",
     expertCapacity: "About {size}", expertCapacityAccessible: "About {size} for experts, {free} remaining",
     expertShare: "Experts: VRAM {gpu}% · RAM {ram}%",
+    expertCurrent: "Current placement VRAM {gpu}% ({size}) · RAM {ram}%",
+    vramCurrentFree: "Free now {free} · Minimum free {size}",
     placementDisabled: "Expert placement cannot be adjusted right now.", apply: "Apply and reload", applying: "Reloading model…", applied: "Expert placement updated.",
     vramTotal: "{size} total", vramActual: "GPU memory", vramPreview: "Estimated GPU memory after applying",
     vramModel: "Model and workspace", vramCombined: "Model and other usage",
@@ -308,15 +310,18 @@
         find("[data-expert-target]").textContent = targetText;
         const share = find("[data-expert-share]"), gpu = percent(data.gpuPct), ram = percent(data.cpuPct);
         share.hidden = gpu == null || ram == null;
-        share.textContent = share.hidden ? "" : text("expertShare", {gpu: number(gpu, 1), ram: number(ram, 1)});
+        const currentSize = memory?.experts == null ? null : (memory.estimated ? "≈" : "") + memorySize(memory.experts);
+        share.textContent = share.hidden ? "" : text(currentSize == null ? "expertShare" : "expertCurrent",
+          {gpu: number(gpu, 1), ram: number(ram, 1), size: currentSize});
         find("[data-vram-caption]").hidden = !memory;
         find("[data-vram-legend]").hidden = !memory;
         expertScaleElement.dataset.measured = String(!!(memory && placementScale.bytesPerUnit && placementScale.max > 0));
         if (memory) {
-          const preview = dirty && estimated != null;
-          const experts = preview ? estimated : memory.experts;
+          // Even the default or a saved target can exceed actual residency.
+          // Keep the bar on the slider's scale before edits and after reloads.
+          const experts = estimated ?? memory.experts;
           const free = memory.free + (memory.experts ?? 0) - (experts ?? 0);
-          find("[data-vram-heading]").textContent = text(preview ? "vramPreview" : "vramActual");
+          find("[data-vram-heading]").textContent = text(estimated != null ? "vramPreview" : "vramActual");
           find("[data-vram-total]").textContent = text("vramTotal", {size: memorySize(memory.total)});
           paint(find, {...memory, experts, free});
           if (placementScale.bytesPerUnit) {
@@ -327,7 +332,8 @@
             expertScaleElement.style.setProperty("--expert-width", `${100 * width / memory.total}%`);
           }
         }
-        const note = memory && placementScale.reserve != null ? text("vramMinFree", {size: memorySize(placementScale.reserve * MiB)}) :
+        const note = memory && placementScale.reserve != null ? text(estimated != null ? "vramCurrentFree" : "vramMinFree",
+          {free: memorySize(memory.free), size: memorySize(placementScale.reserve * MiB)}) :
           !memory && !fixed ? text("vramUnknown") : "";
         find("[data-vram-note]").textContent = note;
         find("[data-vram-note]").hidden = !note;

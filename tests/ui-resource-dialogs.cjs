@@ -223,6 +223,8 @@ async function main(){
  const countRange=f.find('[data-expert-range]');
  const left=()=>parseFloat(f.find('[data-expert-scale]').style['--expert-low']);
  const width=()=>parseFloat(f.find('[data-expert-scale]').style['--expert-width']);
+ const aligned=()=>Math.abs(parseFloat(f.find('[data-vram-segment="experts"]').style.width)-
+   width()*Number(countRange.value)/Number(countRange.max)) < 1e-8;
  const originalWidth=width();
  ok(left()===100*10/24 && f.find('[data-vram-row="other"]').hidden,'missing counters keep combined bytes before experts');
  const display=R.memoryDisplay({});
@@ -232,6 +234,8 @@ async function main(){
  }
  ok(countRange.max==='7040'&&countRange.step==='40'&&countRange.value==='6760'&&!countRange.disabled&&f.find('[data-action]').disabled,
    'the slider starts at 768 MiB of headroom and its maximum leaves 256 MiB after rounding down to a native step');
+ ok(aligned()&&f.find('[data-vram-heading]').textContent==='Estimated GPU memory after applying',
+   'the default slider and allocation bar agree even before the first edit');
  const reset = f.find('[data-reset-placement]');
  ok(!reset.hidden && reset.disabled, 'reset is visible and disabled at the unsaved default');
  countRange.value='0';countRange.emit('input');
@@ -239,10 +243,11 @@ async function main(){
  reset.focus();reset.click();await tick();
  ok(countCalls.length===0&&countRange.value==='6760'&&reset.disabled&&f.doc.activeElement===countRange,
    'reset discards a draft locally and restores slider focus and the recommended position');
- ok(f.find('[data-expert-share]').textContent==='Experts: VRAM 50% · RAM 50%'&&
-   f.find('[data-expert-target]').textContent==='About 13.2 GiB','only actual shares and estimated capacity are visible');
- ok(f.find('[data-vram-value="experts"]').textContent==='10 GiB'&&f.find('[data-vram-value="free"]').textContent==='4 GiB'&&
-   f.find('[data-vram-value="combined"]').textContent==='8 GiB','the unedited chart displays actual usage, including unattributed bytes');
+ ok(f.find('[data-expert-share]').textContent==='Current placement VRAM 50% (10 GiB) · RAM 50%'&&
+   f.find('[data-vram-note]').textContent==='Free now 4 GiB · Minimum free 256 MiB'&&
+   f.find('[data-expert-target]').textContent==='About 13.2 GiB','current usage and shares are separate from the allocation target');
+ ok(aligned()&&f.find('[data-vram-value="experts"]').textContent==='13.2 GiB'&&f.find('[data-vram-value="free"]').textContent==='816 MiB'&&
+   f.find('[data-vram-value="combined"]').textContent==='8 GiB','local reset keeps the bar on the recommended target');
  vram.vision=GiB;f.api.refresh();
  ok(f.find('[data-vram-value="combined"]').textContent==='7 GiB'&&f.find('[data-vram-value="vision"]').textContent==='1 GiB'&&
    countRange.max==='7040'&&countRange.value==='6760','separating the image encoder keeps the same Expert range');
@@ -267,6 +272,8 @@ async function main(){
  f.find('[data-action]').click();await tick();
  ok(countCalls.at(-1).gpuExperts===7040&&countCalls.at(-1).reserveMiB===256&&!Object.hasOwn(countCalls.at(-1),'gpuPercent'),
    'Apply sends a legal count plus the supported reserve');
+ ok(aligned()&&f.find('[data-vram-value="free"]').textContent==='256 MiB'&&
+   f.find('[data-expert-share]').textContent.includes('(10 GiB)'), 'a saved request can exceed actual residency after a reload');
  countRange.value='0';countRange.emit('input');f.find('[data-action]').click();await tick();
  ok(countCalls.at(-1).gpuExperts===0&&countCalls.at(-1).reserveMiB===256,'the left endpoint places zero experts on VRAM');
  reset.focus();reset.click();await tick();
@@ -275,8 +282,9 @@ async function main(){
  ok(!reset.hidden&&reset.disabled&&f.doc.activeElement===f.find('[data-close]'),
    'after saving a reset, the button stays visible and focus moves to Close');
  f.state.placement.vram={...vram,expertsEstimated:true};f.api.refresh();
- ok(f.find('[data-vram-value="experts"]').textContent==='≈10 GiB'&&f.find('[data-vram-value="combined"]').textContent==='≈8 GiB',
-   'estimated Expert memory is distinguishable from exact telemetry');
+ ok(aligned()&&f.find('[data-vram-value="experts"]').textContent==='≈13.2 GiB'&&
+   f.find('[data-expert-share]').textContent.includes('(≈10 GiB)')&&f.find('[data-vram-value="combined"]').textContent==='≈8 GiB',
+   'an estimated current reading remains distinct from the restored allocation target');
  f.state.placement.vram={...vram,kv:undefined};f.api.refresh();
  ok(f.find('[data-vram-row="kv"]').hidden&&f.find('[data-vram-value="combined"]').textContent==='10 GiB',
    'unknown KV is not shown as zero and stays in other usage');
