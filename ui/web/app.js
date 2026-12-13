@@ -3778,19 +3778,61 @@ function syncSamplingInputs(s = settings, reset = false) {
   }
   outputs();
 }
+function searchKeyMeta(provider) {
+  // With both keys saved, DDGS cannot infer which one the user wants to edit.
+  let target = provider;
+  if (provider === "ddgs" && !!globalTools?.has_brave_key !== !!globalTools?.has_tavily_key)
+    target = globalTools.has_brave_key ? "brave" : "tavily";
+  if (target === "tavily") return {
+    field: "tavily_api_key",
+    requireKey: provider === "tavily",
+    saved: !!globalTools?.has_tavily_key,
+    label: tr("localTools.tavilyKey", "Tavily Search API key"),
+    missing: tr("localTools.tavilyKeyMissing", "No Tavily key is saved. DDGS does not need one."),
+    required: tr("localTools.tavilyKeyRequired", "Enter a Tavily Search API key or choose DDGS."),
+    rate: provider === "tavily"
+      ? tr("localTools.tavilyRate", "Default: 1 concurrent search, at least 1.1 seconds between starts. Rate-limit headers are respected.")
+      : tr("localTools.ddgsRate", "Default: 1 concurrent search, at least 2 seconds between starts. Repeated queries are cached for 5 minutes."),
+  };
+  if (target === "brave") return {
+    field: "brave_api_key",
+    requireKey: provider === "brave",
+    saved: !!globalTools?.has_brave_key,
+    label: tr("localTools.braveKey", "Brave Search API key"),
+    missing: tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one."),
+    required: tr("localTools.braveKeyRequired", "Enter a Brave Search API key or choose DDGS."),
+    rate: provider === "brave"
+      ? tr("localTools.braveRate", "Default: 1 concurrent search, at least 1.1 seconds between starts. Rate-limit headers are respected.")
+      : tr("localTools.ddgsRate", "Default: 1 concurrent search, at least 2 seconds between starts. Repeated queries are cached for 5 minutes."),
+  };
+  return {
+    field: null,
+    requireKey: false,
+    saved: false,
+    label: tr("localTools.braveKey", "Brave Search API key"),
+    missing: tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one."),
+    required: "",
+    rate: tr("localTools.ddgsRate", "Default: 1 concurrent search, at least 2 seconds between starts. Repeated queries are cached for 5 minutes."),
+  };
+}
 function renderLocalToolStatus() {
   $("s-web-search").checked = !!settings.webSearch;
-  const key = $("s-search-key"), saved = !!globalTools?.has_brave_key;
+  const provider = $("s-search-provider").value, meta = searchKeyMeta(provider);
+  const key = $("s-search-key"), saved = meta.saved;
   const removing = saved && $("s-search-clear").checked;
-  $("search-key-field").hidden = $("s-search-provider").value !== "brave" && !saved && !key.value;
+  $("search-key-field").hidden = !meta.field && !key.value;
+  const keyLabel = $("search-key-label");
+  if (keyLabel) keyLabel.textContent = meta.label;
+  $("s-search-clear").disabled = !saved;
+  if (!saved) $("s-search-clear").checked = false;
   // The server exposes only the presence of a key. Never send the mask as a replacement.
   key.dataset.saved = String(saved);
   key.placeholder = removing ? "" : saved ? "●●●●●●●●●●" : tr("localTools.keyPlaceholder", "Enter an API key");
-  $("search-key-status").textContent = removing || !globalTools ? "" : saved
-    ? tr("localTools.keySaved", "API key saved.") : tr("localTools.keyMissing", "No Brave key is saved. DDGS does not need one.");
-  $("search-rate-note").textContent = $("s-search-provider").value === "brave"
-    ? tr("localTools.braveRate", "Default: 1 concurrent search, at least 1.1 seconds between starts. Rate-limit headers are respected.")
-    : tr("localTools.ddgsRate", "Default: 1 concurrent search, at least 2 seconds between starts. Repeated queries are cached for 5 minutes.");
+  $("search-key-status").textContent = removing && meta.requireKey
+    ? tr("localTools.deleteSwitch", "Deleting this key switches search to DDGS.")
+    : removing || !globalTools || !meta.field ? "" : saved
+      ? tr("localTools.keySaved", "API key saved.") : meta.missing;
+  $("search-rate-note").textContent = meta.rate;
 }
 function setComposerTools(changes) {
   const prev = settings;
@@ -3802,9 +3844,10 @@ function setComposerTools(changes) {
   syncComposerControls();
 }
 $("s-web-search").onchange = () => {
-  if ($("s-web-search").checked && globalTools?.provider === "brave" && !globalTools.has_brave_key) {
+  const activeMeta = searchKeyMeta(globalTools?.provider);
+  if ($("s-web-search").checked && activeMeta.requireKey && !activeMeta.saved) {
     $("s-web-search").checked = false;
-    toast("warn", tr("localTools.braveKeyRequired", "Enter a Brave Search API key or choose DDGS."));
+    toast("warn", activeMeta.required);
     openSettings("search");
     return;
   }
@@ -3821,7 +3864,6 @@ async function loadGlobalTools(drawer = false) {
     if (drawer) {
       $("s-search-provider").value = globalTools.provider;
       $("s-search-concurrency").value = globalTools.max_concurrency;
-      $("s-search-clear").disabled = !globalTools.has_brave_key;
       $("tools-settings-status").textContent = "";
       $("search-provider-fields").disabled = false;
     }
@@ -3834,20 +3876,27 @@ async function loadGlobalTools(drawer = false) {
 }
 async function saveGlobalTools() {
   if (!globalTools || $("search-provider-fields").disabled) return;
-  const key = $("s-search-key").value.trim(), remove = $("s-search-clear").checked;
+  const provider = $("s-search-provider").value, meta = searchKeyMeta(provider);
+  const key = meta.field ? $("s-search-key").value.trim() : "";
+  const remove = meta.field ? $("s-search-clear").checked : false;
   if (key && remove) throw new Error(tr("localTools.keyConflict", "Enter a new key or delete the saved key, not both."));
-  const changes = {provider: $("s-search-provider").value, max_concurrency: Number($("s-search-concurrency").value), revision: globalTools.revision};
+  const changes = {provider, max_concurrency: Number($("s-search-concurrency").value), revision: globalTools.revision};
   if (!key && !remove && changes.provider === globalTools.provider && changes.max_concurrency === globalTools.max_concurrency) return;
-  if (key || remove) changes.brave_api_key = remove ? "" : key;
-  if (checked("s-web-search") && changes.provider === "brave" && !(key || (globalTools.has_brave_key && !remove)))
-    throw new Error(tr("localTools.braveKeyRequired", "Enter a Brave Search API key or choose DDGS."));
+  if (meta.field && (key || remove)) changes[meta.field] = remove ? "" : key;
+  if (remove) changes.provider = "ddgs";
+  if (!remove && checked("s-web-search") && meta.requireKey && !(key || meta.saved))
+    throw new Error(meta.required);
   globalTools = await StrataLocalTools.json("local-ui/settings", {method: "PUT", body: changes, headers});
+  $("s-search-provider").value = globalTools.provider;
   $("s-search-key").value = "";
   $("s-search-clear").checked = false;
-  $("s-search-clear").disabled = !globalTools.has_brave_key;
   renderLocalToolStatus();
 }
-$("s-search-provider").onchange = renderLocalToolStatus;
+$("s-search-provider").onchange = () => {
+  $("s-search-key").value = "";
+  $("s-search-clear").checked = false;
+  renderLocalToolStatus();
+};
 $("s-search-clear").onchange = renderLocalToolStatus;
 // "Use for other apps too": the server keeps these settings as every client's defaults (GET/POST /settings)
 let sharedOn = false, sharedSaving = false, sharedLoading = false, sharedEpoch = 0;

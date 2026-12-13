@@ -42,14 +42,34 @@ def ddgs_clients():
 
 
 class SearchTests(unittest.TestCase):
+    def test_search_worker_only_receives_selected_credential(self):
+        seen = []
+        def record(query, settings, cancel, timeout):
+            seen.append(settings)
+            return {'results': ROWS}
+        svc = search.SearchService(runner=record, intervals={'brave': 0, 'tavily': 0, 'ddgs': 0})
+        self.addCleanup(svc.close)
+        keys = {'brave_api_key': 'test-brave', 'tavily_api_key': 'test-tavily'}
+        for provider in ('ddgs', 'brave', 'tavily'):
+            svc.search('same query', settings={'provider': provider, **keys})
+            expected = {'provider': provider, 'max_concurrency': 1}
+            if provider != 'ddgs':
+                field = provider + '_api_key'
+                expected[field] = keys[field]
+            self.assertEqual(seen[-1], expected)
+        self.assertEqual(len(seen), 3)
+
     def test_settings_and_secret_public_shape(self):
         value = {'provider': 'brave', 'max_concurrency': 2, 'brave_api_key': 'private-api-token'}
-        self.assertEqual(search.public_settings(value), {'provider': 'brave', 'max_concurrency': 2, 'has_brave_key': True})
+        self.assertEqual(search.public_settings(value), {'provider': 'brave', 'max_concurrency': 2, 'has_brave_key': True, 'has_tavily_key': False})
         self.assertNotIn('private-api-token', json.dumps(search.public_settings(value)))
+        tavily_val = {'provider': 'tavily', 'max_concurrency': 2, 'tavily_api_key': 'tvly-private-token'}
+        self.assertEqual(search.public_settings(tavily_val), {'provider': 'tavily', 'max_concurrency': 2, 'has_brave_key': False, 'has_tavily_key': True})
+        self.assertNotIn('tvly-private-token', json.dumps(search.public_settings(tavily_val)))
         for invalid in [False, 0, 5, 1.5, '2']:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 search.validate_settings({'max_concurrency': invalid})
-        for value in [{'provider': 'custom'}, {'url': 'http://localhost/'}, {'brave_api_key': 'bad\r\nHeader:x'}]:
+        for value in [{'provider': 'custom'}, {'url': 'http://localhost/'}, {'brave_api_key': 'bad\r\nHeader:x'}, {'tavily_api_key': 'bad\r\nHeader:x'}]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 search.validate_settings(value)
 
@@ -116,6 +136,76 @@ class SearchTests(unittest.TestCase):
         private = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))
         with patch.object(socket, 'getaddrinfo', return_value=[public, private]), self.assertRaises(search.SearchError):
             search._public_addresses(search.BRAVE_HOST, 443)
+
+    def test_tavily_search_request_normalization_and_errors(self):
+        sent = {}
+
+        class FakeResponse:
+            def __init__(self, status, payload, headers=None):
+                self.status = status
+                self._data = payload if isinstance(payload, bytes) else json.dumps(payload).encode('utf-8')
+                self._headers = headers or {}
+
+            def getheaders(self):
+                return list(self._headers.items())
+
+            def read(self, n=-1):
+                return self._data[:n] if n >= 0 else self._data
+
+        class FakeConn:
+            resp = None
+
+            def __init__(self, host, timeout=None, context=None):
+                sent['host'] = host
+                sent['timeout'] = timeout
+
+            def request(self, method, path, body=None, headers=None):
+                sent['method'] = method
+                sent['path'] = path
+                sent['body'] = json.loads(body.decode('utf-8'))
+                sent['headers'] = headers
+
+            def getresponse(self):
+                return self.resp
+
+            def close(self):
+                pass
+
+        with self.assertRaises(search.SearchError) as caught:
+            search._tavily_search('python', '')
+        self.assertEqual(caught.exception.code, 'missing_key')
+
+        FakeConn.resp = FakeResponse(200, {'results': [
+            {'title': '<b>Python</b>', 'url': 'https://example.org/py', 'content': 'A snippet<script>bad()</script>'},
+            {'title': 'Private', 'url': 'http://127.0.0.1/secret', 'content': 'ignored'},
+        ]})
+        with patch.object(search, '_PinnedHTTPS', FakeConn):
+            out = search._tavily_search('python', 'tvly-secret-token')
+        self.assertEqual(sent['host'], search.TAVILY_HOST)
+        self.assertEqual(sent['method'], 'POST')
+        self.assertEqual(sent['path'], search.TAVILY_PATH)
+        self.assertEqual(sent['headers']['Authorization'], 'Bearer tvly-secret-token')
+        self.assertFalse(sent['body']['include_answer'])
+        self.assertEqual(sent['body']['search_depth'], 'basic')
+        self.assertEqual(out['results'], [{'title': 'Python', 'url': 'https://example.org/py', 'snippet': 'A snippet'}])
+
+        for status, expected_code, retryable in [
+            (401, 'authentication', False),
+            (403, 'authentication', False),
+            (429, 'rate_limited', False),
+            (432, 'quota_exceeded', False),
+            (503, 'provider_error', True),
+        ]:
+            FakeConn.resp = FakeResponse(status, {'detail': 'err'}, {'Retry-After': '5'})
+            with self.subTest(status=status), patch.object(search, '_PinnedHTTPS', FakeConn), self.assertRaises(search.SearchError) as caught:
+                search._tavily_search('python', 'tvly-secret-token')
+            self.assertEqual(caught.exception.code, expected_code)
+            self.assertEqual(caught.exception.retryable, retryable)
+
+        svc = search.SearchService(runner=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('should not run')))
+        with self.assertRaises(search.SearchError) as caught:
+            svc.search('python', settings={'provider': 'tavily', 'tavily_api_key': ''})
+        self.assertEqual(caught.exception.code, 'missing_key')
 
     def test_fixed_provider_connection_pins_ip_and_tls_host(self):
         conn = search._PinnedHTTPS(search.BRAVE_HOST, timeout=1, context=ssl.create_default_context())

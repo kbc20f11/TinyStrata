@@ -3,7 +3,7 @@
 // Only the Japanese catalogue is shipped. Ignore locale preferences from older versions.
 let japaneseMessages = {};
 async function loadJapaneseMessages() {
-  const response = await fetch("web/locales/ja.json?v=20261213.7", {cache: "no-store"});
+  const response = await fetch("web/locales/ja.json?v=20261213.8", {cache: "no-store"});
   if (!response.ok) throw new Error("HTTP " + response.status);
   const data = await response.json();
   if (typeof data?.["chat.you"] !== "string") throw new Error("表示データが不正です。");

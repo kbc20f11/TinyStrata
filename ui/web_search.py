@@ -1,9 +1,10 @@
 """Bounded server-side search for the optional UI; no model/API-server dependency.
 
 DDGS is an optional dependency, imported only in the isolated search worker.
-Brave uses its official LLM Context endpoint. We never fetch result URLs. Provider
-text is untrusted data, not instructions. This module was independently written;
-no Open WebUI implementation or branding is included.
+Brave uses its official LLM Context endpoint and Tavily uses its official Search
+API endpoint. We never fetch result URLs. Provider text is untrusted data, not
+instructions. This module was independently written; no Open WebUI implementation
+or branding is included.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-DEFAULT_SETTINGS = {'provider': 'ddgs', 'max_concurrency': 1, 'brave_api_key': ''}
+DEFAULT_SETTINGS = {'provider': 'ddgs', 'max_concurrency': 1, 'brave_api_key': '', 'tavily_api_key': ''}
 MAX_RESULTS = 5
 MAX_QUERY_CHARS = 500
 MAX_QUERY_WORDS = 75
@@ -41,10 +42,13 @@ DDGS_FALLBACK_BACKENDS = ('duckduckgo', 'startpage', 'mojeek')
 BRAVE_HTTP_TIMEOUT = 30
 BRAVE_HOST = 'api.search.brave.com'
 BRAVE_PATH = '/res/v1/llm/context'
+TAVILY_HTTP_TIMEOUT = 30
+TAVILY_HOST = 'api.tavily.com'
+TAVILY_PATH = '/search'
 _MESSAGES = {
     'invalid_query': 'Enter a search query of at most500 characters and75 words.',
     'invalid_settings': 'The search settings are invalid.',
-    'missing_key': 'Configure a Brave Search API key before using Brave LLM Context.',
+    'missing_key': 'Configure an API key for the selected search provider before searching.',
     'dependency_missing': 'DDGS is not installed. Install the UI search dependency and restart the UI.',
     'rate_limited': 'The search provider is rate limiting requests. Wait before trying again.',
     'quota_exceeded': 'The search provider quota is exhausted. Check the account or try later.',
@@ -79,15 +83,16 @@ def validate_settings(value=None):
     if not isinstance(value, dict) or set(value) - set(DEFAULT_SETTINGS):
         raise ValueError('Invalid search settings')
     out = {**DEFAULT_SETTINGS, **value}
-    if out['provider'] not in ('ddgs', 'brave'):
+    if out['provider'] not in ('ddgs', 'brave', 'tavily'):
         raise ValueError('Unknown search provider')
     n = out['max_concurrency']
     if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 4:
         raise ValueError('Search concurrency must be an integer from1 to4')
-    key = out['brave_api_key']
-    if not isinstance(key, str) or len(key) > 4096 or any(c in key for c in '\r\n\0'):
-        raise ValueError('Invalid Brave API key')
-    out['brave_api_key'] = key.strip()
+    for field_name, label in (('brave_api_key', 'Brave'), ('tavily_api_key', 'Tavily')):
+        key = out[field_name]
+        if not isinstance(key, str) or len(key) > 4096 or any(c in key for c in '\r\n\0'):
+            raise ValueError(f'Invalid {label} API key')
+        out[field_name] = key.strip()
     return out
 
 
@@ -95,7 +100,7 @@ def public_settings(value=None):
     """Safe browser representation; contains neither a key nor part of one."""
     out = validate_settings(value)
     return {'provider': out['provider'], 'max_concurrency': out['max_concurrency'],
-            'has_brave_key': bool(out['brave_api_key'])}
+            'has_brave_key': bool(out['brave_api_key']), 'has_tavily_key': bool(out['tavily_api_key'])}
 
 
 def normalize_query(query):
@@ -307,6 +312,41 @@ def _brave_search(query, key):
         conn.close()
 
 
+def _tavily_search(query, key):
+    if not key:
+        raise SearchError('missing_key')
+    body = json.dumps({'query': query, 'search_depth': 'basic', 'max_results': MAX_RESULTS,
+                       'include_answer': False, 'include_raw_content': False, 'include_images': False}).encode('utf-8')
+    conn = _PinnedHTTPS(TAVILY_HOST, timeout=TAVILY_HTTP_TIMEOUT, context=ssl.create_default_context())
+    try:
+        conn.request('POST', TAVILY_PATH, body=body, headers={'Content-Type': 'application/json', 'Accept': 'application/json',
+                     'Accept-Encoding': 'identity', 'User-Agent': 'TinyStrata/1', 'Authorization': f'Bearer {key}'})
+        response = conn.getresponse()
+        headers = dict(response.getheaders())
+        delay = retry_delay(headers)
+        data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise SearchError('provider_error')
+        if response.status in (401, 403):
+            raise SearchError('authentication')
+        if response.status in (432, 433):
+            raise SearchError('quota_exceeded', retry_after=delay if delay is not None else 60)
+        if response.status == 429:
+            raise SearchError('rate_limited', retry_after=delay if delay is not None else 60)
+        # No redirects, alternate hosts or arbitrary page-fetching are followed.
+        if response.status != 200:
+            raise SearchError('provider_error', retry_after=2, retryable=response.status in (500, 502, 503, 504))
+        payload = json.loads(data)
+        results = payload.get('results') if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            raise SearchError('provider_error')
+        rows = [{'url': row.get('url'), 'title': row.get('title'), 'snippet': row.get('content', '')}
+                for row in results if isinstance(row, dict)]
+        return {'results': normalize_results(rows), 'cooldown': delay or 0}
+    finally:
+        conn.close()
+
+
 def _ddgs_yahoo_results(yahoo, query):
     params = yahoo.build_payload(query, region='us-en', safesearch='moderate', timelimit=None)
     response = yahoo.http_client.get(yahoo.search_url, params=params)
@@ -389,7 +429,12 @@ def _worker_main():
         payload = json.loads(sys.stdin.buffer.read(20000))
         settings = validate_settings(payload['settings'])
         query = normalize_query(payload['query'])
-        data = _ddgs_search(query) if settings['provider'] == 'ddgs' else _brave_search(query, settings['brave_api_key'])
+        if settings['provider'] == 'ddgs':
+            data = _ddgs_search(query)
+        elif settings['provider'] == 'brave':
+            data = _brave_search(query, settings['brave_api_key'])
+        else:
+            data = _tavily_search(query, settings['tavily_api_key'])
         out = {'ok': True, **data}
     except SearchError as exc:
         out = {'ok': False, 'error': exc.to_dict(), 'retryable': exc.retryable}
@@ -407,7 +452,7 @@ def _isolated_search(query, settings, cancel, timeout):
     command = [sys.executable, '-B', str(Path(__file__).resolve()), '--search-worker']
     payload = json.dumps({'query': query, 'settings': settings}, ensure_ascii=False).encode('utf-8')
     env = dict(os.environ)
-    for key in ('BRAVE_API_KEY', 'BRAVE_SEARCH_API_KEY'):
+    for key in ('BRAVE_API_KEY', 'BRAVE_SEARCH_API_KEY', 'TAVILY_API_KEY'):
         env.pop(key, None)
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
@@ -459,7 +504,7 @@ class SearchService:
     """One instance per UI server: shared queue/rate limit/cache across models."""
     def __init__(self, *, runner=None, intervals=None, queue_timeout=20, execution_timeout=35, max_queue=4, cache_ttl=300):
         self._runner = runner or _isolated_search
-        self._intervals = intervals or {'ddgs': 2.0, 'brave': 1.1}
+        self._intervals = intervals or {'ddgs': 2.0, 'brave': 1.1, 'tavily': 1.1}
         self._queue_timeout = queue_timeout
         self._execution_timeout = execution_timeout
         self._max_queue = max_queue
@@ -479,11 +524,14 @@ class SearchService:
             settings = validate_settings(settings)
         except ValueError:
             raise SearchError('invalid_settings') from None
-        if settings['provider'] == 'brave' and not settings['brave_api_key']:
+        provider = settings['provider']
+        key_field = {'brave': 'brave_api_key', 'tavily': 'tavily_api_key'}.get(provider)
+        active_key = settings[key_field] if key_field else ''
+        if key_field and not active_key:
             raise SearchError('missing_key')
         if cancel is not None and cancel.is_set():
             raise SearchError('cancelled')
-        identity = (settings['provider'], hashlib.sha256(settings['brave_api_key'].encode()).digest())
+        identity = (provider, hashlib.sha256(active_key.encode()).digest())
         cache_key = (*identity, query)
         with self._condition:
             if self._closed:
@@ -503,7 +551,11 @@ class SearchService:
             else:
                 if len(self._flights) >= self._concurrency + self._max_queue:
                     raise SearchError('busy', retry_after=2)
-                flight = _Flight(query, settings, identity)
+                # Only the active credential belongs in the queue and worker pipe.
+                worker_settings = {'provider': provider, 'max_concurrency': settings['max_concurrency']}
+                if key_field:
+                    worker_settings[key_field] = active_key
+                flight = _Flight(query, worker_settings, identity)
                 self._flights[cache_key] = flight
                 flight.thread = threading.Thread(target=self._execute, args=(cache_key, flight), daemon=True, name='TinyStrataSearch')
                 flight.thread.start()
@@ -571,7 +623,7 @@ class SearchService:
                     if exc.code in ('rate_limited', 'quota_exceeded') or exc.retryable:
                         with self._condition:
                             self._cooldown[flight.identity] = max(self._cooldown.get(flight.identity, 0), time.monotonic() + delay)
-                    if attempt == 0 and flight.settings['provider'] == 'brave' and delay <= 2 and (exc.retryable or exc.code == 'rate_limited'):
+                    if attempt == 0 and flight.settings['provider'] in ('brave', 'tavily') and delay <= 2 and (exc.retryable or exc.code == 'rate_limited'):
                         queued_until = run_until
                         continue
                     raise

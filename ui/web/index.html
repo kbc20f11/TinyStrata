@@ -330,8 +330,8 @@
         <p class="muted small">ウェブ検索は既定でオンです。不要なときは入力欄のチェックを外せます。Pythonはモデルが必要と判断したとき、常に隔離された環境で実行できます。</p>
         <fieldset class="local-search-fields" id="search-provider-fields">
           <div class="st-field"><label class="st-label" for="s-search-provider">検索サービス</label>
-            <select class="st-input" id="s-search-provider"><option value="ddgs">DDGS · APIキー不要</option><option value="brave">Brave LLM Context</option></select></div>
-          <div class="st-field" id="search-key-field" hidden><label class="st-label" for="s-search-key">Brave SearchのAPIキー</label>
+            <select class="st-input" id="s-search-provider"><option value="ddgs">DDGS · APIキー不要</option><option value="brave">Brave LLM Context</option><option value="tavily">Tavily Search</option></select></div>
+          <div class="st-field" id="search-key-field" hidden><label class="st-label" id="search-key-label" for="s-search-key">Brave SearchのAPIキー</label>
             <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="search-key-status">
             <span class="muted small" id="search-key-status"></span>
             <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span>適用時に保存済みのキーを削除する</span></label></div>
@@ -464,7 +464,7 @@
   </div>
 </dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
-<script src="web/i18n.js?v=20261213.7"></script>
+<script src="web/i18n.js?v=20261213.8"></script>
 <script src="web/preview.js"></script>
 <script src="web/diagrams.js?v=20261101.6"></script>
 <script src="web/code-fences.js?v=20261101.6"></script>
@@ -486,6 +486,6 @@
 <script src="web/model-library.js?v=20261213.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261213.6"></script>
+<script src="web/app.js?v=20261213.8"></script>
 </body>
 </html>
