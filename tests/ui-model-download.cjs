@@ -61,7 +61,7 @@ function fixture(saved=[]){
  const jobs=Object.fromEntries(IDS.map(model_id=>[model_id,{state:'idle',bytes_downloaded:0,total_bytes:100,progress:0,error:null,can_cancel:false,model_id}]));
  const backend={model:IDS[0],jobs,nextError:null,rejectSwitch:false,rollback:false};
  const ctx={console,Map,Promise,Number,JSON,Array,String,Error,encodeURIComponent,AbortSignal,
-  document:{body,activeElement:body,createElement:tag=>new Element(tag)},StrataI18n:{lang:'en'},SPRITE:'web/sprite.svg',
+  document:{body,activeElement:body,createElement:tag=>new Element(tag)},SPRITE:'web/sprite.svg',
   $:element,health:{status:'ok',model:IDS[0],images:true},healthRequestEpoch:0,healthRequestPath:()=> 'health',
   location:{hash:''},loadShared:async()=>{},renderEmptyChat(){},showTab(){},sharedOn:false,messages:[],attachments:[],busy:null,pending:null,
   sharedSaving:false,sharedLoading:false,toolSettingsSaving:false,modelOp:null,resourceOperation:null,resourceDialogs:null,panel:null,lastMetrics:{live:{state:'idle'}},inflight:false,

@@ -18,7 +18,7 @@ if (-not $vcvars) { throw 'The MSVC x64 build tools are missing.' }
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $obj = [IO.Directory]::CreateDirectory((Join-Path $output 'native-obj')).FullName
 # Cache the SDK only in the build tree. Verify the archive on every build,
-# including offline rebuilds, and use only its C++ header and x64 static loader.
+# including offline rebuilds, and use only its C++ headers and x64 static loader.
 $version = '1.0.4370.26'
 $sha256 = '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4'
 $name = "microsoft.web.webview2.$version.nupkg"
@@ -37,7 +37,7 @@ try {
     $stream.Position = 0
     $archive = [IO.Compression.ZipArchive]::new($stream)
     try {
-        foreach ($entry in 'include/WebView2.h', 'x64/WebView2LoaderStatic.lib') {
+        foreach ($entry in 'include/WebView2.h', 'include/WebView2EnvironmentOptions.h', 'x64/WebView2LoaderStatic.lib') {
             $file = $archive.GetEntry("build/native/$entry")
             [IO.Compression.ZipFileExtensions]::ExtractToFile($file, (Join-Path $obj $file.Name), $true)
         }

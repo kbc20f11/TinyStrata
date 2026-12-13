@@ -8,7 +8,7 @@ const formatSource=source.slice(source.indexOf('const numberFormats ='),source.i
 const replyStart=source.indexOf('async function generateReply(');
 const replyEnd=source.indexOf('\n$("composer").onsubmit',replyStart);
 assert(replyStart>=0&&replyEnd>replyStart,'Could not locate the production generateReply function');
-const replySource=source.slice(replyStart,replyEnd);
+const replySource=source.slice(source.indexOf('function toolDisplayName('),source.indexOf('function toolPreview('))+source.slice(replyStart,replyEnd);
 const readinessSource=source.slice(source.indexOf('function modelIsSelectable('),source.indexOf('function syncComposerInput('));
 assert(statsSource.includes('terminalStreamStats'),'Could not locate the production stream statistics helpers');
 assert(replySource.includes('stopStatsClock()'),'generateReply must stop the statistics clock');
@@ -45,7 +45,7 @@ function fixture(){
  badges.className='terminal-stats';phase.className='terminal-phase';el.dataset.i='0';el.append(badges,phase);
  const chat={lastElementChild:el,querySelector:()=>el},scroll={scrollTop:123,scrollHeight:999};
  const ctx={console,Map,Set,Intl,JSON,Number,String,Math,Date,Promise,Error,TextDecoder,AbortController,
-  StrataI18n:{lang:'en'},busy:null,messages:[],performance:{now:()=>now},
+  busy:null,messages:[],performance:{now:()=>now},
   document:{createElement:tag=>new Element(tag),createTextNode:text=>new Text(text)},
   $:id=>id==='chat'?chat:scroll,
   tr:(key,fallback,values={})=>String(fallback).replace(/\{(\w+)\}/g,(_,k)=>values[k]),

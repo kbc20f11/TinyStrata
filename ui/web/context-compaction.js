@@ -4,10 +4,10 @@
 (function (root) {
   const VERSION = 1;
   const positive = (n) => Number.isFinite(n) && n > 0;
-  const aborted = (signal) => { if (signal?.aborted) throw new DOMException("Cancelled", "AbortError"); };
+  const aborted = (signal) => { if (signal?.aborted) throw new DOMException("圧縮を中止しました。", "AbortError"); };
   function failure(message, code) { const error = new Error(message); error.code = code; return error; }
   function budget(context, requestedMax = 0) {
-    if (!positive(context)) throw failure("The model context limit is unavailable", "context_unavailable");
+    if (!positive(context)) throw failure("モデルのコンテキスト上限を取得できませんでした。", "context_unavailable");
     context = Math.floor(context);
     return {context, outputReserve: positive(requestedMax) ? Math.ceil(requestedMax) : Math.max(1, Math.min(8192, Math.floor(context / 4))),
       summaryMax: Math.max(1, Math.min(2048, Math.floor(context / 8))), trigger: Math.floor(context * .85), target: Math.floor(context * .60)};
@@ -38,8 +38,8 @@
     return JSON.stringify(value);
   }
   async function fingerprint(messages, end = messages.length) {
-    if (!Number.isInteger(end) || end < 0 || end > messages.length) throw failure("Invalid compaction boundary", "invalid_checkpoint");
-    if (!root.crypto?.subtle) throw failure("Secure conversation fingerprinting is unavailable", "fingerprint_unavailable");
+    if (!Number.isInteger(end) || end < 0 || end > messages.length) throw failure("圧縮する会話の範囲が正しくありません。", "invalid_checkpoint");
+    if (!root.crypto?.subtle) throw failure("会話の変更を確認するためのハッシュを計算できません。", "fingerprint_unavailable");
     const bytes = new TextEncoder().encode(canonical(messages.slice(0, end).map(semantic)));
     const digest = await root.crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
@@ -89,7 +89,7 @@
   const canCompact = (messages, options) => plan(messages, options) !== null;
   async function create(messages, covered, summary, details = {}) {
     if (!boundary(messages, covered) || typeof summary !== "string" || !summary.trim() || summary.length > 65536)
-      throw failure("The conversation summary is invalid", "invalid_summary");
+      throw failure("会話の要約が無効です。", "invalid_summary");
     return {version: VERSION, covered, fingerprint: await fingerprint(messages, covered), summary: summary.trim(),
       model: typeof details.model === "string" ? details.model : "", createdAt: details.createdAt ?? Date.now(),
       beforeTokens: Number.isFinite(details.beforeTokens) ? details.beforeTokens : null,
@@ -107,9 +107,9 @@
     onProgress("checking");
     const initial = await count(original);
     aborted(signal);
-    if (!Number.isFinite(initial?.prompt_tokens) || initial.prompt_tokens < 0) throw failure("The prompt token count is unavailable", "count_unavailable");
+    if (!Number.isFinite(initial?.prompt_tokens) || initial.prompt_tokens < 0) throw failure("入力のトークン数を取得できませんでした。", "count_unavailable");
     if (initial.model != null && initial.model !== request.model)
-      throw failure("The selected model changed before the conversation was counted", "model_changed");
+      throw failure("トークン数を確認する前にモデルが切り替わりました。", "model_changed");
     const limits = budget(initial.max_context, request.max_tokens);
     const unchanged = (reason) => ({request: original, checkpoint: projection.checkpoint, changed: false,
       beforeTokens: initial.prompt_tokens, afterTokens: initial.prompt_tokens, reason, targetMet: initial.prompt_tokens + limits.outputReserve <= limits.target});
@@ -118,7 +118,7 @@
     if (!selected) {
       const actualMinimum = positive(request.max_tokens) ? Math.ceil(request.max_tokens) : 1;
       if (initial.prompt_tokens + actualMinimum + 8 > limits.context)
-        throw failure("The recent messages exceed the model context; shorten the message or start a new chat", "recent_context_too_large");
+        throw failure("直近のメッセージや添付ファイルがコンテキスト容量を超えています。短くするか、新しいチャットを始めてください。", "recent_context_too_large");
       return unchanged("no_older_turns");
     }
     const sourceFingerprint = await fingerprint(messages, selected.covered);
@@ -128,22 +128,22 @@
     const summary = await summarize(serialize(selected.prefix, selected.previousSummary), limits.summaryMax, {signal, ...limits});
     aborted(signal);
     if (typeof summary !== "string" || !summary.trim() || summary.length > 65536)
-      throw failure("The model did not produce a usable conversation summary", "invalid_summary");
+      throw failure("モデルが有効な要約を生成できませんでした。", "invalid_summary");
     const candidate = {...request, messages: serialize(selected.recent, summary.trim())};
     onProgress("recounting");
     const final = await count(candidate);
     aborted(signal);
     if (final?.model != null && final.model !== request.model)
-      throw failure("The selected model changed while the conversation was being summarized", "model_changed");
-    if (final?.max_context !== initial.max_context) throw failure("The model changed while the conversation was being summarized", "context_changed");
+      throw failure("要約中にモデルが切り替わりました。", "model_changed");
+    if (final?.max_context !== initial.max_context) throw failure("要約中にモデルのコンテキスト容量が変わりました。", "context_changed");
     if (!Number.isFinite(final?.prompt_tokens) || final.prompt_tokens < 0 || final.prompt_tokens >= initial.prompt_tokens)
-      throw failure("The conversation summary did not reduce the prompt", "summary_not_smaller");
+      throw failure("要約しても入力のトークン数が減りませんでした。", "summary_not_smaller");
     if (final.prompt_tokens + limits.outputReserve + 8 > limits.context)
-      throw failure("The recent messages still exceed the model context; shorten the message or start a new chat", "recent_context_too_large");
+      throw failure("要約後もコンテキスト容量を超えています。直近のメッセージを短くするか、新しいチャットを始めてください。", "recent_context_too_large");
     const next = await create(messages, selected.covered, summary, {model: request.model, beforeTokens: initial.prompt_tokens, afterTokens: final.prompt_tokens});
     aborted(signal);
     if (next.fingerprint !== sourceFingerprint || historyFingerprint !== await fingerprint(messages))
-      throw failure("The conversation changed while it was being summarized", "conversation_changed");
+      throw failure("要約中に会話の内容が変わりました。", "conversation_changed");
     aborted(signal);
     return {request: candidate, checkpoint: next, changed: true, beforeTokens: initial.prompt_tokens,
       afterTokens: final.prompt_tokens, reason: "compacted", targetMet: final.prompt_tokens + limits.outputReserve <= limits.target};

@@ -6,6 +6,8 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 main { flex: 1; min-height: 0; display: flex; }
 .view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .view[hidden] { display: none; }
+.startup-error { margin: auto; max-width: calc(100% - 32px); padding: var(--st-s-6); }
+.startup-error p { margin: 0 0 var(--st-s-4); }
 .muted { color: var(--st-ink-muted); }
 .small { font-size: var(--st-fs-xs); }
 .card-title { font-weight: var(--st-fw-bold); font-size: var(--st-fs-base); color: var(--st-ink); }
@@ -361,7 +363,6 @@ main { flex: 1; min-height: 0; display: flex; }
 .drawer-group__title { margin: 0; font-size: var(--st-fs-base); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .seg--3 { grid-template-columns: repeat(3, 1fr); }
 .seg--3 button { padding: 0 4px; }
-#lang { width: 100%; }
 @media (max-width: 640px) {
   .chat-settings-label, .composer-hint { display: none; }
   .chat-settings-short { display: inline; }

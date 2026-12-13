@@ -27,12 +27,6 @@
 !/LICENSE
 !/NOTICE
 !/README.md
-!/README.zh-CN.md
-!/README.ja.md
-!/README.de.md
-!/README.fr.md
-!/README.es.md
-!/README.pt-BR.md
 !/requirements.txt
 !/install.ps1
 !/install-ui.ps1
@@ -314,13 +308,7 @@
 !/ui/web/fonts/OFL.txt
 !/ui/web/fonts/*.woff2
 !/ui/web/locales/
-!/ui/web/locales/en.json
-!/ui/web/locales/zh-CN.json
 !/ui/web/locales/ja.json
-!/ui/web/locales/de.json
-!/ui/web/locales/fr.json
-!/ui/web/locales/es.json
-!/ui/web/locales/pt-BR.json
 !/ui/web/vendor/
 !/ui/web/vendor/mermaid/
 !/ui/web/vendor/mermaid/LICENSE

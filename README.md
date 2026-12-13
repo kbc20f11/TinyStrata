@@ -1,215 +1,147 @@
 # TinyStrata
 
-**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt-BR.md)
+**TinyStrata は、30B 級の MoE モデル向けに開発している Windows 専用の高速推論エンジンです。** VRAM が **8–24 GB** の一般的なグラフィックボードを搭載し、システム RAM が **32 GB 以下** の PC を主な対象としています。API と、必要に応じて導入できるチャット UI を提供します。
 
-**TinyStrata is a fast, Windows-only inference engine for 30B-class MoE models.** It primarily targets PCs with mainstream graphics cards (**8–24 GB of VRAM**) and **32 GB of system RAM or less**. It offers an API and an optional chat UI.
+**NVIDIA Ampere 世代以降（CUDA）と AMD RDNA 4（HIP/ROCm）に対応しています。**
 
-**NVIDIA Ampere and newer GPUs (CUDA) and AMD RDNA 4 GPUs (HIP/ROCm) are supported.**
+**Intel Arc B390（共有 RAM 32 GB）** では Qwen3.6、Tiel Coder、Gemma 4、LFM2.5、Clover（因果生成 D0）を利用できます。ほかの Intel GPU 向けには汎用 SYCL 版を試験提供しています。[Intel 版の動作条件と検証状況](https://github.com/kbc20f11/TinyStrata/issues/19)
 
-**Intel Arc B390 with 32 GB of shared RAM is supported on Windows.** The Intel backend includes Qwen3.6, Tiel Coder, Gemma 4, LFM2.5 and causal Clover D0. Qwen/Tiel/Gemma/Clover image input requires an image-capable runtime and `-Vision gpu`; LFM remains text-only. The encoder warms before language weights and automatic KV allocation, retaining the 4 GiB system and 768 MiB WDDM reserves. Image input reduces the available context capacity. Gemma defaults to MTP 3 when its matching assistant fits the memory budget and uses MTP 0 otherwise. NPU acceleration and Clover D3 remain separate work. See the [validation status](https://github.com/kbc20f11/TinyStrata/issues/19).
+**AMD 構成での注意**　AMD内蔵GPUと別体のRadeonを併用して推論する場合は、**Windowsを起動する前からRadeon側にモニターを接続してください**。内蔵GPU・マザーボード側の映像出力は当面使用しないでください。他ユーザーからPC全体が再起動する報告があり、検証機でも再現しました。起動後の接続変更だけでは再発を防げませんでした。原因は未特定です。[Issue #10](https://github.com/kbc20f11/TinyStrata/issues/10) を参照してください。
 
-**AMD display limitation:** With AMD integrated graphics and a separate Radeon inference GPU, connect the monitor to the Radeon card **before starting Windows**. Motherboard/integrated-GPU display output is temporarily unsupported: another user reported whole-PC restarts and we reproduced them on our validation machine. Moving the cable after boot did not prevent recurrence. The cause remains unknown; see [issue #10](https://github.com/kbc20f11/TinyStrata/issues/10).
+## はじめに
 
-## Why we are building TinyStrata
+1. [チャット版のインストーラー（TinyStrataUISetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataUISetup.exe) を実行します。GPU に合うファイルを自動で取得します。
+2. デスクトップの **TinyStrata** を開き、**モデル管理** から使いたいモデルをダウンロードします。既定の Qwen3.6 には約 15 GB の空き容量が必要です。
+3. チャットの入力欄でモデルを選び、メッセージを送信します。**ウェブ検索** は既定でオンです。検索語句を外部の検索サービスに送りたくない場合は、送信前にチェックを外してください。
 
-With PC component prices rising, putting together a high-end PC is increasingly out of reach for many people.
+API だけ使う場合は [API 版のインストーラー（TinyStrataSetup.exe）](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe) を実行し、スタートメニューから API を起動します。[モデルのダウンロードと切り替え](#起動したままモデルを切り替える) は API から行えます。
 
-To address this, TinyStrata was created to run AI locally at high speed on PCs with an RTX 3060-class graphics card or better. Our focus is on making relatively small, 30B-class MoE models run as fast as possible.
+[配布版の詳細](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) · [更新とソースからの導入](#インストール方法) · [対象モデル](#対象モデル) · [API の設定](#api-サーバー)
 
-Our main target is PCs with **8–24 GB of VRAM and 32 GB of system RAM or less**. We believe this range represents the most common configurations for PCs equipped with graphics cards.
+## 実測速度の目安
 
-TinyStrata builds on Strata to use GPU memory efficiently and run 30B-class MoE models quickly with limited VRAM. Our goal is to make long conversations and documents practical on your own PC.
+Qwen4 35B-A3B（UD-IQ3_XXS、INT8 KV、MTP 1、GPU 画像入力）で、各 GPU につき 4 回ずつ API を起動した結果です。速度の単位は 1 秒あたりのトークン数（tok/s）です。
 
-We focus on local inference on Windows and serving it through an API.
+| GPU | 測定日 | 短文生成 | 4K 入力 | 16K 入力 |
+| --- | --- | ---: | ---: | ---: |
+| [GeForce RTX 3060 12 GB](benchmark/results/qwen4-rtx3060-12gb-20261204.md#v3-generation-with-mtp) | 2026-12-04 | 101.18 | 1,594.67 | 1,889.20 |
+| [Radeon RX 9060 XT 16 GB](benchmark/results/rx-9060-xt.md#qwen4-managed-v3-with-grouped-expert-transfer-events-2026-12-11) | 2026-12-11 | 95.92 | 3,010.22 | 2,901.80 |
+| [RTX PRO 4000 Blackwell SFF 24 GB](benchmark/results/qwen4-mtp-dec08-blackwell-v3.md#december-10-follow-up-with-long-text-mtp) | 2026-12-10 | 138.49 | 3,155.56 | 3,177.35 |
 
-TinyStrata automatically selects inference and memory settings for your hardware, so you can start using the API without complex configuration or manual tuning.
+短文生成は読み込み・入力処理を除いた速度です。4K／16K はそれぞれ 4,096／16,384 トークンの入力処理速度です。測定時期やエンジンの版、メモリ配置も異なります。各行のリンクから測定条件を確認できます。
 
-## Model focus
+[全 7 モデルの測定結果（RTX PRO 4000）](benchmark/results/rtx-pro-4000-blackwell-sff-v3-20261205.md) · [Radeon の測定結果](#実測速度--amd-radeonhip) · [Intel Arc B390 の測定結果](#実測速度--intel-arc-b390)
 
-[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) remains the default model, with a balance of speed, memory efficiency and answer quality for PCs with mainstream graphics cards. TinyStrata focuses on compact MoE models and also supports **Qwen4 35B-A3B, Gemma 4 26B-A4B-it, LFM2.5-24B-A2B, Clover-35B-A3B-Preview and Tiel Coder 35B-A3B**.
+<a name="installation"></a>
 
-**Qwen3.6-35B-A3B UD-IQ3_XXS** uses the fixed [Unsloth MTP GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf). The two downloads total about **15.0 GB**: language model including MTP weights **14.1 GB**, and vision projector (`mmproj-F16.gguf`) **0.9 GB**.
+## インストール方法
 
-**Qwen4 35B-A3B UD-IQ3_XXS** is intended for reasoning and reading long documents. On a Qwen4-capable Windows runtime, download it from **Models**, then select it in the chat model picker. The model and its F16 image projector total about **29.63 GB**. TinyStrata prepares the tokenizer, engine pack and embedded MTP draft on disk. The fresh profile uses **MTP1, GPU image input and INT8 KV**. Its automatic context limits are **64K / 128K / 256K** on the **8 / 12 / 16+ GB** VRAM tiers, with KV allocated as needed. [Pinned Unsloth weights](benchmark/results/qwen4-merge-validation-20261204.md#pinned-artifacts)
+### インストーラーで導入・更新する
 
-The Windows builds target CUDA SM86, SM89 and SM120 and Radeon RDNA 4 (`gfx1200` and `gfx1201`). Real-model results are available for RTX 3060 12 GB, RX 9060 XT 16 GB and RTX PRO 4000 Blackwell SFF 24 GB. See the validation record for coverage by device and installation route. [Qwen4 validation and benchmarks](benchmark/results/qwen4-merge-validation-20261204.md)
+[チャット版または API 版](#はじめに) を選びます。「インストール」を押すと、GPU に合ったランタイムの取得と検証が始まります。モデルは同梱していません。更新時はスタートメニューから TinyStrata を終了し、同じ種類のインストーラーで既存のフォルダーを指定してください。PowerShell で導入した環境とは保存先が異なります。
 
-**Gemma 4 26B-A4B-it QAT Q4_0** uses the [Google-official model and vision projector](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) with the [matching Unsloth QAT MTP assistant](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/blob/7b92b5b28818151e8669af2e45e88d6086f490dd/mtp-gemma-4-26B-A4B-it.gguf). The three downloads total **15.886 GB**: model **14.439 GB**, projector **1.195 GB** and assistant **0.252 GB**.
+AMD 版は初回に AMD から対応する HIP ファイルも取得します（RDNA 4 の 1 種類で約 1.3 GB）。Intel Arc B390 では Intel グラフィックスドライバーが必要です。
 
-**LFM2.5-24B-A2B Q4_K_M** uses the official [LiquidAI GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF). Its single language-model download is **14.53 GB**.
+### ソースから導入・更新する
 
-**Clover-35B-A3B-Preview IQ3_XXS** defaults to [AtomicChat’s GGUF](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf) with **IQ3_XXS gate/up and IQ3_S down** Expert projections. The **15.515 GB** language model retains Clover’s own tokenizer and learned bidirectional GDN parameters. TinyStrata extends its context capacity to **256K** on CUDA and HIP. [Official Clover specifies 128K](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview/blob/main/config.json). General answer quality beyond 128K has not been established. TinyStrata adds image input to Clover by reusing the Qwen3.6 projector (**0.899 GB**, **16.414 GB** in total, reused if already downloaded for Qwen). On CUDA and HIP, select it with `run-api.bat --model-family clover`. A new standalone profile uses port **18083** and saves settings in `config-clover.json`. The Intel route supports causal D0 with a **128K** context ceiling. Enable GPU image input on Intel with an image-capable runtime and the installer’s `-Vision gpu` option.
+64 ビット PowerShell で、使いたい構成のコマンドを実行してください。
 
-Managed CUDA and HIP Clover profiles default to causal decoding without drafts, D0 (`--clover-mode causal --clover-draft 0`), and MT1 (`STRATA_IQ_MT_MIN=1`). The managed KV setting (`--kv-type clover-auto`) selects FP8 on Ada or newer CUDA GPUs when native FP8 attention is available. Other configurations use INT8. An explicit KV setting takes precedence. Exact self-speculation D3 remains optional (`--clover-mode self-spec --clover-draft 3 --clover-accept exact`). Compare it with causal decoding on your hardware before enabling it. The image encoder uses the GPU by default. Choose `--vision cpu` for CPU encoding or `--vision no` to disable image input. Vision supports causal or exact self-speculative decoding. LowConfidence block diffusion and approximate threshold acceptance are experimental and require `--vision no`. See the [decoding options](benchmark/README.md#english).
-
-On CUDA and HIP, Clover also offers optional repetition lookup: `--clover-lookup N` proposes at most **0–7 tokens**, with **0/off** as the default. It copies known prompt/history continuations and verifies them with the full causal model and the same penalties. It requires causal D0 and temperature 0, and supports images. Try **3** or **7** on your workload. See [measurements and exactness limits](benchmark/results/clover-lookup-20261107.md). Matches shorter than eight tokens propose at most three tokens. Proposals of four to seven tokens require a match of at least eight tokens.
-
-**Tiel Coder 35B-A3B UD-IQ3_XXS** uses the [Tiel MTP GGUF](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP), based on Ornith-1.5. The model is **13.601 GB**, with its own **0.903 GB** Ornith vision projector (**14.503 GB** total), tokenizer and Sharp chat template. It shares the Qwen35MoE engine while keeping separate model settings. Select **Tiel Coder** in the chat's model dropdown or use `run-api.bat --model-family tiel`; its standalone profile uses port **18084** and `config-tiel-coder.json`. Sampling follows the author's `temperature 1.0`, `top_p 0.95`, `top_k 20`; temperature **0.6** is the author's coding setting. MTP defaults to **3**; `--mtp 0` disables it and `--mtp 1` selects a shorter draft.
-
-Gemma automatically groups long text around fresh images when its current Expert/staging layout supports weight reuse. Low-residency layouts retain the original image path. [Upstream changes, 8/12/16 GiB measurements and recovery tests](benchmark/results/upstream-refresh-20261111.md).
-
-**Inkling 2 Mini** uses its own looped MoE engine and native image encoder. The managed download contains the [pinned Unsloth UD-IQ3_XXS weights](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/19bf97a66719d0165f6f8082a9d59581912a3863/Inkling-2-Mini-UD-IQ3_XXS.gguf) and the [Strata Vision shard](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/04996a1e2c45009b6a04f2af126cb6bdb2ba3587), about **12.30 GB** combined. Install the current package in Model Management. Its standalone API profile is available with `run-api.bat --model-family inkling2` (port **18086**). Thinking defaults to **medium**. DSpark is opt-in with `--draft-model` and a compatible checkpoint. Managed Inkling builds support CUDA and HIP.
-
-On discrete CUDA/HIP GPUs, Inkling uses automatic context targets of **64K / 128K / 256K** for **8 / 12 / 16+ GB** of VRAM. The managed route budgets device KV before Expert placement. On Windows with a single 16 GB RDNA 4 GPU (gfx1200 or gfx1201), automatic placement commits KV in GPU memory as the conversation grows and lends the remaining space to Experts. The API reports the context limit, committed KV rows and current Expert placement.
-
-The managed GPU-first format is **FP8 KV** on Ada and newer CUDA GPUs and discrete RDNA 4 GPUs, and **INT8 KV** on CUDA Ampere. VRAM and context size govern memory allocation and Expert placement. On 16–24 GB Ada and newer CUDA GPUs, the eligible single-GPU 256K profile can lend unused KV rows to Experts. Generation uses fused Flash-GQA.
-
-[RX 9060 XT Inkling benchmark](benchmark/results/inkling2-rx9060-xt-20261127.md)
-
-With image input enabled, the CUDA and discrete HIP routes load the Vision encoder on the GPU before budgeting KV and Experts. The native CPU encoder remains available when the image workspace cannot fit. The CUDA encoder keeps the stored weight precision, uses FP32 arithmetic, and reuses workspace across attention and MLP. On Windows with NVIDIA, Inkling uses the CUDA free-memory estimate and caps it at the driver's free dedicated VRAM when that reading is available.
-
-On 12 GB-class sm_86 GPUs with a 128K context, automatic prefill can use a 1,024-token chunk when GPU headroom permits it. CUDA accepts explicit `--kv-type fp16`, `int8`, or `fp8`. HIP accepts explicit `fp16` or `fp8`.
-
-[Inkling's RTX 3060 benchmark and route comparisons](benchmark/results/inkling2-rtx3060-route-parity-20261125.md)
-
-The CUDA/HIP Qwen, Gemma and LFM engines use an automatic VRAM Expert cache, CPU Expert computation from system RAM, prompt weight streaming and CUDA Graphs. They share the same API and support live model switching, with settings saved separately for each model. Selected Experts are not omitted. They also support automatic physical KV growth without changing the maximum context capacity. The following feature/VRAM tables describe CUDA/HIP; [Intel uses its own text contracts and memory-aware fixed allocation](https://github.com/kbc20f11/TinyStrata/issues/19).
-
-**GPT-OSS support is retired.** It is no longer an active download, launch or benchmark target. [Historical measurements](benchmark/results/gptoss-adoption-20261110.md) are retained; see the status and reintroduction requirements.
-
-| Feature | [Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | [Gemma 4](https://huggingface.co/google/gemma-4-26B-A4B-it) | [LFM2.5](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B) | [Clover](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview) | [Tiel Coder](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP) |
-| --- | --- | --- | --- | --- | --- |
-| Maximum context | 256K | 256K | 128K | 256K (extension) | 256K |
-| Image input | Yes; GPU-resident encoder by default | Yes; GPU-resident encoder by default | No | Yes (TinyStrata extension; GPU-resident encoder by default) | Yes; GPU-resident encoder by default |
-| MTP | 3 | 3 | No | No (exact self-spec D3 optional) | 3 |
-| KV formats | FP32 / INT8 / native FP8 | FP16 / INT8 / native FP8 (experimental) | FP16 / INT8 / native FP8 | FP32 / INT8 / native FP8 | FP32 / INT8 / native FP8 |
-| Automatic KV (default) | FP8 → INT8 | INT8 | FP8 → INT8 | INT8 | FP8 → INT8 |
-
-Image input for Clover is a TinyStrata extension, not an official Clover capability.
-
-The column headings link to the official model cards. **FP8 → INT8** means FP8 KV and native FP8 Attention (Tensor Cores on NVIDIA, WMMA on AMD RDNA 4) when the GPU and compiled kernels support it, otherwise INT8. KV precision is separate from GGUF weight quantization; lower-precision KV can change outputs relative to FP32 (Qwen) or FP16 (Gemma/LFM).
-
-Gemma uses INT8 by default. Native FP8 is experimental and can be selected explicitly with `run-api.bat --model-family gemma4 --kv-type fp8-mma`.
-
-**Automatic context capacity** uses the GPU’s total VRAM as shown below; available free VRAM determines the Expert cache size. An explicit `--max-context N` takes priority.
-
-| Total VRAM (examples) | Qwen3.6 / Gemma 4 / Clover / Tiel Coder | LFM2.5 |
-| --- | ---: | ---: |
-| 8 GB | 64K | 64K |
-| 12 GB | 128K | 128K |
-| 16 GB or more | 256K | 128K |
-
-Capacity classes allow for driver reporting differences, so a 16 GB card reported as 15.x GiB still selects 256K for Qwen, Gemma, Clover and Tiel Coder.
-
-<details>
-<summary>Build additional model engines manually if an executable is missing</summary>
-
-From this checkout, use an x64 Visual Studio developer terminal with CUDA installed:
-
-```powershell
-cmake -S . -B ..\TinyStrata-work\build -DTINYSTRATA_BACKEND=CUDA
-cmake --build ..\TinyStrata-work\build --config Release --target tinystrata-gemma4 tinystrata-lfm2 --parallel 4
-```
-
-Start Gemma with `run-api.bat --model-family gemma4` (default port 18082), or LFM with `run-api.bat --model-family lfm2` (default port 18081).
-
-</details>
-
-Current Intel B390 text measurements (`standard: false`, seed1234, four fresh starts/model, context32768, INT8 KV, target-only MTP0). Gemma/LFM use chunk512 and native source `4ad31e7`; Clover retains its unchanged `f14cf6e` package and chunk1024 cohort. The mixed current-artifact set contains 96 text measurements. Separate installed normal API/UI for all five models, new-family tool/state/lifecycle, advertised thinking-OFF, Desktop and background checks passed. The [evidence JSON](benchmark/results/intel-models-text-20261115.json) retains per-model source/executable hashes, prior private failures and the exact scope of the old-runtime update supplement.
-
-| Model | Generation tok/s | 4K prefill tok/s | 16K prefill tok/s |
-|---|---:|---:|---:|
-| Gemma 4 | 13.16 | 395.16 | 352.99 |
-| LFM2.5 | 23.12 | 189.30 | 177.11 |
-| Clover D0 | 18.69 | 201.83 | 190.73 |
-
-These measurements do not establish 30–40 tok/s generation; broader model/backend performance goals remain open in [Issue #11](https://github.com/kbc20f11/TinyStrata/issues/11). Gemma/LFM also completed short/4K/16K corrected-document and code answers on the new binaries, separately from this capped canonical text benchmark. Images and the full fixed-v1 protocol are not covered. [Conditions and remaining gates](https://github.com/kbc20f11/TinyStrata/issues/19).
-
-**Historical Qwen/Tiel c36 control:** four starts, two passes, seed1234, context32768/chunk1024, INT8 KV/MTP3, images N/A. These rates are not new measurements of the retained `f14cf6e` Qwen-family executable:
-
-| Model | Generation tok/s | 4K prefill tok/s | 16K prefill tok/s |
-|---|---:|---:|---:|
-| Qwen3.6 | 32.88 | 307.12 | 274.02 |
-| Tiel Coder | 25.77 | 237.61 | 217.97 |
-
-Tiel was below 30 tok/s in that historical canonical cohort; its generation change from the historical 2026-11-14 result was small, with 4K/16K prefill essentially unchanged. The [review measurements](benchmark/results/intel-review-20261115.json) preserve that earlier comparison separately; different measurement occasions do not isolate an individual optimization's gain. [Conditions and limitations](https://github.com/kbc20f11/TinyStrata/issues/19).
-
-## Installation
-
-Run either installer in 64-bit PowerShell:
-
-**With UI** ([installer](install-ui.ps1)): chat at `http://127.0.0.1:3000`, with the API at `http://127.0.0.1:18080/v1`.
+[UI ありのインストーラー](install-ui.ps1) を使うと、チャットは `http://127.0.0.1:3000`、API は `http://127.0.0.1:18080/v1` で利用できます。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/install-ui.ps1' | iex"
 ```
 
-Use the same command for installation and updates. Open **TinyStrata → Models**, download a model, then select it in chat; UI setup itself does not download a model.
+新規インストールも更新も同じコマンドです。**モデル管理**を開いてモデルをダウンロードし、チャットで選択してください。UI のセットアップ中はモデルを自動ダウンロードしません。
 
-On an Intel Arc B390-only Windows PC with 32 GB shared RAM, the installer selects the Intel runtime and its hash-pinned PTL-H packages. With the new model catalog, one UI installation prepares the three engine families and separate Qwen/Tiel/Gemma/LFM/Clover configurations; it does not download GGUFs during UI setup. Use **Models** to download a model, or supply an existing pinned GGUF through the [local launch options](https://github.com/kbc20f11/TinyStrata/issues/19). Other Intel GPUs can use the generic SPIR-V preview, subject to capability and memory checks. No Intel SDK is required. The separate Intel shortcut normally uses UI **3005** and API **18085**, preserving existing CUDA/HIP settings, keys and history. A local installer accepts `-Backend sycl -WithUI`. Use `-Vision gpu` to enable Qwen/Tiel/Gemma/Clover image input and `-Vision no` to retain the text-only memory budget; LFM remains text-only. Unsupported runtime/model combinations are rejected before unloading the current model. Public archives, ordinary online update/repeat, normal API/UI for all five models, new-family tool/state/lifecycle, advertised thinking OFF and the actual Desktop restart passed. Separate production download cancel/resume and same-source c36-to-current update checks also passed in a private environment with the main installation preserved. See [the delivery status](https://github.com/kbc20f11/TinyStrata/issues/19).
+Intel Arc B390（共有 RAM 32 GB）だけを搭載した PC では、ハッシュを固定した PTL-H 向けのランタイムを取得し、3 系統のエンジンと 5 モデル分の設定を用意します。ほかの Intel GPU は汎用 SPIR-V 版で機能と RAM・VRAM の空きを確認します。Intel SDK は不要です。ローカルの `.\install.ps1 -Backend sycl -WithUI` でも指定できます。Intel 版は専用のショートカットを作成し、通常は UI に `http://127.0.0.1:3005`、API に `http://127.0.0.1:18085/v1` を使います。既存の CUDA・HIP 版の設定、鍵、履歴は保持します。
 
-**API only** ([installer](install.ps1)): the same API without the UI.
+Intel 版の Qwen3.6・Tiel Coder・Gemma・Clover で画像を使うには、画像対応のランタイムと `-Vision gpu` が必要です。画像エンコーダーを先に起動し、システム用 4 GiB、WDDM 用 768 MiB の余裕を残すため、コンテキスト容量が小さくなります。テキスト専用にするには `-Vision no` を指定してください。LFM はテキスト専用です。Gemma は補助モデルがメモリに収まる場合に MTP 3、収まらない場合に MTP 0 を使います。NPU と Clover D3 には未対応です。
 
-For a prebuilt API, run [TinyStrataSetup.exe (Windows beta)](https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/TinyStrataSetup.exe). Setup detects supported NVIDIA, Radeon RDNA 4, or Intel Arc B390 hardware and downloads the required runtime.
+対応していないモデルとランタイムの組み合わせは、現在のモデルを解放する前に拒否します。5 モデルでの API・UI 利用、更新、ダウンロードの中断・再開、再起動の検証内容や既存 GGUF の指定方法は [Intel 版の記録](https://github.com/kbc20f11/TinyStrata/issues/19) を参照してください。
+
+[API のみのインストーラー](install.ps1) では、UI を導入せずに同じ API を利用できます。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/install.ps1' | iex"
 ```
 
-Model weights are not downloaded automatically. Choose a model through the API, or opt in during setup from a local checkout with `.\install.ps1 -ModelFamily gemma4 -DownloadModel`.
+モデルは自動ダウンロードしません。API で選ぶか、ローカルのインストーラーで `.\install.ps1 -ModelFamily gemma4 -DownloadModel` のように明示的に指定してください。
 
-Use the same command for installation and updates. In a local Git checkout, normally update with:
+API のみの構成も、新規インストールと更新は同じコマンドです。ローカルの Git チェックアウトでは、通常は次の手順で更新します。
 
 ```powershell
 git pull
 .\install.ps1
 ```
 
-`-Rebuild` forces a native engine rebuild; normal updates do not require it.
+`-Rebuild` はネイティブエンジンを強制的に再ビルドするオプションで、通常の更新には不要です。
 
-**AMD runtime default:** automatic installs and updates use the private **ROCm `10.2.0a20260930` SDK (HIP 7.17)** in the work directory, rather than an older global `HIP_PATH` or system SDK. An explicit `-HipDirectory` still selects a custom SDK. Matching HIP/COMGR/Kpack libraries and verified SDK math paths are shared by the model engines and Vision; updates prepare a separate native generation before publishing settings. Drivers, System32 and the persistent system PATH are not changed.
+**AMD ランタイム**　自動インストール・更新では、古いグローバルの `HIP_PATH` やシステム SDK よりも、作業フォルダー内の専用 **ROCm `10.2.0a20260930` SDK（HIP 7.17）** を使います。`-HipDirectory` を明示した場合は、そのカスタム SDK を尊重します。モデルと Vision で HIP・COMGR・Kpack の組み合わせと検証済みの SDK 数学ライブラリの場所を統一し、更新時は新しいネイティブエンジンを別に用意してから設定を切り替えます。ドライバー・System32・永続的なシステム PATH は変更しません。
 
-Windows HIP uses the driver's minimum VMM granularity only when the three app-local core hashes, actual loaded runtime and compiled HIP version (7.17 or newer) pass verification. Legacy, mismatched or unverified runtimes retain a **4 MiB allocation floor**. For coarse recovery, set `$env:TINYSTRATA_HIP_VMM_COARSE='1'` before launch; **any nonempty value forces coarse backing**, so remove the variable to restore automatic selection. Graceful native unload allows **60 seconds only for verified sub-4-MiB HIP**, with the existing budget on other paths. The AMD display limitation above remains in effect. See [validation and remaining limits](benchmark/results/hip-runtime-vmm-20261107.md).
+Windows HIP は、アプリに同梱した 3 ファイルのハッシュ・実際に読み込んだランタイム・コンパイル時の HIP バージョン（7.17 以降）が検証を通った場合だけ、ドライバーが報告する最小 VMM 粒度を使います。従来版・不一致・未検証では **4 MiB を割り当ての下限**にします。復旧時は起動前に `$env:TINYSTRATA_HIP_VMM_COARSE='1'` を設定できます。**空でない値はすべて粗い粒度を強制する**ため、自動選択に戻すには環境変数を削除してください。正常終了を待つ時間は、**検証済みで 4 MiB 未満の HIP のみ 60 秒**とし、ほかの経路の待機時間は維持します。冒頭の AMD 映像出力制限は引き続き適用します。[検証結果と残る制約](benchmark/results/hip-runtime-vmm-20261107.md)を参照してください。
 
-The optional green-themed UI supports the seven README languages, image input and live generation statistics. Under **About → Settings → Appearance**, choose **Follow OS** (default), **Light** or **Dark**. This browser remembers your choice across restarts.
+### チャットと API の起動
 
-The Windows UI installer creates a **TinyStrata** desktop shortcut. Open it to start or reuse the local API and UI and open the chat in your browser. The API-only installer does not create this shortcut. You can also run this command or double-click `run-ui.bat`:
+チャット画面は日本語表示で、画像の添付や生成状況のリアルタイム表示に対応しています。**設定 → 一般 → 配色** から **OSに従う**（既定）・**ライト**・**ダーク** を選べます。配色はアプリまたはブラウザーに保存されます。
+
+PowerShell で UI を導入すると、デスクトップに **TinyStrata** のショートカットが作成されます。開くとローカルの API と UI を起動し、起動済みなら再利用して、ブラウザにチャットを表示します。API のみのインストーラーは、このショートカットを作成しません。次のコマンドや `run-ui.bat` のダブルクリックでも起動できます。
 
 ```powershell
 & "$env:LOCALAPPDATA\TinyStrata\run-ui.bat"
 ```
 
-For the API-only installation, use `run-api.bat`:
+API のみの構成では `run-api.bat` を使います。
 
 ```powershell
 & "$env:LOCALAPPDATA\TinyStrata\run-api.bat" --port 18080
 ```
 
-### UI tools and saved chats
+### UI のツール・チャット保存
 
-Use the **Models** tab to download models or remove their downloaded files. The chat model picker lists installed models only. Deletion requires confirmation. Switch to another model before deleting the active one. Shared files needed by another model are retained.
+モデルのダウンロードとファイルの削除は **モデル管理** で行います。チャットのモデル選択欄には、インストール済みのモデルだけを表示します。削除する前に確認画面が開きます。使用中のモデルを削除するには、先に別のモデルへ切り替えてください。他のモデルが使用する共有ファイルは残します。
 
-Thinking controls follow the selected model: Qwen3.6, Clover and Gemma 4 offer **On / Off**, initially **On**; LFM2.5 is always **On**. Tiel Coder offers **Off / Low / Medium / High**, initially **Medium** (`xhigh` for High). The UI remembers each model's choice separately. Tiel's [Sharp template](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates#setting-reasoning-effort) implements effort levels through prompt instructions; they are not numeric token budgets, and High does not guarantee a better answer.
+思考の設定はモデルごとに保存します。**チャット設定 → 思考予算（トークン）** は、空欄にするとサーバーの設定に従い、0 にすると思考の上限を解除します。思考レベルや回答全体の出力上限とは別の設定です。
 
-Qwen4 offers **Off / Low / High / High (xhigh)** with **High** as the initial setting, following its model card. [Qwen4 model card](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+| モデル | 思考の選択肢 | 初期値 |
+| --- | --- | --- |
+| Qwen3.6・Clover・Gemma 4 | オフ／オン | オン |
+| LFM2.5 | オンのみ | オン |
+| Tiel Coder | オフ／低／中／極高(xhigh) | 中 |
+| [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) | オフ／低／高／極高(xhigh) | 高 |
+| Inkling 2 Mini | オフ／最小／低／中／高／極高(xhigh) | 中 |
 
-Web search is **on by default** in a fresh UI, using **DDGS without an API key** when no provider has been saved. Turn off the **Web search** checkbox beside **Chat settings** to disable it; this browser remembers that choice across restarts for all supported models. Previously saved on/off, provider and API-key choices are preserved. Configure the provider, API key and concurrency in Chat settings. Python execution is always available when the model needs it; completed Python code blocks also have a **Run Python** button for manual execution.
+Tiel Coder の思考レベルは [Sharp テンプレート](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates#setting-reasoning-effort) で指示文を追加する機能です。レベルを上げても、より正しい回答が得られるとは限りません。
 
-- **Search:** DDGS needs no key and defaults to one concurrent search with at least 2 seconds between starts. Brave needs an API key and defaults to one concurrent search with at least 1.1 seconds between starts; rate-limit headers are respected. Search results are cached for 5 minutes. Search and page reads share a limit of 3 web lookups per reply. With Web search on, models can also read public HTTP(S) pages, without JavaScript, login or PDF support. Reads have a 10-second limit and reject responses over 512 KiB; returned text is limited to 20,000 characters with truncation flagged. Reads use a 5-minute cache and at least 2 seconds between starts, and share the configured concurrency. Provider, key and concurrency settings are shared across models by the UI server; keys are protected with Windows DPAPI and are not returned to the browser.
-- **Current time:** the UI's initial system prompt includes the PC's local date and IANA timezone, fixed for each reply; this date context stays stable within the same local day. A model's knowledge cutoff is not the current date. `get_current_time` supplies exact time, optionally in another IANA timezone. The PC clock is not verified against internet time.
-- **Calculator:** always available for bounded decimal arithmetic with 100 significant digits and disclosed rounding, without starting Pyodide. No additional dependencies are installed.
-- **Python:** standard-library code runs in an isolated browser iframe/worker using Pyodide, with a 10-second execution limit and no network, host filesystem, shell or `pip` access. First use downloads a pinned, SHA-256-verified runtime of about **13.5 MB** into the work directory, outside Git; later runs reuse it.
-- **History:** chats, tool results and manual Python results are saved in SQLite at `TinyStrata-work/runtime/ui/chat-history.sqlite3` by default and can be reopened in another browser. Existing browser history is imported, with the original import retained as a backup.
+画像対応モデルでは、入力欄の **画像** をオフにすると画像エンコーダーを解放できます。オンに戻すと再読み込みします。過去の画像や会話履歴は残ります。
 
-These features belong to the optional UI; API-only inference is unchanged. Runtime licenses are included in [the Pyodide license](ui/python-runtime-LICENSE.txt) and [third-party notices](ui/python-runtime-NOTICES.txt).
+UI の設定をまだ保存していない場合、ウェブ検索は**既定でオン**になります。検索サービスを未設定の場合は、**API キー不要の DDGS**を使います。入力欄の **チャット設定** の隣にある **ウェブ検索** のチェックを外すとオフになり、このブラウザでは再起動後も対応モデル共通で設定を保持します。保存済みのオン／オフ・検索サービス・API キーは変更しません。検索サービス・API キー・同時実行数は **設定 → ウェブ検索** で指定します。Python 実行はモデルが必要としたときにいつでも利用できます。生成が完了した Python コードブロックは、**Pythonを実行**ボタンから手動でも実行できます。
 
-### Automatic context compaction
+- **検索** DDGS はキー不要で、既定では同時実行数 1、開始間隔は最低 2 秒です。Brave は API キーが必要で、既定では同時実行数 1、開始間隔は最低 1.1 秒とし、レート制限ヘッダーにも従います。検索とページ取得は合計で 1 回の回答につき最大 3 回です。ウェブ検索がオンの場合、公開 HTTP(S) ページの本文も取得できます。JavaScript・ログイン・PDF は非対応で、取得は最大 10 秒、512 KiB を超える応答は拒否し、返す本文は 20,000 文字までで切り詰めの有無を明示します。検索結果・ページ本文は 5 分間キャッシュし、ページ取得の開始間隔は最低 2 秒、同時実行数は検索と共通です。検索プロバイダー・キー・同時実行数は UI サーバーが全モデルで共通管理します。キーは Windows DPAPI で保護し、ブラウザへ返しません。
+- **現在日時** UI は PC 時計のローカル日付と IANA タイムゾーンを初期システムプロンプトに渡し、回答内で固定します。同じローカル日付内では、時刻の経過だけでこの情報は変わりません。モデルの学習知識の期限は現在日付とは別です。正確な時刻は `get_current_time` で取得でき、別の IANA タイムゾーンも指定できます。PC 時計とインターネット時刻との照合は行いません。
+- **電卓** 有効数字 100 桁の範囲制限付き十進演算をいつでも使え、丸めの有無も返します。Pyodide の起動や追加依存のインストールは不要です。
+- **Python** Pyodide を使い、隔離したブラウザの iframe・Worker 内で標準ライブラリのコードを実行します。実行は 10 秒までで、ネットワーク・ホストのファイル・シェル・`pip` は利用できません。初回のみ、バージョンを固定して SHA-256 で検証する約 **13.5 MB** のランタイムを Git 管理外の作業ディレクトリへダウンロードし、以後は再利用します。
+- **履歴** 会話・ツールの結果・手動で実行した Python の結果は、既定で `TinyStrata-work/runtime/ui/chat-history.sqlite3` に保存し、別のブラウザからも開けます。従来のブラウザ内履歴は取り込み、取り込み時の元データもバックアップとして保持します。
 
-The optional UI enables **Automatically compact context** in Chat settings by default. Before a reply and between local tool rounds, it counts the active prompt with the current model’s tokenizer. When the prompt plus reserved output space reaches **85%** of the context limit, the current model summarizes older exchanges. The most recent exchanges, including at least two user turns, remain verbatim; tool calls and their results stay together. System instructions and available tools are preserved.
+これらは UI 専用の機能で、API のみで使う場合の推論処理は変わりません。ランタイムのライセンスは [Pyodide のライセンス](ui/python-runtime-LICENSE.txt)と[依存ライブラリの表記](ui/python-runtime-NOTICES.txt)に同梱しています。
 
-Rolling summaries are saved with the chat in SQLite, while the full original conversation remains available in the UI. Editing or rewinding into a summarized part invalidates that checkpoint. A failed or interrupted summary does not delete messages or replace a valid checkpoint. Summaries can lose details; this is conversation summarization, separate from KV quantization. After compaction, the changed prefix must be processed again once before subsequent turns can reuse its KV cache.
+### コンテキストの自動圧縮
 
-Click **KV** in the chat footer to open a context-usage doughnut and **Compact now**. Manual compaction works even when automatic compaction is off, keeps the latest two user exchanges intact, and retains the original messages and attachments in SQLite. The compacted context is loaded immediately without adding a message to the conversation.
+**設定 → チャット** では、**コンテキストを自動圧縮**が既定で有効です。回答の前とローカルツール実行後に、現在のモデルの tokenizer で入力を数えます。入力と回答用の予約領域の合計がコンテキスト上限の **85%** に達すると、現在のモデルで古いやり取りを要約します。直近の会話は最低 2 回分のユーザーメッセージを含めて原文のまま残し、ツール呼び出しと実行結果を分断しません。システム指示と利用可能なツールは維持します。
 
-Click **Expert placement** beside it to choose **Auto** or the **number of routed Experts to keep on the GPU**. The control uses steps appropriate to the model and shows the percentage as a guide. Applying a change reloads the model and saves the choice for that model. Actual placement depends on available VRAM and Expert sizes. At zero Experts, routed Experts have no resident GPU cache; shared weights, KV and the image encoder still use the GPU.
+要約はチャットと一緒に SQLite に保存し、元の会話全文も UI に残します。要約済みの範囲を編集・巻き戻しした場合、その要約を無効にします。要約の失敗や中断では、メッセージを削除したり有効な要約を置き換えたりしません。要約では細部が失われることがあり、KV 量子化とは別の機能です。圧縮直後は入力の先頭部分が変わるため一度読み直しますが、それ以降の会話では再び KV キャッシュを再利用できます。
 
-The trigger reserves the requested output limit, or up to **8K tokens** (at most a quarter of the context) when no limit is set. A summary uses up to **2K output tokens**, capped at an eighth of the context. Images use a conservative token allowance when their exact encoded size is unavailable. An individual message or attachment that cannot fit still needs to be shortened. The counting endpoint, `POST /v1/chat/token-count`, does not generate text or change the model’s KV cache; API clients are not automatically compacted.
+チャット下部の **コンテキスト** をクリックすると、使用量のドーナツ表示と **今すぐ圧縮** ボタンが開きます。自動圧縮をオフにしていても手動で実行でき、直近2回のユーザー発言とその応答は原文のまま保持します。元のメッセージと添付は SQLite に残ります。圧縮後のコンテキストはその場で読み込まれ、会話に余分なメッセージを追加しません。
 
-The design follows [Open WebUI’s rolling context compaction](https://docs.openwebui.com/troubleshooting/context-window/) and [Anthropic’s context-engineering guidance](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents).
+隣の **エキスパート配置** では、**自動** または **GPU に常駐させるエキスパート数**を選べます。モデルに適した刻みで指定でき、割合は目安として併記されます。適用時はモデルを読み込み直し、選択をモデルごとに保存します。実際の配置は空き VRAM やエキスパートの大きさによって変わります。0個ではルーティング対象のエキスパートを GPU に常駐させませんが、共有重み・KV・画像エンコーダーは引き続き GPU を使います。
 
+回答用には指定した出力上限を予約し、未指定なら最大 **8K トークン**、かつコンテキストの 4 分の 1 以下を確保します。要約の出力は最大 **2K トークン**、かつコンテキストの 8 分の 1 以下です。画像のエンコード後の正確なサイズが不明な場合は、余裕を持ったトークン数を見込みます。単一のメッセージや添付ファイルだけで容量を超える場合は、内容を短くする必要があります。計数用の `POST /v1/chat/token-count` は生成や KV キャッシュの変更を行わず、API クライアントの会話を自動圧縮することもありません。
 
-### Switch models without restarting
+[Open WebUI のローリング要約](https://docs.openwebui.com/troubleshooting/context-window/)と[Anthropic のコンテキスト設計指針](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)を参考にしています。
 
-`GET /v1/models` lists the supported models. To download Gemma on the running API server and check its progress:
+### 起動したままモデルを切り替える
+
+`GET /v1/models` で対応モデルを確認できます。起動中の API サーバーで Gemma をダウンロードし、進捗を確認する例です。
 
 ```powershell
 $api = 'http://127.0.0.1:18080'
@@ -218,206 +150,323 @@ Invoke-RestMethod "$api/v1/model/download" -Method Post -ContentType 'applicatio
 Invoke-RestMethod "$api/v1/model/download?model=gemma-4-26b-a4b-it"
 ```
 
-Repeat the progress request until `state` is `ready`, then switch explicitly. Downloading an inactive model does not activate it:
+進捗確認を繰り返して `state` が `ready` になったら、明示的に切り替えます。使用中でないモデルのダウンロードは準備だけを行い、自動では切り替わりません。
 
 ```powershell
 Invoke-RestMethod "$api/v1/model/switch" -Method Post -ContentType 'application/json' -Body '{"model":"gemma-4-26b-a4b-it"}'
 Invoke-RestMethod "$api/v1/model/switch"
 ```
 
-To start directly with Gemma, run `run-api.bat --model-family gemma4`; its default API address is `http://127.0.0.1:18082/v1`. For LFM, replace `gemma-4-26b-a4b-it` in the download, progress and switch requests above with `lfm2.5-24b-a2b`, or start it with `run-api.bat --model-family lfm2` (default API address `http://127.0.0.1:18081/v1`).
+初めから Gemma で起動する場合は `run-api.bat --model-family gemma4` を実行します。既定の API アドレスは `http://127.0.0.1:18082/v1` です。LFM を使う場合は、上のダウンロード・進捗確認・切り替えリクエストの `gemma-4-26b-a4b-it` を `lfm2.5-24b-a2b` に置き換えるか、`run-api.bat --model-family lfm2`（既定の API アドレス `http://127.0.0.1:18081/v1`）で起動してください。
 
-For Clover, use `clover-35b-a3b-preview` in the same download, progress and switch requests. The running API's port stays unchanged.
+Clover を使う場合は、同じダウンロード・進捗確認・切り替えリクエストで `clover-35b-a3b-preview` を指定します。起動中の API のポートは変わりません。
 
-For Tiel Coder, use `tiel-coder-35b-a3b` in those requests. Its model, projector, tokenizer and settings remain separate from Qwen even though both use the same engine architecture.
+Tiel Coder は、同じリクエストで `tiel-coder-35b-a3b` を指定します。Qwen と実行アーキテクチャを共有しますが、本体・プロジェクター・トークナイザー・設定は別々に管理します。
 
-Poll `GET /v1/model/switch` until `state` is `ready`. To return to Qwen, send the same switch request with `{"model":"qwen3.6-35b-a3b"}`. Starting a download or switch returns `202`; a switch during generation returns `409`, so retry after generation finishes. Inference during switching returns `503`. The port and authentication stay unchanged. Selection lasts for the current server session; restarting uses the model selected by the launcher.
+Qwen4 は `qwen4-35b-a3b`、Inkling 2 Mini は `inkling-2-mini` を指定してください。
 
-## Measured speed — Qwen3.6
+`GET /v1/model/switch` で `state` が `ready` になるまで確認してください。Qwen に戻す場合は、同じ切り替えリクエストに `{"model":"qwen3.6-35b-a3b"}` を指定します。ダウンロード・切り替えの開始時は `202`、生成中の切り替え要求は `409` を返すので、生成終了後に再試行してください。切り替え中の推論リクエストは `503` になります。ポートと認証設定はそのままです。モデルの選択は今回の起動中だけ有効で、再起動時はランチャーで選んだモデルを使用します。
 
-On the RTX PRO 4000 Blackwell SFF 24 GB, all seven models completed four fresh starts under the application defaults on 2026-12-05. [Generation, 4K/16K input and image results](benchmark/results/rtx-pro-4000-blackwell-sff-v3-20261205.md).
+## TinyStrata を開発する理由
 
-**Latest capacity measurement (2026-11-12):** [All five models at 24/16/12/8 GB](benchmark/results/rtx-pro-4000-blackwell-sff-20261112.md), using current default KV paths, one start per condition, real VRAM reservations, and generation/4K/16K/image tests. This one-pass result is separate from the historical repeated KV comparisons below.
+PC パーツの価格が上昇するなか、ハイエンド PC を組むことは、多くの人にとってますます難しくなっています。
 
-Measured on **2026-11-03** using Windows, an RTX PRO 4000 Blackwell SFF Edition (24 GB), a Ryzen 9 7945HX3D, 64 GB of system RAM and the fixed Unsloth MTP UD-IQ3_XXS model. The image encoder stayed on the GPU during API requests. Thinking, the model’s then-current sampling defaults (temperature 0.7) and MTP 3 were enabled. Prompt chunks and Expert placement were automatic; context capacity was set for each VRAM class. Hybrid CUDA Graphs stayed at their default off; normal all-GPU CUDA Graphs remained enabled.
+そこで TinyStrata は、RTX 3060 クラス以上のグラフィックボードを搭載した PC で、AI をローカルで高速に動かすために作られました。30B 級の比較的小さな MoE モデルを、できるだけ速く動かすことに注力しています。
 
-| Available VRAM | Context capacity | INT8 generation | Native FP8 generation | Notes |
+主な対象は、**VRAM が 8–24 GB、システム RAM が 32 GB 以下**の PC です。この範囲は、グラフィックボードを搭載した PC で最も一般的な構成に当たると考えています。
+
+TinyStrata は Strata を基盤に、限られた VRAM でも 30B 級の MoE モデルを高速に動かせるよう、GPU メモリの効率的な活用に取り組んでいます。これにより、長い会話や文書も手元の PC で扱える環境を目指しています。
+
+開発は Windows 上でのローカル推論と API 提供に集中しています。
+
+ハードウェアに応じて推論・メモリ設定を自動選択するため、複雑な設定や手動調整をせずに API を使い始められます。
+
+## 対象モデル
+
+一般的なグラフィックボードを搭載した PC での速度・省メモリ性・回答品質のバランスを重視し、[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) を既定のモデルとしています。比較的小さな MoE モデルに注力し、**Qwen4 35B-A3B、Gemma 4 26B-A4B-it、LFM2.5-24B-A2B、Clover-35B-A3B-Preview、Inkling 2 Mini、Tiel Coder 35B-A3B にも対応しています**。
+
+**Qwen3.6-35B-A3B UD-IQ3_XXS** は、固定版の [Unsloth MTP GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf) を使います。ダウンロードは 2 ファイル、合計約 **15.0 GB** です。MTP の重みを含む言語モデルが **14.1 GB**、ビジョンプロジェクタ（`mmproj-F16.gguf`）が **0.9 GB** です。
+
+**Qwen4 35B-A3B UD-IQ3_XXS** は推論や長文の読み取りに適したモデルです。Qwen4 対応の Windows ランタイムで「モデル管理」からダウンロードし、チャットのモデル選択から使えます。モデル本体と F16 ビジョンプロジェクタは合計 **約29.63 GB** です。TinyStrata はトークナイザーとエンジン用データ、本体に含まれる MTP の重みをローカルで準備します。新規プロファイルの既定は **MTP1・GPU での画像入力・INT8 KV** です。VRAM **8／12／16 GB 以上**に対してコンテキスト上限を **64K／128K／256K** に設定し、必要に応じて KV の実領域を増やします。 [現在の Unsloth 固定版](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/9bf175881f7277a5721b020e78d42b0983b07cb1) · [MTP 更新の検証](benchmark/results/qwen4-mtp-dec08-blackwell-v3.md) · [初回検証時のファイル](benchmark/results/qwen4-merge-validation-20261204.md#pinned-artifacts)
+
+Windows 向けのビルド対象は CUDA の SM86・SM89・SM120 と Radeon RDNA 4 の `gfx1200`・`gfx1201` です。RTX 3060 12 GB、RX 9060 XT 16 GB、RTX PRO 4000 Blackwell SFF 24 GB では実モデルを検証しました。GPU や導入経路ごとの検証範囲は記録を参照してください。 [Qwen4 の検証とベンチマーク](benchmark/results/qwen4-merge-validation-20261204.md)
+
+**Gemma 4 26B-A4B-it QAT Q4_0** は、[Google 公式の本体・ビジョンプロジェクタ](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) と、[対応する Unsloth の QAT MTP アシスタント](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/blob/7b92b5b28818151e8669af2e45e88d6086f490dd/mtp-gemma-4-26B-A4B-it.gguf) を使います。ダウンロードは 3 ファイル、合計 **15.886 GB** です。本体が **14.439 GB**、プロジェクタが **1.195 GB**、アシスタントが **0.252 GB** です。
+
+Gemma はエキスパートの配置と一時バッファの条件が合うとき、新しい画像の前後にある長いテキストをまとめて処理し、重みを再利用します。GPU に常駐するエキスパートが少ない場合は従来の方法で処理します。[上流の変更点、8／12／16 GiB での測定と復旧試験](benchmark/results/upstream-refresh-20261111.md)
+
+**LFM2.5-24B-A2B Q4_K_M** は、公式の [LiquidAI GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF) を使います。ダウンロードは言語モデルの 1 ファイルで、**14.53 GB** です。
+
+**Clover-35B-A3B-Preview IQ3_XXS** は、[AtomicChat 配布の GGUF](https://huggingface.co/AtomicChat/Clover-35B-A3B-Preview-GGUF/blob/4f7e2918e5315634d9d9720ea4f6e8a9a627a875/Clover-35B-A3B-Preview-AD-IQ3_S-IQ3_XXS.gguf) を既定で使います。エキスパートの **gate/up は IQ3_XXS、down は IQ3_S** です。本体は **15.515 GB** で、Clover 専用のトークナイザーと学習済みの双方向 GDN の追加重みを保持しています。CUDA・HIP 版ではコンテキスト容量を最大 **256K** に拡張します。[公式 Clover の公称上限は 128K](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview/blob/main/config.json) で、128K を超える長文全般の回答品質は未評価です。公式 Clover はテキスト専用ですが、TinyStrata は Qwen3.6 の ビジョンプロジェクタ を流用して画像入力に対応します。ビジョンプロジェクタ は **0.899 GB**、合計 **16.414 GB** で、Qwen 用にダウンロード済みなら再利用します。`run-api.bat --model-family clover` で選択でき、新規の単独プロファイルではポート **18083** を使い、設定は `config-clover.json` に保存します。 Intel 版は因果生成 D0 に対応し、コンテキスト上限は **128K** です。
+
+CUDA・HIP 版の Clover プロファイルは、ドラフトを使わない因果生成 D0（`--clover-mode causal --clover-draft 0`）と MT1（`STRATA_IQ_MT_MIN=1`）を既定とします。KV の既定（`--kv-type clover-auto`）は、Ada 以降の CUDA GPU でネイティブ FP8 Attention が利用できる場合に FP8 を選びます。それ以外は INT8 です。明示した KV 形式が優先されます。exact 自己投機 D3 は任意で選べます（`--clover-mode self-spec --clover-draft 3 --clover-accept exact`）。有効にする前に、使う環境で因果生成との速度を比較してください。画像エンコーダは既定で GPU に常駐し、`--vision cpu` で CPU、`--vision no` で無効にできます。画像入力は因果生成と exact 自己投機に対応し、ブロック拡散・閾値採用には `--vision no` が必要です。LowConfidence 方式のブロック拡散と閾値による近似採用は、明示的に選ぶ実験的な機能です。[生成方式の設定](benchmark/README.md#実行方法)を参照してください。
+
+CUDA・HIP 版の Clover では反復 lookup も任意で使えます。`--clover-lookup N` は提案するトークン数の上限 **0～7** を指定し、**既定は 0（無効）** です。入力・履歴にある続きをコピーして候補とし、同じペナルティを適用した因果モデル全体で検証します。因果 D0・温度 0 が必要で、画像にも対応します。使う入力で **3**・**7** を試してください。[測定結果と一致検証の範囲](benchmark/results/clover-lookup-20261107.md)を参照してください。 一致区間が 8 トークン未満なら提案は最大 3 トークンに抑え、4～7 トークンの提案には 8 トークン以上の一致が必要です。
+
+**Tiel Coder 35B-A3B UD-IQ3_XXS** は、Ornith-1.5 を基にした [Tiel の MTP GGUF](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP) を使います。本体は **13.601 GB**、専用の Ornith ビジョンプロジェクタは **0.903 GB**、合計 **14.503 GB** です。専用の tokenizer と Sharp chat template を保持し、Qwen35MoE の実行経路を共有しながらモデル設定を分けて保存します。チャットのモデル選択で **Tiel Coder** を選ぶか、`run-api.bat --model-family tiel` で起動できます。単独プロファイルのポートは **18084**、設定は `config-tiel-coder.json` です。サンプリングの既定は作者の指定に合わせた `temperature 1.0`、`top_p 0.95`、`top_k 20` で、作者のコーディング評価では温度 **0.6** を使っています。MTP の既定は **3** です。`--mtp 0` で無効に、`--mtp 1` で短いドラフトに変更できます。
+
+CUDA・HIP 版の Qwen・Gemma・Clover・LFM・Tiel Coder はいずれも、空き VRAM に合わせたエキスパートキャッシュ、システム RAM を使った CPU でのエキスパート計算、入力時の重みのストリーミング、CUDA Graph に対応しています。共通の API と起動中のモデル切り替えを利用でき、設定はモデルごとに保存します。モデルが選んだエキスパートは省略しません。また、最大コンテキスト容量を変えずに、会話の長さに応じて KV の物理メモリを自動で増やせます。 以下の機能と VRAM 容量の表は CUDA・HIP 版を対象としています。Intel 版は起動時の空きメモリに応じて KV の容量を決めます。
+
+**Inkling 2 Mini** は専用のループ型 MoE エンジンと画像エンコーダを使います。[固定版の Unsloth UD-IQ3_XXS](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/blob/19bf97a66719d0165f6f8082a9d59581912a3863/Inkling-2-Mini-UD-IQ3_XXS.gguf) と [Strata の画像用ファイル](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata/tree/04996a1e2c45009b6a04f2af126cb6bdb2ba3587) を合わせて **約12.30 GB** です。現行版はモデル管理からダウンロードできます。`run-api.bat --model-family inkling2` で単独の API プロファイルを起動できます（ポート **18086**）。思考の既定は **中**です。DSpark は対応する重みを `--draft-model` で指定すると選べます。対応する配布ビルドは CUDA と HIP です。
+
+[InklingのRTX 3060ベンチと経路比較](benchmark/results/inkling2-rtx3060-route-parity-20261125.md)
+
+CUDA・HIP のディスクリート GPU では、Inkling も VRAM **8／12／16 GB 以上**に応じて **64K／128K／256K** を自動設定の目安にします。標準の起動経路では KV に必要な GPU メモリを見積もってから Expert を配置します。Windows で 16 GB の RDNA 4 GPU（gfx1200／gfx1201）を1枚使い、自動配置を選ぶと、会話が伸びるにつれて KV の実領域を GPU に確保し、空き領域を Expert に使います。コンテキスト上限、確保済みの KV 行数、現在の Expert 配置は API で確認できます。
+
+通常のGPU優先設定では、CUDAのAda以降とディスクリートRDNA 4で**FP8 KV**、CUDAのAmpereで**INT8 KV**を選びます。VRAM容量とコンテキスト長はメモリ確保とExpert配置に使います。16〜24 GBのAda以降のCUDA GPUでは、条件を満たす単一GPU・256K設定で未使用のKV行をExpertに貸し出せます。生成には融合型Flash-GQAを使います。
+
+[RX 9060 XT の Inkling ベンチマーク](benchmark/results/inkling2-rx9060-xt-20261127.md)
+
+画像入力を有効にしたCUDA・ディスクリートHIPでは、KVとExpertの配置を決める前に画像エンコーダーをGPUに載せます。画像の作業領域がVRAMに収まらない場合はCPUで処理します。CUDA版は画像パックの重みの精度を維持し、FP32で演算します。AttentionとMLPは同じ作業領域を使い回します。WindowsのNVIDIA環境では、CUDAの空き容量を使い、ドライバーから専用VRAMの空き容量を取得できる場合は、その値も上限にします。
+
+CUDAのsm_86・12 GB級・128Kの自動設定では、VRAMに余裕があれば入力を1,024トークンずつ処理します。CUDAでは `--kv-type fp16`／`int8`／`fp8`、HIPでは `fp16`／`fp8` を明示指定できます。
+
+**GPT-OSS の対応は終了しました。** 現在のダウンロード・起動・ベンチマークの対象から外し、[過去の計測記録](benchmark/results/gptoss-adoption-20261110.md)は保持しています。
+
+| 機能 | [Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | [Gemma 4](https://huggingface.co/google/gemma-4-26B-A4B-it) | [LFM2.5](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B) | [Clover](https://huggingface.co/Diffuspace/Clover-35B-A3B-Preview) | [Tiel Coder](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP) |
+| --- | --- | --- | --- | --- | --- |
+| 最大コンテキスト | 256K | 256K | 128K | 256K（拡張） | 256K |
+| 画像入力 | 対応（画像エンコーダは既定で GPU 常駐） | 対応（画像エンコーダは既定で GPU 常駐） | なし | 対応（TinyStrata 拡張・既定で GPU 常駐） | 対応（画像エンコーダは既定で GPU 常駐） |
+| MTP | 3 | 3 | なし | なし（exact 自己投機 D3 は任意選択） | 3 |
+| KV 形式 | FP32 / INT8 / ネイティブ FP8 | FP16 / INT8 / ネイティブ FP8（実験的） | FP16 / INT8 / ネイティブ FP8 | FP32 / INT8 / ネイティブ FP8 | FP32 / INT8 / ネイティブ FP8 |
+| KV の自動選択（既定） | FP8 → INT8 | INT8 | FP8 → INT8 | 対応する CUDA では FP8、ほかは INT8 | FP8 → INT8 |
+
+Clover の画像入力は TinyStrata の拡張で、公式 Clover の機能ではありません。
+
+表のモデル名は公式モデルカードへのリンクです。**FP8 → INT8** は、GPU とコンパイル済みカーネルが対応していれば FP8 KV とネイティブ FP8 Attention（NVIDIA では Tensor Core、AMD RDNA 4 では WMMA）を使い、非対応なら INT8 を使うことを示します。KV の精度と GGUF の重みの量子化は別のものです。低精度の KV では、FP32（Qwen）や FP16（Gemma・LFM）と回答が変わる場合があります。
+
+Gemma の既定は INT8 です。ネイティブ FP8 は実験的な機能で、`run-api.bat --model-family gemma4 --kv-type fp8-mma` で明示的に選択できます。
+
+**コンテキスト容量の自動選択**は、下表のように GPU の総 VRAM を基準とし、空き VRAM はエキスパートキャッシュの容量に反映されます。`--max-context N` を指定した場合は、その値を優先します。
+
+| GPU の総 VRAM（目安） | Qwen3.6 / Gemma 4 / Clover / Tiel Coder | LFM2.5 |
+| --- | ---: | ---: |
+| 8 GB | 64K | 64K |
+| 12 GB | 128K | 128K |
+| 16 GB 以上 | 256K | 128K |
+
+ドライバーによる容量表示の差を見込んでいるため、16 GB の GPU が 15.x GiB と表示されても、Qwen・Gemma・Clover・Tiel Coder では 256K が選択されます。
+
+<details>
+<summary>追加モデルの実行ファイルがない場合の手動ビルド</summary>
+
+CUDA を導入した x64 Visual Studio 開発者ターミナルで、このリポジトリから実行してください。
+
+```powershell
+cmake -S . -B ..\TinyStrata-work\build -DTINYSTRATA_BACKEND=CUDA
+cmake --build ..\TinyStrata-work\build --config Release --target tinystrata-gemma4 tinystrata-lfm2 --parallel 4
+```
+
+Gemma は `run-api.bat --model-family gemma4`（既定ポート 18082）、LFM は `run-api.bat --model-family lfm2`（既定ポート 18081）で起動できます。
+
+</details>
+
+## 実測速度 — Qwen3.6
+
+2026-12-05にRTX PRO 4000 Blackwell SFF 24 GBで全7モデルをアプリの既定設定で各4回測定しました。 [生成・4K／16K入力・画像の結果](benchmark/results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
+
+**容量別測定（2026-11-12）** [当時の5モデルの24／16／12／8 GB条件](benchmark/results/rtx-pro-4000-blackwell-sff-20261112.md)。採用済みの既定KV経路と実VRAM予約を使い、各条件1回、生成・4K／16K入力・画像入力を測定しています。以下の過去のKV比較表とは測定回数・条件を区別します。
+
+**2026-11-03** に Windows、RTX PRO 4000 Blackwell SFF Edition（24 GB）、Ryzen 9 7945HX3D、システム RAM 64 GB、固定の Unsloth MTP UD-IQ3_XXS モデルで計測しました。画像エンコーダを GPU に常駐させた状態で API を使用し、思考・当時のモデル既定のサンプリング（温度 0.7）・MTP 3 を有効にしています。入力チャンクとエキスパート配置は自動選択、コンテキスト容量は各 VRAM クラスに合わせた設定です。ハイブリッド CUDA Graph は既定の無効設定、通常の全 GPU 実行時の CUDA Graph は有効です。
+
+| VRAM 条件 | コンテキスト容量 | INT8 生成 | ネイティブ FP8 生成 | 備考 |
 | --- | ---: | ---: | ---: | --- |
-| 24 GB | 256K | 141.52 tok/s | 134.41 tok/s | All weights resident in VRAM |
-| Approximately 16 GB | 256K | 103.69 tok/s | 105.15 tok/s | GPU and CPU Expert computation |
-| Approximately 12 GB | 128K | 92.89 tok/s | 94.74 tok/s | GPU and CPU Expert computation |
-| Approximately 8 GB | 64K | 67.17 tok/s | 69.95 tok/s | GPU and CPU Expert computation |
+| 24 GB | 256K | 141.52 tok/s | 134.41 tok/s | VRAM にすべての重みを常駐 |
+| VRAM を約 16 GB に制限 | 256K | 103.69 tok/s | 105.15 tok/s | GPU と CPU でエキスパートを計算 |
+| VRAM を約 12 GB に制限 | 128K | 92.89 tok/s | 94.74 tok/s | GPU と CPU でエキスパートを計算 |
+| VRAM を約 8 GB に制限 | 64K | 67.17 tok/s | 69.95 tok/s | GPU と CPU でエキスパートを計算 |
 
-Each of the same three input texts was run twice per FP8/INT8 configuration, generating 128 tokens including thinking; sampling settings were left at their model defaults. Speed is total generated tokens divided by total decode time, excluding loading and prompt processing; context values are cache capacities. The reduced-memory rows reserve 8, 12 or 16 GiB on the same 24 GB GPU and use the context capacity for that VRAM class; they are not physical 16/12/8 GB GPU benchmarks.
+同じ 3 種類の入力文を FP8・INT8 の各設定で 2 回ずつ使い、モデル既定のサンプリングで毎回、思考を含む 128 トークンを生成しました。速度は総生成トークン数を総デコード時間で割った値で、読み込み・入力処理は含みません。コンテキストはキャッシュ容量です。VRAM を制限した行は、同じ 24 GB GPU 上で別途 8・12・16 GiB を確保し、各 VRAM クラスに合わせたコンテキスト容量を設定した条件で、物理的な 16/12/8 GB GPU の測定ではありません。
 
-INT8 and FP8 were measured in alternating groups with four independent starts per format, each start running the three inputs twice and generating 128 tokens per request; see the [direct comparison](benchmark/results/qwen-kv-direct-20261103.md) for details.
+INT8 と FP8 を交互に各 4 回独立起動し、各起動で 3 入力を 2 回ずつ・毎回 128 トークン生成する条件で計測しました（詳細は[直接比較](benchmark/results/qwen-kv-direct-20261103.md)）。
 
-[Basalt-based CPU, Clover GPU and checkpoint comparisons](benchmark/results/basalt-adoption-20261105.md#english) use separate controlled settings; they do not replace the historical benchmark tables.
+[Basalt を参考にした CPU 処理・Clover GPU・チェックポイントの比較](benchmark/results/basalt-adoption-20261105.md#日本語)も掲載しています。Expert 予算などを制御した対照実験で、上の通常ベンチ表とは別条件です。
 
-[Further Basalt history review](benchmark/results/basalt-history-20261107.md#english) records packed-byte and CPU-watchdog fixes, the rejected scheduling candidate, and Radeon development comparisons without a headline speedup claim.
+[Basaltの過去コミットの追加検証](benchmark/results/basalt-history-20261107.md#日本語)に、バイト読み出し・CPU停止監視の修正、見送った待機削減案、Radeonでの対照計測を記録しています。大幅な高速化を示す結果ではありません。
 
-Windows HIP hybrid decoding for Qwen, Clover and Tiel uses verified coherent host memory for CPU results. INT8 Clover also shares KV reads from 8K onward for single-row causal decoding on RDNA 4 (gfx1200 and gfx1201). [Controlled 8/12/16 GiB comparisons and adoption decisions](benchmark/results/other-models-20261110.md).
+Windows HIPでは、Qwen・Clover・Tielのハイブリッド生成で、検証済みの共有ホストメモリからCPU計算結果をGPUへ渡します。RDNA 4（gfx1200、gfx1201）のINT8 Cloverは、8K以降の1トークン単位の因果生成でKV読み出しも共有します。[8／12／16 GiB条件の対照計測と採否](benchmark/results/other-models-20261110.md)を掲載しています。
 
-[Clover GDN chain measurements](benchmark/results/gdn-chain-20261105.md#english) cover repeated full-GPU and fixed-budget hybrid comparisons; Qwen retains its existing default path.
+[CloverのGDN融合の計測](benchmark/results/gdn-chain-20261105.md#日本語)では、全GPU常駐とExpert予算固定のハイブリッド経路を比較しています。Qwenの既定経路は維持します。
 
-[Hybrid CPU result merging and measured worker tuning](benchmark/results/basalt-remaining-20261105.md#english)
-are documented separately; the historical benchmark tables remain unchanged.
+[ハイブリッド実行のCPU結果統合と、実測に基づくワーカー数の調整](benchmark/results/basalt-remaining-20261105.md#日本語)
+も掲載しています。過去のベンチマーク表はそのまま残しています。
 
-[Capacity-aware staging under VRAM pressure](benchmark/results/portable-hybrid-20261105.md#english)
-is documented with separate controlled measurements.
+[VRAM制限時の一時バッファ選択](benchmark/results/portable-hybrid-20261105.md#日本語)
+についても、別条件の対照実験を掲載しています。
 
-## Measured speed — Gemma 4
+## 実測速度 — Gemma 4
 
-Measured on the same Windows PC with 64 GB of system RAM, using Gemma 4 26B-A4B-it QAT Q4_0 and its matching QAT MTP assistant. The image encoder stayed on the GPU during API requests. MTP 3, CUDA Graphs and the model-specific thinking/sampling defaults were enabled; context capacity was set for each VRAM class; prompt chunks and Expert placement were automatic.
+同じ Windows PC（システム RAM 64 GB）で、Gemma 4 26B-A4B-it QAT Q4_0 と対応する QAT MTP アシスタントを使って計測しました。画像エンコーダを GPU に常駐させた状態で API を使用し、MTP 3・CUDA Graph・モデルごとの既定の思考とサンプリングを有効にし、コンテキスト容量は各 VRAM クラスに合わせ、入力チャンクとエキスパート配置は自動選択しています。
 
-Native FP8 and INT8 were measured on **2026-10-27**.
+ネイティブ FP8・INT8 は **2026-10-27** の測定値です。
 
-| Available VRAM | Context capacity | INT8 (default) | Native FP8 (experimental) | Notes |
+| VRAM 条件 | コンテキスト容量 | INT8（既定） | ネイティブ FP8（実験的） | 備考 |
 | --- | ---: | ---: | ---: | --- |
-| 24 GB | 256K | 115.89 tok/s | 115.46 tok/s | INT8 / FP8: Experts computed on the GPU |
-| Approximately 16 GB | 256K | 102.83 tok/s | 100.86 tok/s | INT8 / FP8: GPU and CPU Expert computation |
-| Approximately 12 GB | 128K | 85.53 tok/s | 91.71 tok/s | INT8 / FP8: GPU and CPU Expert computation |
-| Approximately 8 GB | 64K | 52.98 tok/s | 55.09 tok/s | INT8 / FP8: GPU and CPU Expert computation |
+| 24 GB | 256K | 115.89 tok/s | 115.46 tok/s | INT8 / FP8: エキスパートを GPU で計算 |
+| VRAM を約 16 GB に制限 | 256K | 102.83 tok/s | 100.86 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
+| VRAM を約 12 GB に制限 | 128K | 85.53 tok/s | 91.71 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
+| VRAM を約 8 GB に制限 | 64K | 52.98 tok/s | 55.09 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
 
-Each of the same three input texts was run twice per FP8/INT8 configuration, generating 128 tokens including thinking; sampling settings were left at their model defaults. Speed is total generated tokens divided by total decode time, excluding loading and prompt processing; context values are cache capacities. The reduced-memory rows reserve 8, 12 or 16 GiB on the same 24 GB GPU and use the context capacity for that VRAM class; they are not physical 16/12/8 GB GPU benchmarks.
+同じ 3 種類の入力文を FP8・INT8 の各設定で 2 回ずつ使い、モデル既定のサンプリングで毎回、思考を含む 128 トークンを生成しました。速度は総生成トークン数を総デコード時間で割った値で、読み込み・入力処理は含みません。コンテキストはキャッシュ容量です。VRAM を制限した行は、同じ 24 GB GPU 上で別途 8・12・16 GiB を確保し、各 VRAM クラスに合わせたコンテキスト容量を設定した条件で、物理的な 16/12/8 GB GPU の測定ではありません。
 
-## Measured speed — LFM2.5
+## 実測速度 — LFM2.5
 
-Measured on the same Windows PC with 64 GB of system RAM, using the official LFM2.5-24B-A2B Q4_K_M model, without MTP or Vision. CUDA Graphs and the model-specific thinking/sampling defaults were enabled; context capacity was set for each VRAM class; prompt chunks and Expert placement were automatic.
+同じ Windows PC（システム RAM 64 GB）で、公式 LFM2.5-24B-A2B Q4_K_M を使い、MTP・Vision なしで計測しました。CUDA Graph とモデルごとの既定の思考・サンプリングを有効にし、コンテキスト容量は各 VRAM クラスに合わせ、入力チャンクとエキスパート配置は自動選択しています。
 
-Native FP8 and INT8 were measured on **2026-10-27**.
+ネイティブ FP8・INT8 は **2026-10-27** の測定値です。
 
-| Available VRAM | Context capacity | INT8 | Native FP8 (default) | Notes |
+| VRAM 条件 | コンテキスト容量 | INT8 | ネイティブ FP8（既定） | 備考 |
 | --- | ---: | ---: | ---: | --- |
-| 24 GB | 128K | 143.85 tok/s | 148.61 tok/s | INT8 / FP8: Experts computed on the GPU |
-| Approximately 16 GB | 128K | 138.14 tok/s | 139.22 tok/s | INT8 / FP8: GPU and CPU Expert computation |
-| Approximately 12 GB | 128K | 115.61 tok/s | 117.90 tok/s | INT8 / FP8: GPU and CPU Expert computation |
-| Approximately 8 GB | 64K | 79.74 tok/s | 81.39 tok/s | INT8 / FP8: GPU and CPU Expert computation |
+| 24 GB | 128K | 143.85 tok/s | 148.61 tok/s | INT8 / FP8: エキスパートを GPU で計算 |
+| VRAM を約 16 GB に制限 | 128K | 138.14 tok/s | 139.22 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
+| VRAM を約 12 GB に制限 | 128K | 115.61 tok/s | 117.90 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
+| VRAM を約 8 GB に制限 | 64K | 79.74 tok/s | 81.39 tok/s | INT8 / FP8: GPU と CPU でエキスパートを計算 |
 
-Each of the same three input texts was run twice per FP8/INT8 configuration, generating 128 tokens including thinking; sampling settings were left at their model defaults. Speed is total generated tokens divided by total decode time, excluding loading and prompt processing; context values are cache capacities. The reduced-memory rows reserve 8, 12 or 16 GiB on the same 24 GB GPU and use the context capacity for that VRAM class; they are not physical 16/12/8 GB GPU benchmarks.
+同じ 3 種類の入力文を FP8・INT8 の各設定で 2 回ずつ使い、モデル既定のサンプリングで毎回、思考を含む 128 トークンを生成しました。速度は総生成トークン数を総デコード時間で割った値で、読み込み・入力処理は含みません。コンテキストはキャッシュ容量です。VRAM を制限した行は、同じ 24 GB GPU 上で別途 8・12・16 GiB を確保し、各 VRAM クラスに合わせたコンテキスト容量を設定した条件で、物理的な 16/12/8 GB GPU の測定ではありません。
 
-## Measured speed — Clover
+## 実測速度 — Clover
 
-Measured on **2026-11-02** on Windows with an RTX PRO 4000 Blackwell SFF Edition (24 GB), Ryzen 9 7945HX3D and 64 GB of system RAM, using Clover Preview IQ3_XXS. Causal D0, thinking and the GPU-resident image encoder were enabled. CPU workers, input chunks and Expert placement were automatic; the tuning environment was `STRATA_IQ_MT_MIN=1` and `STRATA_EXP_MODE=8`.
+**2026-11-02** に Windows、RTX PRO 4000 Blackwell SFF Edition（24 GB）、Ryzen 9 7945HX3D、システム RAM 64 GB、Clover Preview IQ3_XXS で計測しました。因果実行 D0・思考・画像エンコーダの GPU 常駐を有効にしています。CPU ワーカー数・入力チャンク・Expert 配置は自動で、環境変数は `STRATA_IQ_MT_MIN=1` と `STRATA_EXP_MODE=8` です。
 
-| Available VRAM | Context capacity | INT8 generation | Native FP8 generation | Notes |
+| VRAM 条件 | コンテキスト容量 | INT8 生成 | ネイティブ FP8 生成 | 備考 |
 | --- | ---: | ---: | ---: | --- |
-| 24 GB | 256K | 91.61 tok/s | 94.67 tok/s | Expert GiB — INT8: 12.34 → 12.34; FP8: 12.34 → 12.34 |
-| Approximately 16 GB | 256K | 58.16 tok/s | 58.17 tok/s | Expert GiB — INT8: 6.55–6.60 → 6.07–6.22; FP8: 6.55–6.60 → 6.11–6.19 |
-| Approximately 12 GB | 128K | 51.31 tok/s | 50.89 tok/s | Expert GiB — INT8: 3.08–3.18 → 2.80–3.04; FP8: 2.94–3.18 → 2.80–3.04 |
-| Approximately 8 GB | 64K | Unstable (3/4 starts) | 39.75 tok/s | Expert GiB — INT8: 0.00 → 0.00 (3/4); FP8: 0.00 → 0.00; INT8/FP8: CPU decode Experts; GPU dense/prompt streaming |
+| 24 GB | 256K | 91.61 tok/s | 94.67 tok/s | エキスパート（GiB） INT8 12.34 → 12.34、FP8 12.34 → 12.34 |
+| VRAM を約 16 GB に制限 | 256K | 58.16 tok/s | 58.17 tok/s | エキスパート（GiB） INT8 6.55–6.60 → 6.07–6.22、FP8 6.55–6.60 → 6.11–6.19 |
+| VRAM を約 12 GB に制限 | 128K | 51.31 tok/s | 50.89 tok/s | エキスパート（GiB） INT8 3.08–3.18 → 2.80–3.04、FP8 2.94–3.18 → 2.80–3.04 |
+| VRAM を約 8 GB に制限 | 64K | 不安定（成功 3/4） | 39.75 tok/s | エキスパート（GiB） INT8 0.00 → 0.00 (3/4)、FP8 0.00 → 0.00、INT8・FP8 とも生成時のエキスパートは CPU、密行列演算と入力ストリーミングは GPU |
 
-Four fresh starts were attempted for each KV/VRAM condition with the v1 inputs, sampler and timers. Numerical cells require four successful starts; startup failures or mixed outcomes are shown explicitly. This controlled variant is separate from standard v1 and the managed causal D0/INT8 default at the time. Expert cache shows actual startup → after-16K allocation ranges for successful starts. [Full results and conditions](benchmark/results/rtx-pro-4000-blackwell-sff.md).
+KV／VRAM の各条件で独立起動を 4 回試み、v1 の入力・サンプリング・計時方法を使いました。表の数値は 4 回とも成功した条件で、起動失敗や成功・失敗の混在は明示しています。標準 v1 と当時の配布版の既定である因果 D0／INT8 とは別の比較条件です。Expert キャッシュは成功した起動の実割当範囲を起動時 → 16K 入力後の順に示します。[全測定値と条件](benchmark/results/rtx-pro-4000-blackwell-sff.md)。
 
-The reduced-memory rows reserve and touch 8, 12 or 16 GiB on the same 24 GB GPU, with 256K / 256K / 128K / 64K context capacities. They are not benchmarks of physical 16/12/8 GB GPUs. These automatic-chunk results are separate from the earlier local tuning with a fixed 2,048-token chunk.
+制限した行は、同じ 24 GB GPU 上で別途 8・12・16 GiB を確保して書き込み、コンテキスト容量を 256K／256K／128K／64K に設定したものです。物理的な 16／12／8 GB GPU の測定ではありません。今回のチャンク自動設定は、先に示したチャンク 2048 固定のローカル調整とは別条件です。
 
-## Measured speed — AMD Radeon (HIP)
+## 実測速度 — AMD Radeon（HIP）
 
-Speed on Radeon cards, measured with [tinystrata-bench-v1](benchmark/README.md#english). Each card has its own page with the hardware, driver, engine commit, settings and every column: [`benchmark/results/`](benchmark/results/). Values are generation / 4K input / 16K input, in tok/s. Clover uses the exact D3 variant.
+下表は [固定 v1 の計測条件](benchmark/README.md#実行方法) による比較で、Clover には exact D3 の派生条件を使います。値の順序は生成／4K 入力／16K 入力（tok/s）です。ハードウェア、ドライバー、エンジンのコミット、設定、全項目は [GPU ごとの測定記録](benchmark/results/) で確認できます。
 
-**RX 9060 XT benchmark** — [Application-default v3 and the Inkling extension, November 28, 2026](benchmark/results/rx-9060-xt.md#standard-v3-benchmark-2026-11-28). [Historical fixed-INT8 v2](benchmark/results/rx-9060-xt.md#standard-v2-benchmark-2026-11-28)
+**RX 9060 XT のベンチマーク**　[アプリ既定の v3 と Inkling 拡張（2026-11-28）](benchmark/results/rx-9060-xt.md#standard-v3-benchmark-2026-11-28) · [旧 INT8 固定 v2](benchmark/results/rx-9060-xt.md#standard-v2-benchmark-2026-11-28)
 
-The table below retains the historical fixed-v1 comparison. [Archived saved-settings run, November 11, 2026](benchmark/results/rx-9060-xt.md#current-saved-settings--2026-11-11-six-models--one-pass)
+保存した設定での過去の測定もあります。[2026-11-11（6 モデル）](benchmark/results/rx-9060-xt.md#current-saved-settings--2026-11-11-six-models--one-pass) · [2026-11-09](benchmark/results/rx-9060-xt.md#current-saved-settings--2026-11-09-one-pass)
 
-| GPU | Qwen3.6 UD-IQ3_XXS | Gemma 4 QAT Q4_0 | LFM2.5 Q4_K_M | Clover IQ3_XXS (exact D3, Vision GPU) |
+| GPU | Qwen3.6 UD-IQ3_XXS | Gemma 4 QAT Q4_0 | LFM2.5 Q4_K_M | Clover IQ3_XXS（exact D3・GPU 画像処理） |
 | --- | ---: | ---: | ---: | ---: |
 | [RX 9060 XT](benchmark/results/rx-9060-xt.md) | 82.95 / 895.98 / 808.59 | 78.07 / 2482.20 / 2338.68 | 93.14 / 2062.80 / 1694.56 | 41.67 / 942.27 / 892.94 |
 | [RX 9070 XT](benchmark/results/rx-9070-xt.md) | 89.11 / 1056.20 / 1383.33 | 87.81 / 2977.93 / 3667.40 | 102.67 / 2601.75 / 2531.47 | 39.86 / 888.74 / 1215.40 |
 
-This Clover measurement uses exact D3/INT8/MT1 with a GPU-resident image encoder; D3 is no longer the app default. Image first output / completion: **2.43 / 4.54 s** (RX 9060 XT), **2.61 / 5.47 s** (RX 9070 XT); Expert cache: **7.32–8.10 → 7.18–7.95 GiB** (RX 9060 XT), **6.84 → 6.70 GiB** (RX 9070 XT) (startup → after 16K input). [Conditions and image checks](benchmark/results/rx-9060-xt.md#clover-vision-with-exact-d3-2026-11-01).
+この Clover の計測は画像エンコーダ GPU 常駐の exact D3・INT8・MT1 で、D3 は現在のアプリの既定ではありません。画像の最初の出力／完了は **2.43／4.54 秒** (RX 9060 XT), **2.61／5.47 秒** (RX 9070 XT)、Expert キャッシュは **7.32–8.10 → 7.18–7.95 GiB** (RX 9060 XT), **6.84 → 6.70 GiB** (RX 9070 XT)（起動直後 → 16K 入力後）です。[条件・画像検証](benchmark/results/rx-9060-xt.md#clover-vision-with-exact-d3-2026-11-01)。
 
-**Clover IQ3_XXS — RX 9060 XT (2026-11-01; before query sharing, historical)**
+**Clover IQ3_XXS — RX 9060 XT（2026-11-01・Attention 共有前の記録）**
 
-The same canonical workloads were measured with 128K context, physical KV growth, thinking enabled, automatic CPU workers/chunks and four independent API starts per profile. These historical exact rows were separately labelled variants; the causal INT8 row is the fixed-v1 control, with its original no-Vision settings. Expert cache is startup → after 16K, in GiB.
+同じ規定入力を、128K コンテキスト・KV 段階確保・思考有効・CPU ワーカー数とチャンク自動で、各条件 4 回独立に API を起動して測りました。この過去計測の exact 行は別枠の variant、因果生成 INT8 の行は当時の画像なし設定で測った固定 v1 の対照です。Expert キャッシュは起動時 → 16K 入力後、単位は GiB です。
 
-| Profile | KV | Short-input generation tok/s | 4K input tok/s | Generation after 4K tok/s | 16K input tok/s | Generation after 16K tok/s | Expert cache GiB |
+| 条件 | KV | 短文生成 tok/s | 4K 入力 tok/s | 4K 入力後の生成 tok/s | 16K 入力 tok/s | 16K 入力後の生成 tok/s | Expert キャッシュ GiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Causal, standard (control) | INT8 | 41.27 | 962.29 | 38.05 | 877.43 | 35.68 | 9.98 → 9.83 |
-| Causal, MT1 (control) | INT8 | 40.64 | 962.21 | 36.99 | 877.58 | 35.77 | 9.98 → 9.83 |
-| Exact self-spec D3 (optional) | INT8 | 49.39 | 963.95 | 33.06 | 878.30 | 33.83 | 9.98 → 9.83 |
-| Exact self-spec D3 | FP8 (optional) | 46.11 | 959.49 | 28.94 | 872.02 | 18.00 | 9.98 → 9.83 |
+| 因果・標準（対照） | INT8 | 41.27 | 962.29 | 38.05 | 877.43 | 35.68 | 9.98 → 9.83 |
+| 因果・MT1（対照） | INT8 | 40.64 | 962.21 | 36.99 | 877.58 | 35.77 | 9.98 → 9.83 |
+| exact 自己投機 D3（任意選択） | INT8 | 49.39 | 963.95 | 33.06 | 878.30 | 33.83 | 9.98 → 9.83 |
+| exact 自己投機 D3 | FP8（任意選択） | 46.11 | 959.49 | 28.94 | 872.02 | 18.00 | 9.98 → 9.83 |
 
-These are historical control measurements before query sharing. On HIP, Clover defaults to causal D0, INT8 KV and MT1; exact D3 is optional. These historical D3 results are not measurements of the current default. Block diffusion and threshold acceptance remain experimental. [Settings and quality checks](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01) / [Historical IQ3 comparison](benchmark/results/rx-9060-xt.md#clover-iq3-2026-10-31) / [Historical Q4_0 measurements](benchmark/results/rx-9060-xt.md#clover-causal-and-native-block-diffusion-2026-10-31).
+ここまでは Attention 共有前の対照計測です。現在の HIP 版 Clover の既定は因果 D0・INT8 KV・MT1 で、exact D3 は任意選択です。過去の D3 の数値は現在の既定設定での測定値ではありません。ブロック拡散と閾値による近似採用は実験的な機能です。[詳細設定・品質確認](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01)／[過去の IQ3 比較](benchmark/results/rx-9060-xt.md#clover-iq3-2026-10-31)／[過去の Q4_0 計測](benchmark/results/rx-9060-xt.md#clover-causal-and-native-block-diffusion-2026-10-31)。
 
-**Clover HIP INT8 query sharing — RX 9060 XT (2026-11-01; before Vision, historical)**
+**Clover HIP INT8 Attention 共有 — RX 9060 XT（2026-11-01・Vision 追加前の記録）**
 
-INT8 KV; four independent API starts per profile in interleaved order. Short generation is capped at 128 output tokens; generation after 4K/16K/64K input is capped at 32. The former causal-default control uses normal CPU Expert arithmetic (MT2); both D3 rows use MT1. These measurements predate Vision: the image encoder was not resident. The D3 rows use D3/INT8/MT1, which remains an optional profile. [Conditions, quality checks and results](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01).
+INT8 KV、各条件で API を 4 回独立に起動し、交互に計測しました。短文の出力上限は 128、4K・16K・64K 入力後は 32 トークンです。以前の既定である因果生成の対照は通常の CPU Expert 演算（MT2）、D3 の両行は MT1 を使います。これは Vision 追加前で、画像エンコーダを常駐させていない計測です。D3 の行は、現在も任意選択できる D3・INT8・MT1 の設定です。[詳細条件・品質確認・結果](benchmark/results/rx-9060-xt.md#clover-hip-int8-query-sharing-2026-11-01)。
 
-| Profile | Short generation tok/s | Generation after 4K tok/s | Generation after 16K tok/s | Generation after 64K tok/s | 64K input tok/s | Expert cache GiB: startup → 64K |
+| 条件 | 短文生成 tok/s | 4K 入力後の生成 tok/s | 16K 入力後の生成 tok/s | 64K 入力後の生成 tok/s | 64K 入力 tok/s | Expert キャッシュ GiB：起動時 → 64K |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Causal MT2 (former default/control) | 41.16 | 38.04 | 36.40 | 24.11 | 662.52 | 9.98 → 9.35 |
-| Exact D3 MT1 (query sharing off/control) | 49.78 | 33.35 | 34.11 | 17.51 | 663.12 | 9.98 → 9.35 |
-| Exact D3 MT1 (before Vision) | 49.49 | 34.87 | 39.30 | 26.62 | 664.65 | 9.98 → 9.35 |
+| 因果 MT2（以前の既定・対照） | 41.16 | 38.04 | 36.40 | 24.11 | 662.52 | 9.98 → 9.35 |
+| exact D3 MT1（Attention 共有なし・対照） | 49.78 | 33.35 | 34.11 | 17.51 | 663.12 | 9.98 → 9.35 |
+| exact D3 MT1（Vision 追加前） | 49.49 | 34.87 | 39.30 | 26.62 | 664.65 | 9.98 → 9.35 |
 
-## Which project should I use?
+## 実測速度 — Intel Arc B390
 
-| Your goal and hardware                                                                                                                       | Project                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| You want Qwen3.6 / Gemma 4 / LFM2.5 / Clover / Tiel Coder inference on a **Windows** PC with a mainstream graphics card, **8–24 GB of VRAM and 32 GB of system RAM or less**. | TinyStrata (**Windows only**, under development)                      |
-| You have both **an RTX 3060-class GPU or better** and **64 GB of system RAM or more**.                                                        | We recommend [Strata (upstream)](https://github.com/Niko1221/Strata). |
-| You want a **chat UI with live generation statistics**. | TinyStrata with the [optional UI installer](install-ui.ps1). |
+Gemma・LFM・Clover は、テキスト専用の計測でモデルごとに 4 回起動し、合計 96 件を測定しました。条件は `standard: false`、シード 1234、コンテキスト 32,768、INT8 KV、MTP 0 です。Gemma と LFM は `4ad31e7`・チャンク 512、Clover は `f14cf6e`・チャンク 1,024 です。
 
-## How memory is shared — Qwen3.6
+| モデル | 生成 tok/s | 4K 入力 tok/s | 16K 入力 tok/s |
+| --- | ---: | ---: | ---: |
+| Gemma 4 | 13.16 | 395.16 | 352.99 |
+| LFM2.5 | 23.12 | 189.30 | 177.11 |
+| Clover D0 | 18.69 | 201.83 | 190.73 |
 
-This section describes the CUDA/HIP layout. Intel UMA uses the [single-weight-store GPU policy and fixed memory-aware allocation](https://github.com/kbc20f11/TinyStrata/issues/19).
+この 3 モデルは [生成速度の目標（30～40 tok/s）](https://github.com/kbc20f11/TinyStrata/issues/11) に届いていません。画像入力と固定 v1 の全項目は対象外です。別途、Gemma と LFM では短文・4K・16K の資料訂正とコードの回答を確認しました。[計測値、実行ファイルのハッシュと検証範囲](benchmark/results/intel-models-text-20261115.json)
 
-A MoE model contains many **Experts**: smaller neural networks selected for each token. TinyStrata keeps as many Experts as it can in GPU memory (VRAM). During generation, it can compute selected uncached Experts on the CPU using system RAM. When processing larger input batches, it can instead stream Expert weights from RAM through temporary GPU buffers. Model-selected Experts are kept in the computation.
+**旧版 c36 での Qwen3.6・Tiel Coder の参考値**　4 回起動・各 2 周、シード 1234、コンテキスト 32,768、チャンク 1,024、INT8 KV、MTP 3、画像なしの条件です。`f14cf6e` の再測定値とは区別してください。
 
-The downloaded model files total about **15.0 GB**: **14.1 GB** for the language model (including MTP weights) and **0.9 GB** for the vision projector (`mmproj-F16.gguf`). The language model does not all have to fit in VRAM. GPU memory also needs room for the vision encoder and image-processing buffers, the conversation's **KV cache**, the model's other weights and temporary computation buffers:
+| モデル | 生成 tok/s | 4K 入力 tok/s | 16K 入力 tok/s |
+| --- | ---: | ---: | ---: |
+| Qwen3.6 | 32.88 | 307.12 | 274.02 |
+| Tiel Coder | 25.77 | 237.61 | 217.97 |
 
-![How TinyStrata shares memory between GPU VRAM and system RAM](assets/memory-sharing.png)
+Tiel の生成速度は 30 tok/s 未満でした。[2026-11-14 の測定記録](benchmark/results/intel-review-20261115.json) と比べ、生成の差は小さく、4K／16K の入力速度はほぼ横ばいでした。測定時期が異なるため、個別の最適化の効果はこの差だけでは判断できません。[検証条件と制約](https://github.com/kbc20f11/TinyStrata/issues/19)
 
-This is a layout diagram for the default GPU image mode, not a fixed-size partition. At each model load, TinyStrata starts and warms up the GPU vision encoder before loading the language model; its weights and warmed work buffers stay resident. It then allocates the initial KV pages, other weights and work buffers, and sizes the Expert cache from the remaining free VRAM. On Windows, it uses the smaller of CUDA's free-memory reading and the NVIDIA driver's free dedicated VRAM when both are available.
+## どのプロジェクトを使うべきか
 
-On CUDA and HIP, cache contents change as different Experts are used. With incremental KV growth enabled, short conversations leave more VRAM for the Expert cache. As the sequence grows, the Expert cache gives memory back to KV. Shorter requests can return unused KV pages to the Expert cache. `run-api.bat --kv-whole` allocates the whole KV capacity up front. `run-api.bat --kv-grow` restores growth. Other applications can still consume VRAM.
+| 目的とハードウェア | プロジェクト |
+| --- | --- |
+| 一般的なグラフィックボードを搭載した、**VRAM が 8–24 GB、システム RAM が 32 GB 以下**の **Windows** PC で、[対象モデル](#対象モデル) を使いたい。 | TinyStrata（**Windows 専用**、開発中） |
+| **RTX 3060 クラス以上の GPU** と **64 GB 以上のシステム RAM** の両方を備えている。 | [Strata（上流プロジェクト）](https://github.com/Niko1221/Strata) をお勧めします。 |
+| **生成状況をリアルタイム表示するチャット UI** を使いたい。 | TinyStrata の [UI ありインストーラー](install-ui.ps1)。 |
 
-Expert placement normally targets 768 MiB of headroom. In Qwen’s `--kv-whole` mode, near-fit placement follows Strata and can release packed Q8 weight copies, shrink an Attention score buffer where present and reduce the target to 256 MiB so all main-model Experts fit in VRAM, while MTP Experts can run on the CPU. `--vram-reserve-mib N` fixes the reserve explicitly. This is a placement target, not a permanent guarantee of free memory.
+## メモリの分担 — Qwen3.6
 
-More GPU-resident Experts usually means less CPU work. In hybrid mode, system RAM also retains backing copies of Experts that are cached in VRAM, so adding VRAM does not reduce RAM usage byte for byte. Leave RAM for the operating system and other applications too. More **RAM capacity** lets you hold model data, but speed also depends on the CPU, RAM bandwidth and GPU. Windows' "shared GPU memory" is different from TinyStrata deliberately computing Experts on the CPU.
+ここでは CUDA・HIP 版のメモリ配置を説明します。Intel の共有メモリでは、[重みを 1 か所に保持し、起動時に KV 領域を確保します](https://github.com/kbc20f11/TinyStrata/issues/19)。
 
-The KV cache stays in VRAM; system RAM holds Expert data for this offload mechanism. A long conversation therefore still needs enough GPU memory for its KV cache.
+MoE モデルには、トークンごとに選ばれる小さなニューラルネットワークである**エキスパート**（Experts）が多数含まれています。TinyStrata は、できるだけ多くのエキスパートを GPU メモリ（VRAM）に保持します。生成中は、選択されたエキスパートがキャッシュされていない場合、システム RAM を使って CPU で計算できます。大きな入力バッチを処理するときは、代わりに RAM から一時的な GPU バッファへエキスパートの重みをストリーミングできます。モデルが選択したエキスパートは計算から除外されません。
 
-## Automatic settings — Qwen3.6
+ダウンロードするモデルファイルは合計約 **15.0 GB** です。言語モデル（MTP の重みを含む）が **14.1 GB**、ビジョンプロジェクタ（`mmproj-F16.gguf`）が **0.9 GB** です。言語モデル全体を VRAM に収める必要はありません。GPU メモリには、ビジョンエンコーダと画像処理バッファ、会話の **KV キャッシュ**、モデルのその他の重み、一時計算バッファの領域も必要です。
 
-The Intel runtime allocates KV for its selected context capacity at model startup. Context `auto` chooses the largest capacity that fits KV and workspace after loading weights, in 2,048-token steps, using the remaining physical RAM, commit and WDDM budgets. Model limits are 262,144 for Qwen, Tiel and Gemma, and 131,072 for LFM and Clover. Startup fails if an explicit context capacity exceeds the available budget.
+![TinyStrata が GPU の VRAM とシステム RAM でメモリを分担する仕組み](assets/memory-sharing.png)
 
-Intel UMA uses a single pool of shared system RAM and keeps 4 GiB of OS headroom. The **GPU 100% / CPU 0%** Expert indicator means all selected Experts run on the GPU. See [Installation](#installation) for Arc B390 support and the capability and memory checks for the generic SPIR-V preview on other Intel GPUs.
+これは既定の GPU 画像処理モードでの配置の概念図であり、各領域のサイズが固定されているわけではありません。モデルを読み込むたびに、TinyStrata は言語モデルを読み込む前に GPU のビジョンエンコーダを起動してウォームアップし、その重みと作業バッファを常駐させます。その後、KV キャッシュの初期領域、その他の重み、作業バッファを確保し、残りの空き VRAM からエキスパートキャッシュの容量を決めます。Windows では CUDA の空きメモリと NVIDIA ドライバの専用 VRAM の空き容量を確認し、両方取得できた場合は小さい方を使います。
 
-The following CUDA and HIP settings choose KV/Attention and context capacity automatically. You do not need to select an 8 GB, 12 GB or 16 GB recipe.
+使用されるエキスパートが変わると、キャッシュの内容も変わります。既定の KV 自動拡張では、短い会話の間はエキスパートに多くの VRAM を使い、会話が伸びると KV に領域を返します。新しい短い入力に切り替わると、不要になった KV 領域をエキスパートキャッシュへ戻せます。`run-api.bat --kv-whole` で最大容量分を最初から確保する方式に切り替え、`run-api.bat --kv-grow` で自動拡張に戻せます。ほかのアプリケーションが VRAM を使うこともあります。
 
-For Qwen3.6 and LFM2.5, an RTX 3060 selects INT8. Supported RTX 40/50-series and AMD RDNA 4 environments select native FP8 automatically; the engine checks the compiled kernels and GPU capabilities as well as the hardware generation. If native FP8 is unavailable, automatic mode uses INT8. Gemma uses INT8 by default on both NVIDIA and AMD. This chooses a supported path without running a speed or quality benchmark at startup.
+エキスパート配置時の余裕領域は、通常 768 MiB を目標とします。Qwen の `--kv-whole` モードでは、本家 Strata と同様に、本体の全エキスパートがあと少しで GPU に収まる場合は、高速化用の Q8 重みの複製を解放し、Attention のスコア用バッファがあれば縮小し、余裕領域を 256 MiB まで減らすことがあります。MTP のエキスパートは CPU でも処理できます。`--vram-reserve-mib N` で余裕領域を明示的に固定できます。これは配置時の目標であり、その後の空き容量を保証するものではありません。
 
-The native engine estimates the prompt chunk size at startup, choosing 512, 1024, 2048 or 4096 tokens from available VRAM, context capacity and whether the Experts fit on the GPU. Larger chunks can reduce repeated RAM-to-GPU weight transfers during input processing. `run-api.bat --chunk N` fixes the size; `run-api.bat --chunk auto` restores native automatic selection.
+通常、GPU に常駐するエキスパートが多いほど、CPU の処理は少なくなります。ハイブリッドモードでは、VRAM にキャッシュされたエキスパートの元になるコピーもシステム RAM に保持するため、VRAM を増やしても RAM 使用量が同じバイト数だけ減るわけではありません。OS やほかのアプリケーションが使う RAM も残してください。**RAM 容量**が多ければモデルデータを保持できますが、速度は CPU、RAM の帯域幅、GPU にも左右されます。Windows の「共有 GPU メモリ」は、TinyStrata が意図的に CPU でエキスパートを計算する仕組みとは異なります。
 
-Context capacity is the logical maximum for the input and generated output together. With the default CUDA and HIP KV growth policy, physical KV memory is allocated as the conversation grows. Long documents require more computation and more KV memory.
+KV キャッシュは VRAM に保持され、このオフロードの仕組みではシステム RAM がエキスパートのデータを保持します。そのため、長い会話には、KV キャッシュに必要な十分な GPU メモリが引き続き必要です。
 
-For scale, Qwen INT8 KV at full capacity takes about **0.71 GiB at 64K, 1.42 GiB at 128K and 2.84 GiB at 256K**, including the MTP layer; other weights and work buffers are additional. Native FP8 uses approximately the same KV storage as INT8 in this implementation; its benefit is a different computation path, rather than a substantially smaller cache.
+## 自動設定 — Qwen3.6
 
-Context capacity is chosen from total GPU VRAM; the Expert cache then fits into the free VRAM left at load time. Other applications using VRAM leave room for fewer GPU-cached Experts. The API rejects input that exceeds the context capacity instead of silently truncating it.
+Intel 版は、起動時にコンテキスト容量に応じて KV を確保します。`auto` では重み読み込み後の空き RAM、コミット可能な容量、WDDM の予算を基に、KV と作業領域が収まる最大の容量を 2,048 トークン単位で選びます。上限は Qwen3.6・Tiel・Gemma が 262,144、LFM・Clover が 131,072 です。明示指定した容量が収まらないときは起動に失敗します。
 
-GGUF weight quantization and KV precision are separate. The selected UD-IQ3_XXS model has compressed weights; INT8 or FP8 describes the conversation cache and its Attention path. Lower-precision KV can change answers, so these modes do not promise identical output to FP32 KV. The implementation keeps all visible context positions and every model-selected Expert.
+Intel の共有 GPU メモリはシステム RAM の一部です。OS 用に 4 GiB の余裕を残します。エキスパートの表示が **GPU 100% / CPU 0%** なら、選ばれたすべてのエキスパートを GPU で計算します。[Intel 版の導入条件](#インストール方法)
 
-New launcher configurations use MTP 3, which proposes several tokens ahead and verifies them with the main model. It can improve generation speed, but the gain depends on how many proposals are accepted. Verification is intended to preserve the main model's decoding behavior; differences in numerical execution paths can still change tokens, so enabling MTP does not promise identical output to disabling it.
+以下は CUDA・HIP 版の自動設定です。KV、Attention、コンテキスト容量を自動で決めるため、VRAM 容量ごとに自分で設定を選ぶ必要はありません。
 
-MTP supports both greedy generation and temperature-based sampling, including repetition, frequency and presence penalties. For sampled requests, the main model samples each verification row, and only the matching draft prefix is accepted.
+Qwen3.6 と LFM2.5 では、RTX 3060 で INT8 が選択されます。対応する RTX 40/50 シリーズと AMD RDNA 4 環境では、ネイティブ FP8 を自動選択します。エンジンは、GPU の世代だけでなく、コンパイル済みカーネルと GPU の機能も確認します。ネイティブ FP8 が利用できない場合、自動モードは INT8 を使用します。Gemma の既定は NVIDIA・AMD ともに INT8 です。起動時に速度や品質のベンチマークを実行することなく、対応する処理経路を選択します。
 
-Qwen and Gemma also offer optional `--lookup-draft N` (**0–7**, the maximum proposed tokens) and experimental `--mtp-auto 0|1`; **both default to 0/off**. Lookup copies known prompt/history continuations and verifies each token with the existing target sampler and penalties, including at normal temperatures. All selected Experts still run; there is no approximate acceptance or tail skipping. Defaults are **MTP 3** and temperatures **Qwen 1.0 / Gemma 1.0**. Automatic MTP is not a uniform speedup and remains off. See the [controlled development measurements and limits](benchmark/results/qwen-gemma-speculation-20261107.md), separate from the fixed v1 benchmark.
+入力チャンクは、空き VRAM、コンテキスト容量、エキスパートが GPU に収まるかに基づき、ネイティブエンジンが起動時に 512・1024・2048・4096 トークンから選びます。大きなチャンクでは、入力処理中に RAM から GPU へ重みを転送する回数を減らせます。`run-api.bat --chunk N` でサイズを固定し、`run-api.bat --chunk auto` でネイティブの自動選択に戻せます。
 
-CUDA Qwen automatically uses the interleaved dense matvec fast path with MTP 1–3 when the main Experts stay on the GPU and CUDA Graphs are enabled. `TINYSTRATA_Q36_MMVQ_IL=0` restores the previous matvec dispatch while MTP remains enabled. Main-model prompt MMQ can also be selected independently of unsupported MTP weight formats, from 128 input rows. This automatic choice is made after Expert placement and requires enough extra workspace and headroom; hybrid main-model execution uses native CPU/GPU kernels. `TINYSTRATA_Q36_MAIN_MMQ=0` restores the previous MMQ selection. [Controlled CUDA comparisons and validation](benchmark/results/qwen-cuda-20261103.md).
+コンテキスト容量は、入力と生成される出力を合わせた論理上限です。既定では、短い会話でも最大容量分を先に確保するのではなく、会話の長さに応じて KV の物理メモリを確保します。長い文書を処理するほど計算量が増え、最終的には KV に必要なメモリも増えます。
 
-CUDA Qwen now automatically selects compensated INT8 FDEC decode on supported SM80+ GPUs; FP8 and Clover retain their existing paths. On the tested Blackwell card, generation after 4K input improves from **114.24 to 149.14 tok/s**. Qwen also retains completed input chunks after cancellation. [November 3 adoption results, conditions and quality checks](benchmark/results/fork-adoption-20261103.md#english).
+最大容量まで使った場合、Qwen の MTP レイヤーを含む INT8 KV だけで、**64K では約 0.71 GiB、128K では約 1.42 GiB、256K では約 2.84 GiB** が目安です。その他の重みや作業バッファは別途必要です。この実装では、ネイティブ FP8 の KV 保存容量は INT8 とほぼ同じです。利点はキャッシュ容量の大幅な削減ではなく、計算経路の違いにあります。
 
-Gemma/LFM can retain bounded same-model chat snapshots on CUDA: **1024/512 MiB** cache limits, two parked slots, disk storage off. HIP's additional parking defaults to off. Gemma's CUDA upload buffers are now 256 MiB each, saving **512 MiB** across two buffers; LFM keeps 512 MiB per buffer.
+コンテキスト容量は GPU の総 VRAM から選択し、読み込み時に残る空き VRAM にエキスパートキャッシュを収めます。他のアプリが VRAM を使うほど、GPU に置けるエキスパートは少なくなります。入力がコンテキスト容量を超える場合、API は黙って切り詰めずに拒否します。
 
-Explicit settings override automatic choices, and existing manually selected settings remain in effect. For example, `run-api.bat --kv-type int8` fixes INT8; `run-api.bat --kv-type auto --max-context auto --expert-vram auto` restores automatic KV, context and Expert placement.
+GGUF の重みの量子化と KV の精度は別のものです。選択されている UD-IQ3_XXS モデルは重みが圧縮されています。INT8 や FP8 は、会話のキャッシュと、その Attention 処理経路を表しています。KV の精度を下げると回答が変わる場合があるため、これらのモードは FP32 KV と同じ出力を保証しません。この実装では、見えているすべてのコンテキスト位置と、モデルが選択したすべてのエキスパートを保持します。
 
-### Learned Expert placement — Qwen3.6 / Clover / Tiel Coder
+新しいランチャー構成では MTP 3 を使用します。MTP は数トークン先を提案し、メインモデルで検証します。生成を高速化できる場合がありますが、その効果は提案がどれだけ受理されるかによって変わります。検証はメインモデルのデコード動作を保つことを意図しています。ただし、数値計算の実行経路の違いによってトークンが変わる場合があるため、MTP を有効にした場合と無効にした場合で同じ出力になるとは限りません。
 
-The normal Qwen, Clover and Tiel Coder API configurations automatically save learned Expert rankings in `expert-profiles` beside the engine log and use the new prompt's routing frequencies to adapt to topic changes. Each load sizes the cache from the current Expert budget and available VRAM; saved rankings do not impose the previous GPU's slot count. Profiles must match the model-file metadata/sampled-content fingerprint and quantized layout. Invalid or unreadable profiles use ordinary initial placement; a failed save, including a read-only destination, leaves inference usable and the previous profile intact.
+MTP は greedy 生成と温度付きサンプリングの両方に対応しており、反復・頻度・出現の各ペナルティも利用できます。サンプリング時は、メインモデルが検証の各行からトークンを選び、予測トークン列のうち先頭から一致した部分だけを採用します。
 
-These profile files contain only Expert rankings, with no serialized prompts, activations or KV; no model-selected Expert is skipped. Changing residency can change CPU/GPU rounding and generated tokens, so identical output is not guaranteed.
+Qwen・Gemma では `--lookup-draft N`（提案トークン数の上限 **0～7**）と、実験的な `--mtp-auto 0|1` も任意で使えます。**どちらも既定は 0（無効）** です。lookup は入力・履歴にある続きを候補とし、通常の温度設定でも、既存の主モデルのサンプラーとペナルティで各トークンを検証します。選ばれた Expert はすべて計算し、近似採用や末尾の省略は行いません。既定は **MTP 3**、温度は **Qwen 1.0／Gemma 1.0** です。自動 MTP は一律に速くならないため無効のままです。固定 v1 とは別の[開発用の条件を揃えた測定と制約](benchmark/results/qwen-gemma-speculation-20261107.md)を参照してください。
 
-Direct native execution is opt-in with `--expert-profile PATH --expert-topic-cache 1`; `--expert-profile off --expert-topic-cache 0` disables both features. For the launcher/API, set these process environment overrides, or the same values in the configuration's `env` object:
+CUDA 版 Qwen では、主モデルのエキスパートが GPU に常駐し、CUDA Graph が有効な MTP 1〜3 の実行で、データを並べ替える行列ベクトル演算の高速経路を自動使用します。`TINYSTRATA_Q36_MMVQ_IL=0` で従来の演算経路に戻せます。MTP は引き続き有効です。また、MTP の重み形式が MMQ 未対応でも、主モデルの入力処理は 128 行以上から MMQ を独立して選択できます。自動選択はエキスパート配置後に行い、作業領域と余裕容量が足りる場合に有効にします。主モデルを RAM と併用する構成では native の CPU/GPU 演算経路を使います。`TINYSTRATA_Q36_MAIN_MMQ=0` で従来の MMQ 選択に戻せます。[CUDA での条件を揃えた比較と検証結果](benchmark/results/qwen-cuda-20261103.md)。
+
+CUDA 版 Qwen は、対応する SM80 以降の GPU で補償付き INT8 FDEC 生成を自動使用します。FP8・Clover は従来経路を維持します。今回の Blackwell 実機では、4K 入力後の生成が **114.24 → 149.14 tok/s** に改善しました。入力処理の取消後も完了したチャンクを保持します。[11月3日の採用結果・計測条件・品質確認](benchmark/results/fork-adoption-20261103.md#日本語)。
+
+CUDA の Gemma/LFM は、同じモデル内のチャット復帰用キャッシュを **1024/512 MiB** の上限・退避2枠・ディスク保存なしで保持します。HIP の追加キャッシュは既定オフです。Gemma の CUDA アップロードバッファは1本256 MiBとなり、2本で **512 MiB** 削減します。LFM は1本512 MiBを維持します。
+
+明示的な設定は自動選択より優先され、既存の手動設定も引き続き有効です。たとえば、`run-api.bat --kv-type int8` は INT8 に固定し、`run-api.bat --kv-type auto --max-context auto --expert-vram auto` は KV、コンテキスト、エキスパート配置を自動設定に戻します。
+
+### エキスパート配置の学習 — Qwen3.6 / Clover / Tiel Coder
+
+通常の Qwen・Clover・Tiel Coder の API 構成では、学習したエキスパートの順位をエンジンログと同じフォルダの `expert-profiles` に自動保存し、新しい入力の使用頻度から話題の変化に追従します。読み込み時の配置数は、現在のエキスパート容量設定と空き VRAM から決めます。保存時の GPU の配置数には固定しません。モデルファイルの属性・内容サンプルの識別子と量子化レイアウトが一致する場合だけ再利用します。無効・読み込み不能なファイルは通常の初期配置に戻り、読み取り専用などで保存に失敗しても、推論と既存の保存ファイルは維持します。
+
+この配置ファイルに保存するのはエキスパートの順位だけです。プロンプト・中間活性・KV は含めず、モデルが選んだエキスパートも省略しません。配置が変わると CPU／GPU の丸め方によって生成トークンが変わる場合があり、同一出力は保証しません。
+
+native 実行ファイルを直接使う場合は、`--expert-profile PATH --expert-topic-cache 1` で明示的に有効化し、`--expert-profile off --expert-topic-cache 0` で両方を無効にできます。ランチャー／API では、次のプロセス環境変数か、設定の `env` に同じ値を指定してください。
 
 ```powershell
 $env:TINYSTRATA_Q36_EXPERT_PROFILE = 'off'
@@ -425,15 +474,15 @@ $env:TINYSTRATA_Q36_EXPERT_TOPIC = '0'
 .\run-api.bat
 ```
 
-## API server
+## API サーバー
 
-TinyStrata provides OpenAI-compatible Chat Completions (`/v1/chat/completions`) and Responses (`/v1/responses`) APIs and an Anthropic-compatible Messages API (`/v1/messages`), including streamed generation. Use the optional TinyStrata UI, an API client or an external frontend.
+TinyStrata は OpenAI 互換の Chat Completions（`/v1/chat/completions`）と Responses（`/v1/responses`）API、および Anthropic 互換の Messages API（`/v1/messages`）を提供し、ストリーミング生成にも対応しています。オプションの TinyStrata UI、API クライアント、外部のフロントエンドから利用できます。
 
-New configurations use model-specific sampling defaults. Per-request settings take precedence; saved custom settings remain in effect.
+新しい構成では、モデルごとのサンプリング設定を使います。リクエストで指定した値が優先され、保存済みの手動設定も維持されます。
 
-Qwen3.6 follows the [official general-task recommendations for thinking mode](https://huggingface.co/Qwen/Qwen3.6-35B-A3B#best-practices). Earlier benchmark tables retain the temperature 0.7 used when measured; the fixed v1 protocol is unchanged.
+Qwen3.6 は[公式の思考モード・一般用途の推奨値](https://huggingface.co/Qwen/Qwen3.6-35B-A3B#best-practices)を使います。過去のベンチ表は測定時の温度 0.7 を保持し、固定 v1 の測定条件も変更しません。
 
-| Setting | Qwen3.6 | Gemma 4 | LFM2.5 | Clover |
+| 設定 | Qwen3.6 | Gemma 4 | LFM2.5 | Clover |
 | --- | ---: | ---: | ---: | ---: |
 | `temperature` | 1.0 | 1.0 | 0.1 | 0.0 |
 | `top_p` | 0.95 | 0.95 | 1.0 | 1.0 |
@@ -442,43 +491,43 @@ Qwen3.6 follows the [official general-task recommendations for thinking mode](ht
 | `presence_penalty` | 1.5 | 0.0 | 0.0 | 0.9 |
 | `frequency_penalty` | 0.0 | 0.0 | 0.0 | 0.0 |
 | `repetition_penalty` | 1.0 | 1.0 | 1.05 | 1.05 |
-| `enable_thinking` | true | true | true (always enabled) | true (can be disabled) |
-| `max_tokens` (including thinking) | 32768 | 32768 | 32768 | 24576 |
+| `enable_thinking` | true | true | true（常に有効） | true（無効化可） |
+| `max_tokens`（思考を含む） | 32768 | 32768 | 32768 | 24576 |
 
-The API listens on `http://127.0.0.1:18080` by default. To use another port, run `run-api.bat --port 18081` from the installed TinyStrata folder.
+API は、デフォルトで `http://127.0.0.1:18080` で待ち受けます。別のポートを使うには、インストール先の TinyStrata フォルダで `run-api.bat --port 18081` を実行してください。
 
-For Qwen and Clover on CUDA and HIP, `run-api.bat --vision gpu` uses GPU image processing, the default for new setups. Choose `--vision cpu` for CPU encoding or `--vision no` to disable image input. `--vision-tokens N` sets the image-token limit (default: 4096). These choices are saved and reused when omitted on later starts.
+CUDA・HIP 版の Qwen と Clover では `run-api.bat --vision gpu` で GPU（新規構成の既定）、`--vision cpu` で CPU による画像処理を選べます。`--vision no` は画像を無効にし、`--vision-tokens N` は画像トークン数の上限（既定 4096）を指定します。選択は保存され、次回以降は省略しても維持されます。
 
-The API can start before the model files are installed. With Qwen selected, `POST /v1/model/download` with an empty JSON body (`{}`) downloads the fixed [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS language model](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf) (14.1 GB, including MTP weights) and its [vision projector](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf) (0.9 GB), about **15.0 GB in total**. It verifies both files' SHA-256 checksums, extracts the tokenizer and loads them. `GET /v1/model/download` reports progress; interrupted downloads can resume. A repeated download request reuses the active job, and `POST /v1/model/download/cancel` can cancel transfer or verification. Download completion is not inference readiness: wait for the download state to become `ready` and `/health` to report `loaded: true`, plus `images: true` when images are enabled.
+API はモデルファイルをインストールする前でも起動できます。Qwen を選択している場合、`POST /v1/model/download` に空の JSON ボディ（`{}`）を指定すると、固定の [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS 言語モデル](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf)（MTP の重みを含む 14.1 GB）と、その[ビジョンプロジェクタ](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf)（0.9 GB）、合計約 **15.0 GB** をダウンロードします。両方のファイルの SHA-256 チェックサムを検証し、トークナイザーを抽出して読み込みます。`GET /v1/model/download` で進捗を確認でき、中断したダウンロードは再開できます。ダウンロードを繰り返し要求した場合は、実行中のジョブを再利用します。`POST /v1/model/download/cancel` で転送や検証をキャンセルできます。ダウンロード完了は推論の準備完了を意味しません。ダウンロード状態が `ready` になり、`/health` が `loaded: true`（画像が有効なら `images: true` も）を返すまで待ってください。
 
-For Qwen4, send `{"model":"qwen4-35b-a3b"}` to the same download endpoint on a Qwen4-capable runtime. `run-api.bat --model-family qwen4` starts a standalone profile. To use text only, add `--vision no`. To disable MTP, add `--mtp 0`.
+Qwen4 対応のランタイムでは、同じダウンロード API に `{"model":"qwen4-35b-a3b"}` を送ると Qwen4 を取得できます。単独で起動する場合は `run-api.bat --model-family qwen4` を使います。`--vision no` でテキスト専用に、`--mtp 0` で MTP を無効にできます。
 
-Windows setup prepares engines and GPU runtime libraries without downloading model weights. Download models from the Models tab or through the API. For API-only setup, `-DownloadModel` enables a setup-time download. Existing configurations keep their selected local model until you change it.
+Windows のセットアップはエンジンと GPU ランタイムライブラリを準備し、モデルは自動ダウンロードしません。「モデル管理」か API からダウンロードしてください。PowerShell で API のみを導入する場合は、`-DownloadModel` でセットアップ時のダウンロードを指定できます。既存の構成では、選択済みのローカルモデルを変更するまで使い続けます。
 
-### Prebuilt Windows API runtime
+### Windows 配布版のビルドと更新
 
-The [Windows API beta](https://github.com/kbc20f11/TinyStrata/releases/tag/windows-api-cuda-beta-20261203) provides a single `TinyStrataSetup.exe`. Select **Install** to download and verify the package for your GPU. A standalone install adds a Start menu entry for the API at `http://127.0.0.1:18080/v1`. To update AVITO's CUDA bundle, close AVITO and choose its existing `runtime/tinystrata` folder in Setup.
+専用のウィンドウでチャットを開く開発用ビルドについては、[WebView2 版のビルドと起動](ui/native/README.md) を参照してください。
 
-The [Windows API runtime workflow](.github/workflows/windows-api-runtime.yml) runs a dry run on every push and pull request. A manual run can build CUDA, build both AMD RDNA 4 architectures (gfx1200 and gfx1201), or package the pinned Intel Arc B390 engines. Select `all` on `main` to produce a Setup candidate from all three packages in one run. The CUDA run checks native machine code and starts the API without model weights from a Japanese path. AMD and Intel candidates verify their archive contents in CI and require a supported GPU for the install-time startup check.
+[Windows API ランタイムのワークフロー](.github/workflows/windows-api-runtime.yml) は、push とプルリクエストのたびに配布手順を試行します。手動実行では、CUDA 版、AMD RDNA 4 版（`gfx1200`・`gfx1201`）のビルド、または固定した Intel Arc B390 用エンジンの梱包を選べます。`main` で `all` を選ぶと、3 種類のパッケージに対応するインストーラーの候補を 1 回の実行で作れます。
 
-The ZIP matches AVITO's `runtime/bundled/tinystrata` layout for development and `runtime/tinystrata` for the installed app. It includes embedded Python, the API, the native engines, and their runtime libraries. For an update, stop the bundled API, preserve AVITO's TinyStrata state directory (including `model-files`), and replace the packaged runtime files. The default state directory is `TinyStrata-work/runtime/.tinystrata` within the bundle. AVITO can also use a separate state directory, for example when the bundle path contains Japanese characters.
+CUDA 版では GPU 用のネイティブコードを確認し、日本語を含むパスからモデルなしで API を起動します。AMD 版と Intel 版では CI で ZIP の内容を確認し、導入時の起動確認には対応 GPU を使います。公開は別の作業です。対象 GPU で実モデルを使って検証し、公開する ZIP と検証した ZIP の SHA-256 が一致することを確認してください。
 
-Release publication is a separate maintainer action. Verify the candidate with a model on the intended GPU, and use the SHA-256 checksum to confirm the ZIP being released is the one that was tested.
+[Inno Setup 用ビルドスクリプト](scripts/build-windows-setup.ps1) は、各 ZIP の SHA-256 とサイズを記録し、必要なソースのコミットを指定した場合は CUDA・AMD 版で照合します。CI で作る検証用インストーラーは手元の ZIP を使います。公開用にオンライン版をビルドするときは `-CudaUrl`、`-HipUrl`、`-IntelUrl` を指定します。
 
-The Setup candidate selects CUDA, AMD HIP or Intel SYCL from the detected GPU. AMD Setup fetches the matching pinned HIP files directly from AMD on first install, about 1.3 GB for one RDNA 4 target. Intel Setup uses the published B390 engines for Qwen, Tiel, Gemma, LFM and Clover and requires the Intel graphics driver. AMD and Intel installs use their own folders. The AVITO bundle option is available for CUDA.
+**AVITO 同梱版の更新（CUDA）**　AVITO を終了し、API 版のインストーラーで既存の `runtime\tinystrata` を選択します。AMD 版と Intel 版は別フォルダーに導入してください。
 
-Maintainers can build Setup with Inno Setup using `scripts/build-windows-setup.ps1`. It pins each ZIP by SHA-256, records its size, and checks the required source commit for CUDA and AMD when specified. The combined CI candidate uses local ZIPs for testing. Supply `-CudaUrl`, `-HipUrl` and `-IntelUrl` when compiling the online Setup for a release.
+ZIP は組み込み Python、API、ネイティブエンジン、ランタイムライブラリを含み、AVITO 開発版の `runtime\bundled\tinystrata` と導入版の `runtime\tinystrata` に対応しています。ZIP で手動更新する場合は、同梱 API を停止してから、`model-files` を含む TinyStrata の状態保存フォルダーを残してランタイムを置き換えます。既定の保存先は同梱先の `TinyStrata-work\runtime\.tinystrata` です。パスに日本語を含む場合などには、AVITO 側で保存先を分けることもできます。
 
-## Acknowledgments
+## 謝辞
 
-TinyStrata is an independent fork of [Strata](https://github.com/Niko1221/Strata) and draws heavily on its implementation. Thanks to [Niko](https://github.com/Niko1221) and the Strata community for the engine and the work that made TinyStrata possible.
+TinyStrata は [Strata](https://github.com/Niko1221/Strata) から独立したフォークであり、その実装を広く利用しています。Strata を開発してきた [Niko](https://github.com/Niko1221) と Strata コミュニティに感謝します。
 
-Thanks also to [Aaron Flin](https://github.com/aflin) and the [MoMoE project](https://github.com/aflin/momoe) for the KV cache, attention and quantized Expert code adapted in TinyStrata.
+TinyStrata に取り入れた KV キャッシュ、attention、量子化エキスパートのコードを開発・公開している [Aaron Flin](https://github.com/aflin) と [MoMoE プロジェクト](https://github.com/aflin/momoe) にも感謝します。
 
-## License
+## ライセンス
 
-MIT. See [LICENSE](LICENSE).
+TinyStrata は MIT ライセンスで公開されています。詳細は [LICENSE](LICENSE) を参照してください。
 
 Copyright (c) 2026 Niko1221 and the Strata contributors.
 
-Upstream attribution: [NOTICE](NOTICE). GGML: [MIT license](third_party/ggml/LICENSE).
+利用している外部コードの出典とライセンス情報は [NOTICE](NOTICE) にまとめています。GGML は [MIT ライセンス](third_party/ggml/LICENSE) で公開されています。

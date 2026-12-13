@@ -72,6 +72,7 @@ AppPublisherURL=https://github.com/kbc20f11/TinyStrata
 VersionInfoVersion={#SetupFileVersion}
 DefaultDirName={code:GetDefaultRuntimeFolder}
 DefaultGroupName={code:GetDefaultGroupName}
+ShowLanguageDialog=no
 DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=yes
@@ -96,109 +97,68 @@ SetupLogging=yes
 WizardStyle=modern
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
 #ifdef DesktopUi
-english.WelcomeLabel1=TinyStrata UI
 japanese.WelcomeLabel1=TinyStrata UI
-english.WelcomeLabel2=Setup installs TinyStrata chat and the runtime for your GPU.%n%nAdd models from Model Management after installation.
 japanese.WelcomeLabel2=TinyStrataのチャット画面と、お使いのGPUに合ったランタイムをインストールします。%n%n導入後にモデル管理からモデルを追加できます。
 #else
-english.WelcomeLabel1=TinyStrata API
 japanese.WelcomeLabel1=TinyStrata API
-english.WelcomeLabel2=Setup installs the runtime for your GPU.%n%nYou can add models later through your client.
 japanese.WelcomeLabel2=お使いのGPUに合ったランタイムをインストールします。%n%nモデルは導入後にクライアントから追加できます。
 #endif
 
 [CustomMessages]
-english.AvitoDestinationHint=Choose the installation folder. To update AVITO's bundled API, select AVITO's runtime\tinystrata folder.
 japanese.AvitoDestinationHint=インストール先を選んでください。AVITO同梱版を更新する場合は、AVITOの runtime\tinystrata を指定します。
-english.DetectedGpu=Detected GPU: %1
 japanese.DetectedGpu=検出したGPU：%1
-english.RuntimeBackend=Runtime: %1
 japanese.RuntimeBackend=ランタイム：%1
-english.AvitoFolderRequired=Select the AVITO runtime folder, such as AVITO\runtime\tinystrata.
 japanese.AvitoFolderRequired=AVITO\runtime\tinystrata など、AVITOのランタイムフォルダーを選んでください。
-english.AvitoCudaOnly=AVITO bundles the NVIDIA CUDA runtime. Choose a separate folder to install %1.
 japanese.AvitoCudaOnly=AVITO同梱版はNVIDIA CUDA向けです。%1のインストールには別のフォルダーを指定してください。
-english.DownloadSummary=Setup will download the required files.
 japanese.DownloadSummary=インストール時に必要なファイルをダウンロードします。
-english.DownloadSummarySize=Setup will download the required files (about %1 MB).
 japanese.DownloadSummarySize=インストール時に必要なファイルをダウンロードします（約%1 MB）。
-english.HipSdkDownload=Setup may also download the HIP runtime directly from AMD (about 1.3 GB).
 japanese.HipSdkDownload=必要に応じてAMDからHIPランタイム（約1.3 GB）もダウンロードします。
-english.LocalSummary=Installer package: %1
 japanese.LocalSummary=使用するインストール用ファイル：%1
-english.LocalRequired=This test setup requires %1. Extract the runtime ZIP from the Actions download and select that ZIP here.
 japanese.LocalRequired=このテスト版では %1 が必要です。Actionsから取得したファイルを展開し、中にあるZIPを選んでください。
-english.LocalRequiredSilent=Pass the installer package %1 with /ZIP to continue.
 japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファイル %1 を指定してください。
-english.UnsupportedGpu=Setup could not find a supported GPU. Check that the graphics driver is installed. Supported GPUs include NVIDIA CUDA, AMD Radeon RDNA 4, and Intel Arc B390.
 japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。対応GPUはNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390です。
-english.InvalidBackend=The /BACKEND option accepts cuda, hip, or sycl.
 japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
-english.PackageUnavailable=This installer has no %1 package. Get a setup and package for your GPU from TinyStrata Releases.
 japanese.PackageUnavailable=このセットアップには%1のパッケージがありません。TinyStrataのリリースページから、お使いのGPUに合うセットアップとパッケージを入手してください。
-english.IntelCatalogError=Setup could not verify the current Intel package. Check your internet connection or use the matching offline ZIP with /ZIP.
 japanese.IntelCatalogError=現在のIntelパッケージを検証できませんでした。インターネット接続を確認するか、このセットアップに対応するZIPを /ZIP で指定してください。
-english.DiskSpaceRequired=Free up at least %1 MB on the installation drive before continuing.
 japanese.DiskSpaceRequired=インストール先のドライブに少なくとも %1 MB の空き容量を確保してください。
-english.DiskSpaceSummary=The installed runtime needs about %1 MB of disk space.
 japanese.DiskSpaceSummary=ランタイムのインストールに約 %1 MB の空き容量が必要です。
-english.HipDiskSpaceSummary=Setup needs about %1 MB free for the runtime and temporary files.
 japanese.HipDiskSpaceSummary=ランタイムと一時ファイルに約 %1 MB の空き容量が必要です。
-english.ChooseLocalPackage=Select installer package…
 japanese.ChooseLocalPackage=インストール用ファイルを選択…
-english.ChangeLocalPackage=Choose a different file…
 japanese.ChangeLocalPackage=ファイルを変更…
-english.LocalTitle=Select the installer package
 japanese.LocalTitle=インストール用ファイルを選択
-english.LocalFilter=TinyStrata installer package
 japanese.LocalFilter=TinyStrataのインストール用ファイル
 #ifdef DesktopUi
-english.DownloadTitle=Downloading TinyStrata
 japanese.DownloadTitle=TinyStrataをダウンロード中
-english.DownloadDescription=Downloading the chat and GPU packages from GitHub.
 japanese.DownloadDescription=チャット画面とGPU用のファイルをGitHubから取得しています。
 #else
-english.DownloadTitle=Downloading the runtime
 japanese.DownloadTitle=ランタイムをダウンロード中
-english.DownloadDescription=Downloading the package for your GPU from GitHub.
 japanese.DownloadDescription=お使いのGPU用のパッケージをGitHubから取得しています。
 #endif
-english.DownloadCancelled=The runtime download was cancelled.
 japanese.DownloadCancelled=ランタイムのダウンロードをキャンセルしました。
-english.DownloadError=The download failed. Check your internet connection and try again.
 japanese.DownloadError=ダウンロードできませんでした。インターネット接続を確認して、もう一度お試しください。
-english.PreparingTitle=Installing the runtime
 japanese.PreparingTitle=ランタイムをインストール中
-english.PreparingDescription=Verifying and unpacking the package, then checking API startup.
+japanese.InstallDestination=インストール先
 japanese.PreparingDescription=ZIPを検証・展開し、APIの起動を確認しています。
-english.MissingZip=The selected file could not be found. Choose it again.
 japanese.MissingZip=選んだファイルが見つかりません。ファイルを選び直してください。
-english.BadZip=The file does not match this installer. Choose %1.
 japanese.BadZip=選んだファイルはこのセットアップと一致しません。%1 を選んでください。
-english.InstallError=The runtime could not be installed.
-japanese.InstallError=ランタイムをインストールできませんでした。
+japanese.InstallError=ランタイムをインストールできませんでした。詳細はセットアップのログを確認してください。%n%1
+japanese.UseUiSetup=チャット版の更新には TinyStrataUISetup.exe を使用してください。
+japanese.SeparateFolder=インストール先に別のアプリ、異なるGPU用のランタイム、または別の種類のTinyStrataがあります。空のフォルダーを選んでください。
+japanese.RepairRequired=更新を完了できませんでした。元のセットアップをもう一度実行して修復してください。詳細はログを確認してください。%n%1
 #ifdef DesktopUi
-english.RuntimeBusy=Close TinyStrata from the Start menu, then try the update again.
 japanese.RuntimeBusy=スタートメニューからTinyStrataを終了して、更新をやり直してください。
 #else
-english.RuntimeBusy=Close TinyStrata and AVITO before updating this folder.
 japanese.RuntimeBusy=このフォルダを使用中のTinyStrataまたはAVITOを終了してから、更新してください。
 #endif
-english.StartName=Start TinyStrata API
 japanese.StartName=TinyStrata APIを起動
-english.StartBackendName=Start TinyStrata %1 API
 japanese.StartBackendName=TinyStrata %1 APIを起動
-english.DesktopTask=Create a desktop shortcut
 japanese.DesktopTask=デスクトップにショートカットを作る
 #ifdef DesktopUi
-english.UiDestinationRequired=Choose a folder for the TinyStrata desktop app.
 japanese.UiDestinationRequired=TinyStrataデスクトップ版のインストール先を選んでください。
-english.StopUi=Stop TinyStrata
 japanese.StopUi=TinyStrataを終了
 #endif
 
@@ -228,7 +188,7 @@ Name: "{group}\{code:GetUiStartName}"; Filename: "{sys}\WindowsPowerShell\v1.0\p
 Name: "{userdesktop}\{code:GetUiDesktopName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Tasks: desktopicon; Check: CanWriteUiDesktopLink
 Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs|stop}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStopLink
 #else
-Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: IsStandaloneInstall
+Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiStartLink
 Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiDesktopLink
 #endif
 
@@ -390,7 +350,7 @@ function GetUiLinkName(const Folder: String): String;
 begin
   Result := 'TinyStrata';
   if not CanWriteUiLink(AddBackslash(Folder) + Result, '') then
-    Result := 'TinyStrata Chat';
+    Result := 'TinyStrata チャット';
 end;
 
 function GetUiDesktopName(Param: String): String;
@@ -432,17 +392,21 @@ begin
     Exit;
   PreviousGroup := ExpandConstant('{userprograms}\TinyStrata UI (Beta)');
   { Only remove old links after their replacements exist. }
-  if IsOwnedUiShortcut(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}.lnk'), '') then
+  if IsOwnedUiShortcut(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}.lnk'), '') then begin
     RemoveOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata UI (Beta).lnk'), '');
-  if IsOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata.lnk'), '') then
     RemoveOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata Chat.lnk'), '');
+    if GetUiDesktopName('') = 'TinyStrata' then
+      RemoveOwnedUiShortcut(ExpandConstant('{userdesktop}\TinyStrata チャット.lnk'), '');
+  end;
   if IsOwnedUiShortcut(ExpandConstant('{group}\{code:GetUiStartName}.lnk'), '') then begin
     RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata UI (Beta).lnk'), '');
     RemoveOwnedUiShortcut(PreviousGroup + '\TinyStrata UI (Beta).lnk', '');
-  end;
-  if IsOwnedUiShortcut(ExpandConstant('{group}\TinyStrata.lnk'), '') then
     RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata Chat.lnk'), '');
+    if GetUiStartName('') = 'TinyStrata' then
+      RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata チャット.lnk'), '');
+  end;
   if IsOwnedUiShortcut(ExpandConstant('{group}\{cm:StopUi}.lnk'), 'stop') then begin
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\Stop TinyStrata.lnk'), 'stop');
     RemoveOwnedUiShortcut(ExpandConstant('{group}\Stop TinyStrata UI.lnk'), 'stop');
     RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata UIを終了.lnk'), 'stop');
     RemoveOwnedUiShortcut(PreviousGroup + '\Stop TinyStrata UI.lnk', 'stop');
@@ -473,10 +437,19 @@ begin
 end;
 
 #ifndef DesktopUi
-function CanWriteApiDesktopLink: Boolean;
+function CanWriteApiStartLink: Boolean;
 begin
-  Result := IsStandaloneInstall and (WizardIsTaskSelected('desktopicon') or
-    LegacyApiLinks(ExpandConstant('{userdesktop}'), RemoveBackslashUnlessRoot(WizardDirValue), Backend, False));
+  Result := IsStandaloneInstall and CanWriteApiLink(ExpandConstant('{group}\{code:GetStartName}.lnk'),
+    RemoveBackslashUnlessRoot(WizardDirValue), Backend);
+end;
+
+function CanWriteApiDesktopLink: Boolean;
+var
+  Root: String;
+begin
+  Root := RemoveBackslashUnlessRoot(WizardDirValue);
+  Result := IsStandaloneInstall and CanWriteApiLink(ExpandConstant('{userdesktop}\{code:GetStartName}.lnk'), Root, Backend)
+    and (WizardIsTaskSelected('desktopicon') or LegacyApiLinks(ExpandConstant('{userdesktop}'), Root, Backend, False));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -724,7 +697,7 @@ var
   DownloadRequired: Boolean;
   NeededBytes, FreeBytes, TotalBytes: Int64;
   StatusLines: TArrayOfString;
-  ExitCode: Integer;
+  ExitCode, Line: Integer;
 begin
   NeedsRestart := False;
   Result := BackendError;
@@ -807,7 +780,7 @@ begin
     end;
   end;
 
-  InstallProgress.SetText(CustomMessage('PreparingDescription'), Target);
+  InstallProgress.SetText(CustomMessage('InstallDestination'), Target);
   InstallProgress.Show;
   try
     InstallProgress.Animate;
@@ -828,14 +801,22 @@ begin
 #endif
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
-      Result := CustomMessage('InstallError') + #13#10 + SysErrorMessage(ExitCode);
+      Log(SysErrorMessage(ExitCode));
+      Result := FmtMessage(CustomMessage('InstallError'), [ExpandConstant('{log}')]);
     end else if ExitCode <> 0 then begin
-      Result := CustomMessage('InstallError');
+      Result := FmtMessage(CustomMessage('InstallError'), [ExpandConstant('{log}')]);
       if LoadStringsFromFile(StatusPath, StatusLines) and (GetArrayLength(StatusLines) > 0) then begin
-        if Pos('TinyStrata or AVITO is using this folder', StatusLines[0]) > 0 then
+        { Keep the helper's diagnostic details in the setup log. }
+        for Line := 0 to GetArrayLength(StatusLines) - 1 do
+          Log(StatusLines[Line]);
+        if Pos('TinyStrata or AVITO is using this folder', StatusLines[0]) = 1 then
           Result := CustomMessage('RuntimeBusy')
-        else
-          Result := Result + #13#10 + StatusLines[0];
+        else if Pos('Update this desktop installation', StatusLines[0]) = 1 then
+          Result := CustomMessage('UseUiSetup')
+        else if (Pos('Choose a separate', StatusLines[0]) = 1) or (Pos('Choose an empty folder', StatusLines[0]) = 1) then
+          Result := CustomMessage('SeparateFolder')
+        else if (Pos('repair', StatusLines[0]) > 0) or (Pos('update marker', StatusLines[0]) > 0) then
+          Result := FmtMessage(CustomMessage('RepairRequired'), [ExpandConstant('{log}')]);
       end;
     end;
     if Result <> '' then

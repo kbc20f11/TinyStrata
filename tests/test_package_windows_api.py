@@ -24,6 +24,15 @@ gpu_packager = importlib.util.module_from_spec(GPU_SPEC)
 GPU_SPEC.loader.exec_module(gpu_packager)
 
 
+class WindowsSetupTest(unittest.TestCase):
+    def test_both_editions_use_only_japanese(self):
+        setup = (SCRIPT.parents[1] / "installer" / "TinyStrataSetup.iss").read_text(encoding="utf-8-sig")
+        languages = setup.split("[Languages]", 1)[1].split("[", 1)[0]
+        self.assertEqual(languages.strip(), r'Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"')
+        self.assertIn("ShowLanguageDialog=no", setup)
+        self.assertNotRegex(setup, r"(?im)^english\.")
+
+
 class PortableIntelProfilesTest(unittest.TestCase):
     def test_qwen4_requires_a_dedicated_receipt_entry(self):
         old = {profile: {} for profile in MODEL_PROFILES.values() if profile != QWEN4_PROFILE}

@@ -88,9 +88,9 @@ def run(closing, emit):
 
         def open_ui(url):
             if closing.is_set():
-                raise InterruptedError("The desktop was closed")
+                raise InterruptedError("TinyStrataの画面が閉じられました。")
             if not owns_listener(getattr(launcher, "ui_process", None), launcher.port):
-                raise RuntimeError("Could not verify the TinyStrata window's UI server.")
+                raise RuntimeError("TinyStrataのUIサーバーを確認できませんでした。")
             emit("OPEN", url)
             return True
 
@@ -102,14 +102,14 @@ def run(closing, emit):
             state = read_json(launcher.state_dir / "startup.json")
             while state["phase"] == "failed" and not closing.wait(.25):
                 if launcher.ui_process.poll() is not None:
-                    raise RuntimeError("The TinyStrata UI server stopped unexpectedly.")
+                    raise RuntimeError("TinyStrataのUIサーバーが予期せず停止しました。")
                 state = read_json(launcher.state_dir / "startup.json")
             if not state.get("retry_requested") or state.get("pid") != os.getpid():
                 break
             args.startup_retry = True
     while not closing.wait(.5):
         if launcher.ui_process.poll() is not None:
-            raise RuntimeError("The TinyStrata UI server stopped unexpectedly.")
+            raise RuntimeError("TinyStrataのUIサーバーが予期せず停止しました。")
     release(launcher)
 
 

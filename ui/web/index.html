@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="ja" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,7 +8,7 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261212.1">
+<link rel="stylesheet" href="web/app.css?v=20261213.1">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261212.2">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261206.1">
@@ -33,26 +33,26 @@
 <body class="terminal-shell">
 <div class="terminal-brand-field" aria-hidden="true">
   <img src="web/terminal-logo.svg?v=20261030.1" alt="">
-  <span data-i18n="terminal.localInference">LOCAL INFERENCE</span><small data-i18n="terminal.onYourMachine">ON YOUR MACHINE</small>
+  <span>ローカル推論</span><small>このPCで動作</small>
 </div>
 <header class="st-header">
-  <button class="st-header__brand" id="home-btn" type="button" title="Home" aria-label="Home" data-i18n-title="chat.home" data-i18n-label="chat.home"><img class="terminal-logo" src="web/terminal-logo.svg?v=20261030.1" alt=""><span>TinyStrata</span></button>
-  <nav class="st-tabs" role="tablist" aria-label="Views" data-i18n-label="tab.views">
+  <button class="st-header__brand" id="home-btn" type="button" title="ホーム" aria-label="ホーム"><img class="terminal-logo" src="web/terminal-logo.svg?v=20261030.1" alt=""><span>TinyStrata</span></button>
+  <nav class="st-tabs" role="tablist" aria-label="表示">
     <button class="st-tab" role="tab" id="tab-btn-chat" aria-controls="view-chat" aria-selected="true" data-tab="chat">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n="tab.chat">Chat</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span>チャット</span></button>
     <button class="st-tab" role="tab" id="tab-btn-models" aria-controls="view-models" aria-selected="false" data-tab="models">
-      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-download"/></svg><span data-i18n="tab.models">Models</span></button>
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-download"/></svg><span>モデル管理</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span>モニター</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span></button>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span>情報</span></button>
   </nav>
   <span class="st-header__spacer"></span>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
-    <svg class="st-icon st-status-icon" aria-hidden="true"><use id="pill-symbol" href="web/sprite.svg#i-refresh"/></svg><span id="pill-text" data-i18n="pill.connecting">Connecting&hellip;</span></span>
-  <button class="st-btn st-btn--secondary" id="unload-btn" type="button" title="Waiting for the server" data-i18n-title="model.waiting" disabled>
+    <svg class="st-icon st-status-icon" aria-hidden="true"><use id="pill-symbol" href="web/sprite.svg#i-refresh"/></svg><span id="pill-text">接続中…</span></span>
+  <button class="st-btn st-btn--secondary" id="unload-btn" type="button" title="サーバーへの接続を待っています" disabled>
     <svg class="st-icon st-icon--sm" id="model-button-icon" aria-hidden="true" hidden><use id="model-button-symbol" href="web/sprite.svg#i-eject"/></svg><span id="model-button-text">&hellip;</span></button>
-  <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark" data-i18n-title="theme.title" data-i18n-label="theme.label" hidden>
+  <button class="st-btn st-btn--icon" id="theme-btn" title="ライト / ダーク" aria-label="ライトとダークを切り替え" hidden>
     <svg class="st-icon"><use id="theme-icon" href="web/sprite.svg#i-moon"/></svg></button>
 </header>
 
@@ -60,21 +60,21 @@
   <!-- ============================ Chat ============================ -->
   <section class="view view--chat" id="view-chat" role="tabpanel" aria-labelledby="tab-btn-chat">
     <div class="sidebar-rail">
-      <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="Chats" data-i18n-label="sidebar.title" hidden inert>
+      <aside class="chat-sidebar" id="sidebar" data-open="true" aria-label="チャット" hidden inert>
         <div class="sidebar-head">
-          <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="Collapse the chat list" data-i18n-title="sidebar.collapse" aria-label="Collapse the chat list" data-i18n-label="sidebar.collapse" aria-expanded="true">
+          <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="チャット一覧を折りたたむ" aria-label="チャット一覧を折りたたむ" aria-expanded="true">
             <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button>
-          <span class="card-title sidebar-title" data-i18n="sidebar.title">Chats</span>
-          <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
+          <span class="card-title sidebar-title">チャット</span>
+          <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="新しいチャット" aria-label="新しいチャット">
             <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
         </div>
-        <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="Search chats"
-               autocomplete="off" aria-label="Search chats" data-i18n-placeholder="sidebar.search" data-i18n-label="sidebar.search">
+        <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="チャットを検索"
+               autocomplete="off" aria-label="チャットを検索">
         <div class="sidebar-list" id="sidebar-list"></div>
         <p class="muted small sidebar-foot" id="sidebar-foot"></p>
       </aside>
-      <button type="button" id="settings-btn" class="st-btn" aria-haspopup="dialog" aria-controls="settings-dialog" title="Settings" aria-label="Settings" data-i18n-title="settings.title" data-i18n-label="settings.title">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n="settings.title">Settings</span>
+      <button type="button" id="settings-btn" class="st-btn" aria-haspopup="dialog" aria-controls="settings-dialog" title="設定" aria-label="設定">
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>設定</span>
       </button>
     </div>
     <div class="chat-main" id="chat-content" inert>
@@ -82,63 +82,63 @@
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat" id="chat">
           <div class="chat-empty" id="chat-empty">
-            <div class="chat-empty__title" data-i18n="chat.empty">Talk to TinyStrata</div>
-            <div class="chat-empty__sub" id="chat-empty-sub">The model runs on this PC. Web search sends queries to your selected provider.</div>
+            <div class="chat-empty__title">TinyStrataに話しかける</div>
+            <div class="chat-empty__sub" id="chat-empty-sub">モデルはこのPCで動作します。ウェブ検索の検索語句は、選択した検索サービスへ送信されます。</div>
           </div>
         </div>
       </div>
       <div class="composer-wrap">
         <form class="st-composer" id="composer">
           <div class="attachments" id="attachments" hidden></div>
-          <textarea id="input" rows="2" placeholder="Talk to TinyStrata" aria-label="Message" data-i18n-placeholder="composer.placeholder" data-i18n-label="composer.message"></textarea>
+          <textarea id="input" rows="2" placeholder="TinyStrataに話しかける" aria-label="メッセージ"></textarea>
           <div class="st-composer__bar">
-            <button type="button" class="st-btn st-btn--icon" id="attach-btn" title="Attach a text file (or drop it here)" aria-label="Attach a file" data-i18n-label="composer.attachLabel">
+            <button type="button" class="st-btn st-btn--icon" id="attach-btn" title="テキストファイルを添付（ここにドロップもできます）" aria-label="ファイルを添付">
               <svg class="st-icon"><use href="web/sprite.svg#i-attach"/></svg></button>
             <input type="file" id="file" multiple hidden>
-            <button type="button" class="st-btn st-btn--icon" id="new-btn" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
+            <button type="button" class="st-btn st-btn--icon" id="new-btn" title="新しいチャット" aria-label="新しいチャット">
               <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
-            <button type="button" class="st-btn st-btn--icon" id="export-btn" title="Save this chat as Markdown" aria-label="Save this chat" data-i18n-title="composer.save" data-i18n-label="composer.saveLabel">
+            <button type="button" class="st-btn st-btn--icon" id="export-btn" title="このチャットを Markdown で保存" aria-label="このチャットを保存">
               <svg class="st-icon"><use href="web/sprite.svg#i-download"/></svg></button>
-            <div class="composer-tools" id="composer-tools" role="group" aria-label="Chat tools" data-i18n-label="localTools.title">
-              <label class="composer-tool-check" id="s-images-toggle" title="Turn image input on or off for this model" data-i18n-title="composer.imagesNote" hidden>
-                <input id="s-images" type="checkbox" checked><span data-i18n="composer.images">Images</span>
+            <div class="composer-tools" id="composer-tools" role="group" aria-label="チャットツール">
+              <label class="composer-tool-check" id="s-images-toggle" title="このモデルの画像入力を切り替えます" hidden>
+                <input id="s-images" type="checkbox" checked><span>画像</span>
               </label>
-              <label class="composer-tool-check" title="Let the model search when useful. Queries go to the selected provider." data-i18n-title="localTools.searchNote">
-                <input id="s-web-search" type="checkbox"><span data-i18n="localTools.search">Web search</span>
+              <label class="composer-tool-check" title="必要に応じてモデルがウェブ検索を行います。検索語句は選択した検索サービスに送信されます。">
+                <input id="s-web-search" type="checkbox"><span>ウェブ検索</span>
               </label>
             </div>
-            <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
+            <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="チャット設定" aria-label="チャット設定">
               <svg class="st-icon st-icon--sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>
-              <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Model</span></button>
+              <span class="chat-settings-label">チャット設定</span><span class="chat-settings-short" aria-hidden="true">モデル</span></button>
             <span class="spacer"></span>
             <div class="composer-controls">
               <label class="composer-select composer-select--model" for="composer-model">
-                <select class="st-input" id="composer-model" aria-label="Model" data-i18n-label="composer.model">
+                <select class="st-input" id="composer-model" aria-label="モデル">
                 </select>
               </label>
               <label class="composer-select composer-select--effort" for="composer-effort">
-                <select class="st-input" id="composer-effort" aria-label="Thinking" data-i18n-label="drawer.thinking">
+                <select class="st-input" id="composer-effort" aria-label="思考">
                 </select>
               </label>
             </div>
             <span class="composer-hint" id="composer-hint"></span>
             <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
-              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-stop"/></svg><span data-i18n="composer.stop">Stop</span></button>
-            <button type="submit" class="st-btn st-btn--primary st-btn--send" id="send-btn" aria-label="Send" data-i18n-label="composer.send">
+              <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-stop"/></svg><span>停止</span></button>
+            <button type="submit" class="st-btn st-btn--primary st-btn--send" id="send-btn" aria-label="送信">
               <svg class="st-icon"><use href="web/sprite.svg#i-send"/></svg></button>
           </div>
         </form>
         <div class="chat-resources">
         <button type="button" class="chat-context" id="chat-context" aria-haspopup="dialog" data-state="unknown"
-           aria-label="Context usage" data-i18n-label="resources.kvTitle">
-          <span class="chat-context__label" data-i18n="context.label">Context</span>
+           aria-label="コンテキスト使用量">
+          <span class="chat-context__label">コンテキスト</span>
           <span class="chat-context__value" id="context-value">–</span>
           <span class="chat-context__track" id="context-track" aria-hidden="true" hidden><span id="context-bar"></span></span>
           <span class="chat-context__pct" id="context-pct">–</span>
         </button>
         <button type="button" class="chat-placement" id="chat-placement" aria-haspopup="dialog" data-state="unknown"
-           aria-label="Expert placement" data-i18n-label="placement.label">
-          <span class="chat-placement__label" data-i18n="placement.label">Expert placement</span>
+           aria-label="エキスパート配置">
+          <span class="chat-placement__label">エキスパート配置</span>
           <span class="chat-placement__device chat-placement__device--gpu">
             <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-gpu"/></svg>
             <span>GPU <strong id="placement-gpu">–</strong></span>
@@ -158,10 +158,10 @@
     <div class="chat-model-gate" id="chat-model-gate" hidden>
       <div class="chat-model-gate__panel" role="dialog" aria-labelledby="chat-model-gate-title" aria-describedby="chat-model-gate-description">
         <div class="chat-model-gate__copy">
-          <h2 id="chat-model-gate-title" data-i18n="models.emptyTitle">No models yet</h2>
-          <p id="chat-model-gate-description" data-i18n="models.emptyDescription">To start chatting, download a model first.</p>
+          <h2 id="chat-model-gate-title">まだモデルがありません</h2>
+          <p id="chat-model-gate-description">チャットを始めるには、まずモデルをダウンロードしてください。</p>
         </div>
-        <button class="st-btn st-btn--primary" id="chat-model-gate-open" type="button" data-i18n="models.openManagement">Open Models</button>
+        <button class="st-btn st-btn--primary" id="chat-model-gate-open" type="button">モデル管理を開く</button>
       </div>
     </div>
   </section>
@@ -169,7 +169,7 @@
   <!-- ============================ Monitor ============================ -->
   <section class="view view--models" id="view-models" role="tabpanel" aria-labelledby="tab-btn-models" hidden>
     <div class="model-library">
-      <h1 id="model-library-title" tabindex="-1" data-i18n="models.title">Models</h1>
+      <h1 id="model-library-title" tabindex="-1">モデル管理</h1>
       <div class="model-library-list" id="model-library-list" role="list"></div>
       <p class="model-library-error" id="model-library-error" role="alert" hidden></p>
     </div>
@@ -177,20 +177,20 @@
 
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
-      <div class="terminal-view-heading"><span class="terminal-kicker" data-i18n="terminal.telemetrySection">02 / TELEMETRY</span><h1 data-i18n="tab.monitor">Monitor</h1></div>
+      <div class="terminal-view-heading"><span class="terminal-kicker">02 / モニター</span><h1>モニター</h1></div>
       <div class="st-card state-card">
         <div class="state-card__head">
-          <span class="card-title" data-i18n="monitor.modelState">Model state</span>
+          <span class="card-title">モデルの状態</span>
           <span class="badges" id="state-badges">
-            <span class="st-badge st-badge--icon" data-s="idle"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-check-circle"/></svg><span data-i18n="monitor.idle">Ready</span></span>
-            <span class="st-badge st-badge--icon" data-s="unloaded"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-eject"/></svg><span data-i18n="monitor.unloaded">Unloaded</span></span>
-            <span class="st-badge st-badge--icon st-badge--reading" data-s="reading"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-refresh"/></svg><span data-i18n="monitor.reading">Reading</span></span>
-            <span class="st-badge st-badge--icon st-badge--generating" data-s="generating"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="monitor.generating">Generating</span></span>
-            <span class="st-badge st-badge--icon st-badge--queued" data-s="queued"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-clock"/></svg><span data-i18n="monitor.queued">Queued</span></span>
-            <span class="st-badge st-badge--icon st-badge--error" data-s="error"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-warning"/></svg><span data-i18n="monitor.error">Error</span></span>
+            <span class="st-badge st-badge--icon" data-s="idle"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-check-circle"/></svg><span>準備完了</span></span>
+            <span class="st-badge st-badge--icon" data-s="unloaded"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-eject"/></svg><span>アンロード済み</span></span>
+            <span class="st-badge st-badge--icon st-badge--reading" data-s="reading"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-refresh"/></svg><span>プロンプトを読んでいます</span></span>
+            <span class="st-badge st-badge--icon st-badge--generating" data-s="generating"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-activity"/></svg><span>生成中</span></span>
+            <span class="st-badge st-badge--icon st-badge--queued" data-s="queued"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-clock"/></svg><span>順番待ち</span></span>
+            <span class="st-badge st-badge--icon st-badge--error" data-s="error"><svg class="st-icon st-status-icon" aria-hidden="true"><use href="web/sprite.svg#i-warning"/></svg><span>エラー</span></span>
           </span>
         </div>
-        <div class="state-card__row"><span id="state-label" data-i18n="monitor.waiting">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
+        <div class="state-card__row"><span id="state-label">リクエストを待っています</span><span class="muted" id="state-detail"></span></div>
         <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
       </div>
 
@@ -200,7 +200,7 @@
 
       <div class="monitor-row">
         <div class="st-card ctx-card">
-          <span class="card-title" data-i18n="monitor.contextFill">Engine KV usage</span>
+          <span class="card-title">エンジンのKV使用量</span>
           <div class="ctx-gauge">
             <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
               <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round"
@@ -210,21 +210,21 @@
             </svg>
             <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
           </div>
-          <div class="bar-row"><span data-i18n="monitor.expertsVram">Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
+          <div class="bar-row"><span>VRAM内のエキスパート</span><span class="muted" id="slots-text">&ndash;</span></div>
           <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n="monitor.systemRam">System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
+          <div class="bar-row"><span>システムRAM</span><span class="muted" id="ram-text">&ndash;</span></div>
           <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n="monitor.gpuTemperature">GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
+          <div class="bar-row"><span>GPU温度</span><span class="muted" id="temp-text">&ndash;</span></div>
           <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
         </div>
         <div class="st-card req-card">
-          <div class="req-head"><span class="card-title" data-i18n="monitor.recentRequests">Recent requests</span>
-            <button class="st-btn st-btn--secondary" id="req-all" hidden data-i18n="monitor.showAll">Show all</button></div>
+          <div class="req-head"><span class="card-title">最近のリクエスト</span>
+            <button class="st-btn st-btn--secondary" id="req-all" hidden>すべて表示</button></div>
           <div class="table-wrap" id="req-wrap">
             <table class="st-table">
-              <thead><tr><th data-i18n="monitor.time">Time</th><th data-i18n="monitor.status">Status</th><th class="num" data-i18n="monitor.prompt">Prompt</th><th class="num" data-i18n="monitor.reused">Reused</th><th class="num" data-i18n="monitor.output">Output</th>
-                <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)" data-i18n-title="monitor.prefillHint" data-i18n="monitor.prefillRate">Prefill tok/s</th><th class="num" data-i18n="monitor.decodeRate">Decode tok/s</th><th class="num" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)" data-i18n-title="monitor.hitHint" data-i18n="monitor.hitRate">VRAM hit rate</th><th class="num" data-i18n="monitor.duration">Duration</th></tr></thead>
-              <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n="monitor.noRequests">No requests yet</td></tr></tbody>
+              <thead><tr><th>時刻</th><th>状態</th><th class="num">入力</th><th class="num">再利用</th><th class="num">出力</th>
+                <th class="num" title="キャッシュから再利用した分を除く、新しく読み込んだ入力の速度です。エンジンの入力処理時間から計算します。">入力 tok/s</th><th class="num">生成 tok/s</th><th class="num" title="生成中に参照したエキスパートのうち、すでにVRAMにあったものの割合です。GPUがPCIe経由で読み込んだ分は含まず、別に「+N% PCIe」と表示します。" id="request-hit-header">VRAMヒット率</th><th class="num">所要時間</th></tr></thead>
+              <tbody id="req-body"><tr><td colspan="9" class="muted">リクエストはまだありません</td></tr></tbody>
             </table>
           </div>
           <p class="muted req-totals" id="req-totals"></p>
@@ -232,11 +232,11 @@
       </div>
 
       <div class="st-card cc-card" id="cc-card">
-        <div class="req-head"><span class="card-title" data-i18n="cache.title">Conversation cache</span><span class="muted small" id="cc-sum"></span></div>
+        <div class="req-head"><span class="card-title">会話キャッシュ</span><span class="muted small" id="cc-sum"></span></div>
         <div class="cc-bars" id="cc-bars" hidden>
-          <div><div class="bar-row"><span data-i18n="cache.parked">Parked conversations</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
+          <div><div class="bar-row"><span>保存中の会話</span><span class="muted" id="cc-slots-text">&ndash;</span></div>
             <div class="st-progress"><div class="st-progress__bar" id="cc-slots-bar" style="width:0%"></div></div></div>
-          <div><div class="bar-row"><span data-i18n="cache.memory">Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
+          <div><div class="bar-row"><span>保存に使用するRAM</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
             <div class="st-progress"><div class="st-progress__bar" id="cc-mem-bar" style="width:0%"></div></div></div>
         </div>
         <dl class="facts" id="cc-facts"></dl>
@@ -244,9 +244,9 @@
       </div>
 
       <div class="st-card mcp-card" id="mcp-card" hidden>
-        <div class="req-head"><span class="card-title" data-i18n="mcp.servers">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
+        <div class="req-head"><span class="card-title">MCPサーバー</span><span class="muted small" id="mcp-sum"></span></div>
         <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note"><span data-i18n="mcp.permissions">MCP tools run on this PC with your permissions when a model calls them. You can disable them for this UI in Settings > Tools.</span></p>
+        <p class="muted small mcp-note"><span>モデルがMCPツールを呼び出すと、このPC上で利用者と同じ権限で実行されます。このUIでの使用は「設定」&gt;「ツール」でオフにできます。</span></p>
       </div>
     </div>
   </section>
@@ -254,155 +254,150 @@
   <!-- ============================ About ============================ -->
   <section class="view view--about" id="view-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
     <div class="about">
-      <div class="terminal-view-heading"><span class="terminal-kicker" data-i18n="terminal.systemSection">03 / SYSTEM</span><h1 data-i18n="tab.about">About</h1></div>
+      <div class="terminal-view-heading"><span class="terminal-kicker">03 / システム</span><h1>情報</h1></div>
       <div class="st-card">
-        <span class="card-title" data-i18n="about.modelEngine">Model and engine</span>
+        <span class="card-title">モデルとエンジン</span>
         <dl class="facts" id="facts-engine"></dl>
       </div>
       <div class="st-card">
-        <span class="card-title" data-i18n="about.thisPc">This PC</span>
+        <span class="card-title">このPC</span>
         <dl class="facts" id="facts-hw"></dl>
       </div>
-      <a class="about-github" href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">TinyStrata on GitHub</a>
+      <a class="about-github" href="https://github.com/kbc20f11/TinyStrata" target="_blank" rel="noopener noreferrer">GitHubでTinyStrataを見る</a>
     </div>
   </section>
 </main>
 
 <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-scope">
   <header class="settings-head">
-    <h2 id="settings-title" data-i18n="settings.title">Settings</h2>
-    <span id="settings-scope" class="muted small" data-i18n="settings.commonNote">Applies to all models.</span>
-    <button type="button" class="st-btn st-btn--icon" id="settings-close" aria-label="Close" data-i18n-label="close">
+    <h2 id="settings-title">設定</h2>
+    <span id="settings-scope" class="muted small">すべてのモデルに適用されます。</span>
+    <button type="button" class="st-btn st-btn--icon" id="settings-close" aria-label="閉じる">
       <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
     </button>
   </header>
   <div class="settings-body">
     <div class="settings-tabs" id="settings-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-title">
       <button type="button" id="settings-tab-general" role="tab" aria-controls="settings-general" aria-selected="true" tabindex="0">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span data-i18n="settings.general">General</span>
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-settings"/></svg><span>一般</span>
       </button>
       <button type="button" id="settings-tab-chat" role="tab" aria-controls="settings-chat" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n="settings.chat">Chat</span>
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-chat"/></svg><span>チャット</span>
       </button>
       <button type="button" id="settings-tab-search" role="tab" aria-controls="settings-search" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span data-i18n="settings.search">Web search</span>
+        <svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>ウェブ検索</span>
       </button>
       <button type="button" id="settings-tab-tools" role="tab" aria-controls="settings-tools" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span data-i18n="settings.tools">Tools</span>
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-tool"/></svg><span>ツール</span>
       </button>
       <button type="button" id="settings-tab-connection" role="tab" aria-controls="settings-connection" aria-selected="false" tabindex="-1">
-        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span data-i18n="settings.connection">Connection</span>
+        <svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span>接続</span>
       </button>
     </div>
     <div class="settings-panels">
       <section id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general">
-        <h3 data-i18n="settings.general">General</h3>
+        <h3>一般</h3>
           <div class="settings-appearance">
-            <div class="st-field">
-              <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
-              <select class="st-input" id="lang" aria-describedby="language-note"></select>
-              <span class="muted small" id="language-note" data-i18n="settings.languageNote">The interface language applies to chat, monitoring, settings and measurements.</span>
-            </div>
-            <div class="st-field"><span class="st-label" id="theme-label" data-i18n="settings.appearance">Appearance</span>
+            <div class="st-field"><span class="st-label" id="theme-label">配色</span>
               <div class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label">
-                <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0" data-i18n="theme.system">Follow OS</button>
-                <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1" data-i18n="theme.light">Light</button>
-                <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1" data-i18n="theme.dark">Dark</button>
+                <button type="button" role="radio" data-v="system" aria-checked="true" tabindex="0">OSに従う</button>
+                <button type="button" role="radio" data-v="light" aria-checked="false" tabindex="-1">ライト</button>
+                <button type="button" role="radio" data-v="dark" aria-checked="false" tabindex="-1">ダーク</button>
               </div>
             </div>
           </div>
-          <div class="toggle-row" hidden><span data-i18n="settings.darkTheme">Dark theme</span>
-            <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
-        <div class="toggle-row"><span><span data-i18n="drawer.list">Saved chats list</span><br><span class="muted small"
-          data-i18n="drawer.listNote">History is saved on this PC. Turning this off hides the list while saving continues.</span></span>
-          <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="Saved chats list" data-i18n-label="drawer.list"></button></div>
+          <div class="toggle-row" hidden><span>ダークモード</span>
+            <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="ダークテーマ"></button></div>
+        <div class="toggle-row"><span><span>保存したチャットの一覧</span><br><span class="muted small"
+         >チャット履歴はこのPCに保存されます。オフにすると一覧だけを非表示にし、履歴の保存は継続します。</span></span>
+          <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="保存したチャットの一覧"></button></div>
       </section>
       <section id="settings-chat" role="tabpanel" aria-labelledby="settings-tab-chat" hidden>
-        <h3 data-i18n="settings.chat">Chat</h3>
-        <div class="toggle-row"><span><span data-i18n="drawer.showThinking">Show thinking</span><br><span class="muted small" data-i18n="drawer.showThinkingNote">expanded while it streams</span></span>
-          <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="Show thinking" data-i18n-label="drawer.showThinking"></button></div>
-        <div class="toggle-row"><span><span data-i18n="drawer.math">Render math</span><br><span class="muted small"
-          data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
-          <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="Render math" data-i18n-label="drawer.math"></button></div>
-          <div class="toggle-row"><span><span data-i18n="drawer.compaction">Automatically compact context</span><br><span class="muted small"
-            data-i18n="drawer.compactionNote">Near the context limit, summarize older exchanges while keeping recent turns. Original messages remain saved. Summaries can omit details.</span></span>
-            <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="Automatically compact context" data-i18n-label="drawer.compaction"></button></div>
+        <h3>チャット</h3>
+        <div class="toggle-row"><span><span>思考を表示</span><br><span class="muted small">生成中は開いた状態にします</span></span>
+          <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="思考を表示"></button></div>
+        <div class="toggle-row"><span><span>数式を表示</span><br><span class="muted small"
+         >回答の数式を整形して描画します (オフラインで動作)</span></span>
+          <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="数式を表示"></button></div>
+          <div class="toggle-row"><span><span>コンテキストを自動圧縮</span><br><span class="muted small"
+           >上限に近づくと古いやり取りを要約し、直近の会話を残します。元のメッセージは保存されますが、要約では細部が省略されることがあります。</span></span>
+            <button class="st-toggle" id="s-compact" role="switch" aria-checked="true" aria-label="コンテキストを自動圧縮"></button></div>
           <div class="st-field">
-            <label class="st-label" for="s-busy"><span data-i18n="drawer.busy">When you send while it is answering</span></label>
-            <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="When you send while it is answering" data-i18n-label="drawer.busy">
-              <button type="button" role="radio" data-v="wait" data-i18n="drawer.busyWait">Wait</button><button type="button" role="radio" data-v="queue" data-i18n="drawer.busyQueue">Send after</button>
-              <button type="button" role="radio" data-v="interject" data-i18n="drawer.busyInterject">Interrupt</button>
+            <label class="st-label" for="s-busy"><span>回答中に送信したとき</span></label>
+            <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="回答中に送信したとき">
+              <button type="button" role="radio" data-v="wait">待つ</button><button type="button" role="radio" data-v="queue">終了後に送信</button>
+              <button type="button" role="radio" data-v="interject">割り込む</button>
             </div>
             <span class="muted small" id="o-busy"></span>
           </div>
       </section>
       <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden>
-        <h3 data-i18n="settings.search">Web search</h3>
-        <p class="muted small" data-i18n="localTools.composerHint">Web search is on by default. Uncheck it beside the message box when you do not need it. Isolated Python execution is always available when the model needs it.</p>
+        <h3>ウェブ検索</h3>
+        <p class="muted small">ウェブ検索は既定でオンです。不要なときは入力欄のチェックを外せます。Pythonはモデルが必要と判断したとき、常に隔離された環境で実行できます。</p>
         <fieldset class="local-search-fields" id="search-provider-fields">
-          <div class="st-field"><label class="st-label" for="s-search-provider" data-i18n="localTools.provider">Search provider</label>
-            <select class="st-input" id="s-search-provider"><option value="ddgs" data-i18n="localTools.ddgs">DDGS — no API key</option><option value="brave">Brave LLM Context</option></select></div>
-          <div class="st-field" id="search-key-field" hidden><label class="st-label" for="s-search-key" data-i18n="localTools.braveKey">Brave Search API key</label>
+          <div class="st-field"><label class="st-label" for="s-search-provider">検索サービス</label>
+            <select class="st-input" id="s-search-provider"><option value="ddgs">DDGS · APIキー不要</option><option value="brave">Brave LLM Context</option></select></div>
+          <div class="st-field" id="search-key-field" hidden><label class="st-label" for="s-search-key">Brave SearchのAPIキー</label>
             <input class="st-input" id="s-search-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="search-key-status">
             <span class="muted small" id="search-key-status"></span>
-            <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span data-i18n="localTools.removeKey">Delete the saved key when applying</span></label></div>
-          <div class="st-field"><label class="st-label" for="s-search-concurrency" data-i18n="localTools.concurrency">Concurrent searches</label>
+            <label class="search-key-remove"><input type="checkbox" id="s-search-clear"><span>適用時に保存済みのキーを削除する</span></label></div>
+          <div class="st-field"><label class="st-label" for="s-search-concurrency">検索の同時実行数</label>
             <input class="st-input" id="s-search-concurrency" required type="number" min="1" max="4" step="1" value="1">
             <span class="muted small" id="search-rate-note"></span></div>
         </fieldset>
         <p class="muted small" id="tools-settings-status" role="status"></p>
       </section>
       <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
-        <h3 data-i18n="settings.tools">Tools</h3>
-        <div class="toggle-row" id="mcp-row"><span><span data-i18n="drawer.mcp">Use tools from MCP servers</span><br><span class="muted small"
-          id="mcp-row-sub" data-i18n="mcp.modelCalls">the model may call them while it answers</span></span>
-          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="Use tools from MCP servers" data-i18n-label="drawer.mcp"></button></div>
-        <p class="muted small" data-i18n="settings.mcpNote">MCP tools run on this PC with your permissions.</p>
+        <h3>ツール</h3>
+        <div class="toggle-row" id="mcp-row"><span><span>MCP サーバーのツールを使う</span><br><span class="muted small"
+          id="mcp-row-sub">モデルが回答中に必要に応じて呼び出します</span></span>
+          <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="MCP サーバーのツールを使う"></button></div>
+        <p class="muted small">MCPツールは、このPC上で利用者と同じ権限で実行されます。</p>
       </section>
       <section id="settings-connection" role="tabpanel" aria-labelledby="settings-tab-connection" hidden>
-        <h3 data-i18n="about.connectTools">Connect your tools</h3>
-        <p class="muted small" data-i18n="about.compatibleClients">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
+        <h3>外部ツールとの接続</h3>
+        <p class="muted small">OpenAIまたはAnthropic互換のクライアントを、以下のアドレスに接続できます。</p>
         <dl class="facts" id="facts-api"></dl>
         <div class="st-field">
-          <label class="st-label" for="api-key"><span data-i18n="about.apiKey">API key</span> <output data-i18n="about.keyOnly">only if the server was started with one</output></label>
-          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed" data-i18n-placeholder="about.keyNotNeeded">
+          <label class="st-label" for="api-key"><span>APIキー</span> <output>サーバーにキーを設定している場合のみ</output></label>
+          <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="キー不要の場合は空欄">
         </div>
-        <p class="muted small" data-i18n="about.browserStorage">Chat history is stored on this PC. This app or browser stores display preferences, per-model chat settings and the API connection key. The local UI server protects the search key.</p>
+        <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデルごとのチャット設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
       </section>
     </div>
   </div>
   <footer class="settings-actions">
     <span id="settings-error" role="alert"></span>
-    <button class="st-btn st-btn--secondary" type="button" id="settings-cancel" data-i18n="cancel">Cancel</button>
-    <button class="st-btn st-btn--primary" type="button" id="settings-apply" data-i18n="drawer.apply">Apply</button>
+    <button class="st-btn st-btn--secondary" type="button" id="settings-cancel">キャンセル</button>
+    <button class="st-btn st-btn--primary" type="button" id="settings-apply">適用</button>
   </footer>
 </dialog>
 
 <!-- ============================ Chat settings drawer ============================ -->
-<aside class="st-drawer" id="drawer" data-open="false" aria-label="Chat settings" data-i18n-label="drawer.title" aria-hidden="true" inert>
-  <div class="st-drawer__head"><span class="card-title" data-i18n="drawer.title">Chat settings</span>
-    <button class="st-btn st-btn--icon" id="drawer-close" aria-label="Close" data-i18n-label="close">
+<aside class="st-drawer" id="drawer" data-open="false" aria-label="チャット設定" aria-hidden="true" inert>
+  <div class="st-drawer__head"><span class="card-title">チャット設定</span>
+    <button class="st-btn st-btn--icon" id="drawer-close" aria-label="閉じる">
       <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button></div>
   <div class="st-drawer__body">
     <div class="drawer-model">
       <strong id="drawer-model-name"></strong>
-      <span class="muted small" data-i18n="drawer.modelNote">Applies to all chats that use this model.</span>
+      <span class="muted small">このモデルを使うすべてのチャットに適用されます。</span>
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-thinking"><span data-i18n="drawer.thinking">Thinking</span> <output id="o-thinking"></output></label>
-      <div class="seg" id="s-thinking" role="radiogroup" aria-label="Thinking" data-i18n-label="drawer.thinking">
+      <label class="st-label" for="s-thinking"><span>思考</span> <output id="o-thinking"></output></label>
+      <div class="seg" id="s-thinking" role="radiogroup" aria-label="思考">
       </div>
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-thinking-budget"><span data-i18n="drawer.thinkingBudget">Thinking budget (tokens)</span></label>
+      <label class="st-label" for="s-thinking-budget"><span>思考予算（トークン）</span></label>
       <input class="st-input" id="s-thinking-budget" type="number" min="0" step="1" max="9007199254740991" inputmode="numeric"
-             placeholder="Server default" data-i18n-placeholder="drawer.thinkingBudgetDefault" aria-describedby="s-thinking-budget-note">
-      <span class="muted small" id="s-thinking-budget-note" data-i18n="drawer.thinkingBudgetNote">0 removes the thinking limit.</span>
+             placeholder="サーバー設定に従う" aria-describedby="s-thinking-budget-note">
+      <span class="muted small" id="s-thinking-budget-note">0で思考上限なし</span>
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-temp"><span data-i18n="drawer.temperature">Temperature</span> <output id="o-temp"></output></label>
+      <label class="st-label" for="s-temp"><span>温度</span> <output id="o-temp"></output></label>
       <input class="st-slider" type="range" id="s-temp" min="0" max="1.5" step="0.05">
-      <span class="muted small" data-i18n="drawer.temperatureNote">0 = always the most likely word (exact, repeatable)</span>
+      <span class="muted small">0 = 常に最も確率の高い単語 (正確で再現可能)</span>
     </div>
     <div class="st-field">
       <label class="st-label" for="s-topp">Top-p <output id="o-topp"></output></label>
@@ -413,29 +408,28 @@
       <input class="st-slider" type="range" id="s-topk" min="1" max="64" step="1">
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-max"><span data-i18n="drawer.maxTokens">Max tokens</span> <output data-i18n="drawer.maxTokensNote">empty = until done</output></label>
-      <input class="st-input" id="s-max" type="number" min="1" step="1" placeholder="Until done" data-i18n-placeholder="drawer.untilDone">
+      <label class="st-label" for="s-max"><span>最大トークン数</span> <output>空欄 = 最後まで</output></label>
+      <input class="st-input" id="s-max" type="number" min="1" step="1" placeholder="最後まで">
     </div>
     <div class="st-field">
-      <label class="st-label" for="s-seed"><span data-i18n="drawer.seed">Seed</span> <output data-i18n="drawer.seedNote">empty = random</output></label>
-      <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="Random" data-i18n-placeholder="drawer.random">
+      <label class="st-label" for="s-seed"><span>シード</span> <output>空欄 = ランダム</output></label>
+      <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="ランダム">
     </div>
-    <div class="toggle-row" id="esp-row" hidden><span><span data-i18n="about.projectionLabel">Experimental speed projection</span><br><span class="muted small" data-i18n="projection.note">The engine's control vector; off uses the stock model. Switching reads the chat again once.</span></span>
-      <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="Experimental speed projection" data-i18n-label="about.projectionLabel"></button></div>
-    <div class="toggle-row"><span><span data-i18n="drawer.share">Use for other apps too</span><br><span class="muted small" data-i18n="drawer.shareNote">omp and other API clients get
-      these settings for anything they do not set themselves</span></span>
-      <button class="st-toggle" id="s-share" role="switch" aria-checked="false" aria-label="Use for other apps too" data-i18n-label="drawer.share"></button></div>
+    <div class="toggle-row" id="esp-row" hidden><span><span>実験的な速度補正</span><br><span class="muted small">エンジンの制御ベクトルです。無効にすると標準モデルを使用します。切り替え後は会話を一度読み直します。</span></span>
+      <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="実験的な速度補正"></button></div>
+    <div class="toggle-row"><span><span>他のアプリにも使う</span><br><span class="muted small">omp などの API クライアントが自分で指定しない項目に、この設定が使われます</span></span>
+      <button class="st-toggle" id="s-share" role="switch" aria-checked="false" aria-label="他のアプリにも使う"></button></div>
 
   </div>
   <div class="drawer-actions">
-    <button class="st-btn st-btn--secondary" id="s-reset" type="button" data-i18n="drawer.resetModel">Reset this model</button>
-    <button class="st-btn st-btn--primary" id="s-apply" type="button" data-i18n="drawer.apply">Apply</button>
+    <button class="st-btn st-btn--secondary" id="s-reset" type="button">このモデルを既定に戻す</button>
+    <button class="st-btn st-btn--primary" id="s-apply" type="button">適用</button>
   </div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <dialog class="model-download-dialog" id="model-download-dialog" aria-labelledby="model-download-title" aria-describedby="model-download-description model-download-status">
   <div class="model-download-dialog__body">
-    <h2 id="model-download-title">Model download</h2>
+    <h2 id="model-download-title">モデルのダウンロード</h2>
     <p class="muted" id="model-download-description"></p>
     <p id="model-download-status" role="status" aria-live="polite"></p>
     <div class="model-download-progress-wrap" id="model-download-progress-wrap" hidden>
@@ -448,9 +442,9 @@
     <p class="model-download-error" id="model-download-error" role="alert" hidden></p>
   </div>
   <div class="model-download-dialog__actions">
-    <button class="st-btn st-btn--secondary" id="model-download-dismiss" type="button" autofocus>Cancel</button>
-    <button class="st-btn st-btn--danger" id="model-download-cancel" type="button" hidden>Cancel download</button>
-    <button class="st-btn st-btn--primary" id="model-download-action" type="button">Download</button>
+    <button class="st-btn st-btn--secondary" id="model-download-dismiss" type="button" autofocus>キャンセル</button>
+    <button class="st-btn st-btn--danger" id="model-download-cancel" type="button" hidden>ダウンロードを中止</button>
+    <button class="st-btn st-btn--primary" id="model-download-action" type="button">ダウンロード</button>
   </div>
 </dialog>
 <dialog class="model-download-dialog" id="model-delete-dialog" aria-labelledby="model-delete-title" aria-describedby="model-delete-size">
@@ -460,43 +454,43 @@
     <p class="model-download-error" id="model-delete-error" role="alert" hidden></p>
   </div>
   <div class="model-download-dialog__actions">
-    <button class="st-btn st-btn--secondary" id="model-delete-cancel" type="button" data-i18n="cancel" autofocus>Cancel</button>
-    <button class="st-btn st-btn--danger" id="model-delete-confirm" type="button" data-i18n="models.delete">Delete</button>
+    <button class="st-btn st-btn--secondary" id="model-delete-cancel" type="button" autofocus>キャンセル</button>
+    <button class="st-btn st-btn--danger" id="model-delete-confirm" type="button">削除</button>
   </div>
 </dialog>
 <dialog class="model-download-dialog" id="chat-delete-dialog" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-name">
   <div class="model-download-dialog__body">
-    <h2 id="chat-delete-title" data-i18n="chat.deleteConfirm">Delete this chat?</h2>
+    <h2 id="chat-delete-title">このチャットを削除しますか？</h2>
     <p class="muted" id="chat-delete-name" dir="auto"></p>
   </div>
   <div class="model-download-dialog__actions">
-    <button class="st-btn st-btn--secondary" id="chat-delete-cancel" type="button" data-i18n="cancel" autofocus>Cancel</button>
-    <button class="st-btn st-btn--danger" id="chat-delete-confirm" type="button" data-i18n="sidebar.deleteShort">Delete</button>
+    <button class="st-btn st-btn--secondary" id="chat-delete-cancel" type="button" autofocus>キャンセル</button>
+    <button class="st-btn st-btn--danger" id="chat-delete-confirm" type="button">削除</button>
   </div>
 </dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
-<script src="web/i18n.js?v=20261212.2"></script>
+<script src="web/i18n.js?v=20261213.1"></script>
 <script src="web/preview.js"></script>
 <script src="web/diagrams.js?v=20261101.6"></script>
 <script src="web/code-fences.js?v=20261101.6"></script>
 <script src="web/syntax.js?v=20261103.1"></script>
-<script src="web/math.js?v=20261101.6"></script>
+<script src="web/math.js?v=20261213.1"></script>
 <script src="web/math-adapter.js"></script>
 <script src="web/latex.js?v=20261101.12"></script>
-<script src="web/sandbox.js?v=20261103.2"></script>
+<script src="web/sandbox.js?v=20261213.1"></script>
 <script src="web/grounding.js?v=20261118.2"></script>
 <script src="web/local-tools.js?v=20261206.1"></script>
 <script src="web/citations.js?v=20261206.2"></script>
-<script src="web/code-runner.js?v=20261103.2"></script>
+<script src="web/code-runner.js?v=20261213.1"></script>
 <script src="web/history.js?v=20261104.4"></script>
 <script src="web/chatstore.js?v=20261103.2"></script>
 <script src="web/chats-ui.js?v=20261212.2"></script>
-<script src="web/context-compaction.js?v=20261206.1"></script>
+<script src="web/context-compaction.js?v=20261213.1"></script>
 <script src="web/resource-dialogs.js?v=20261206.11"></script>
 <script src="web/resource-actions.js?v=20261206.9"></script>
-<script src="web/model-library.js?v=20261206.1"></script>
+<script src="web/model-library.js?v=20261213.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261212.1"></script>
-<script src="web/app.js?v=20261212.5"></script>
+<script src="web/app.js?v=20261213.1"></script>
 </body>
 </html>

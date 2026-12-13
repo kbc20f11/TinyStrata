@@ -72,9 +72,9 @@
     if (own) view.button.removeAttribute("data-python-run"); else view.button.setAttribute("data-python-run", "");
     view.button.setAttribute("aria-label", view.button.textContent);
     view.button.title = available ? view.button.textContent : tr("codeRun.unavailable", "Python execution is unavailable.");
-    const raw = view.message.executions?.[view.hash], lang = root.StrataI18n?.lang || "en";
-    if (view.lastRaw === raw && view.lastRunning === own && view.lastLang === lang) return;
-    view.lastRaw = raw; view.lastRunning = own; view.lastLang = lang;
+    const raw = view.message.executions?.[view.hash];
+    if (view.lastRaw === raw && view.lastRunning === own) return;
+    view.lastRaw = raw; view.lastRunning = own;
     view.output.replaceChildren(); view.output.setAttribute("aria-label", tr("codeRun.output", "Python output"));
     if (own) {
       view.output.hidden = false;

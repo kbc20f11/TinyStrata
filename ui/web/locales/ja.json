@@ -27,9 +27,7 @@
   "chat.stopped": "停止しました",
   "chat.stoppedLower": "停止",
   "chat.tokens": "{n} トークン",
-  "chat.toolCalls": {
-    "other": "ツール呼び出し {n} 回"
-  },
+  "chat.toolCalls": "ツール呼び出し {n} 回",
   "chat.toolLimit": "ツールのラウンド上限 {n} 回で停止 (mcp.max_rounds)",
   "chat.untitled": "新しいチャット",
   "chat.you": "あなた",
@@ -130,21 +128,15 @@
   "hist.editAnswerTitle": "回答の文章を直します。リクエストは送られません。",
   "hist.editLabel": "回答を編集",
   "hist.editNote": "回答のこれまでの思考とツール呼び出しは削除されます。リクエストは送られません。",
-  "hist.editRemoves": {
-    "other": "保存すると、これ以降の {n} 件のメッセージが非表示になります。"
-  },
+  "hist.editRemoves": "保存すると、これ以降の {n} 件のメッセージが非表示になります。",
   "hist.edited": "編集済み",
-  "hist.editedHidden": {
-    "other": "回答を編集しました。{n} 件のメッセージを非表示"
-  },
+  "hist.editedHidden": "回答を編集しました。{n} 件のメッセージを非表示",
   "hist.editedOnly": "回答を編集しました",
   "hist.empty": "回答が空です",
   "hist.emptyText": "保存する前に何か入力してください。",
   "hist.finishFirst": "先に開いているものを終えてください",
   "hist.finishFirstText": "保存するか、キャンセルを押してください。",
-  "hist.hidden": {
-    "other": "{n} 件のメッセージを非表示"
-  },
+  "hist.hidden": "{n} 件のメッセージを非表示",
   "hist.lostText": "このブラウザーには名前だけが残り、内容は残っていません。新しいチャットを始めて、もう一度添付してください。",
   "hist.lostText2": "このブラウザーには名前だけが残り、内容は残っていません。もう一度添付してください。",
   "hist.lostTitle": "添付をもう一度追加してください",
@@ -219,7 +211,6 @@
   "rewind.hereUserText": "このメッセージとそれ以降を非表示にし、あなたのメッセージを下の入力欄に入れます。「元に戻す」で戻せます。",
   "rewind.noList": "ここから新しいチャットを始めるには、「設定」>「一般」で「保存したチャットの一覧」をオンにしてください。",
   "rewind.title": "ここまで戻す",
-  "settings.language": "言語",
   "settings.title": "設定",
   "settings.general": "一般",
   "settings.chat": "チャット",
@@ -229,17 +220,11 @@
   "settings.commonNote": "すべてのモデルに適用されます。",
   "settings.mcpNote": "MCPツールは、このPC上で利用者と同じ権限で実行されます。",
   "settings.saveFailed": "設定を保存できませんでした",
-  "settings.languageNote": "チャット、モニター、設定、計測表示の言語を切り替えます。",
-  "settings.languageFailed": "言語を読み込めませんでした",
-  "settings.languageRetry": "現在の言語を維持しました。接続を確認して、もう一度お試しください。",
-  "settings.languageUnsaved": "このページの言語は切り替わりましたが、このブラウザーに保存できませんでした。",
   "sidebar.collapse": "チャット一覧を折りたたむ",
   "sidebar.delete": "このチャットを削除",
   "sidebar.deleteShort": "削除",
   "sidebar.expand": "チャット一覧を開く",
-  "sidebar.foot": {
-    "other": "{n} 件のチャット · このブラウザーに保存"
-  },
+  "sidebar.foot": "{n} 件のチャット · このブラウザーに保存",
   "sidebar.nameFor": "このチャットの名前",
   "sidebar.noMatch": "一致するチャットはありません",
   "sidebar.none": "チャットはまだありません",
@@ -453,8 +438,6 @@
   "media.downloadImage": "画像をダウンロード",
   "media.unavailable": "画像を表示できません",
   "media.refresh": "画像を表示できません。再読み込みしてください",
-  "theme.switchToLight": "ライトモードに切り替え",
-  "theme.switchToDark": "ダークモードに切り替え",
   "settings.appearance": "配色",
   "settings.followsOs": "OSの設定に従います",
   "theme.darkMode": "ダークモード",
@@ -465,7 +448,7 @@
   "mcp.modelCalls": "モデルが回答中に必要に応じて呼び出します",
   "projection.note": "エンジンの制御ベクトルです。無効にすると標準モデルを使用します。切り替え後は会話を一度読み直します。",
   "composer.model": "モデル",
-  "composer.effort": "Effort",
+  "composer.effort": "思考レベル",
   "model.notInstalled": "未ダウンロード",
   "model.switching": "モデルを切り替えています…",
   "model.switchFailed": "モデルの切り替えに失敗しました",
@@ -675,9 +658,7 @@
   "resources.requestedExperts": "設定：GPU {count} / {total}個（{pct}%）",
   "resources.countNote": "適用すると現在のモデルを再読み込みします。空きVRAMとモデルごとの配置単位により、実際にGPUへ配置できるエキスパート数が制限されることがあります。",
   "resources.countStep": "{n}個単位で変更できます",
-  "sidebar.footSqlite": {
-    "other": "{n} 件のチャット · このPCに保存"
-  },
+  "sidebar.footSqlite": "{n} 件のチャット · このPCに保存",
   "tab.models": "モデル管理",
   "models.title": "モデル管理",
   "models.delete": "削除",

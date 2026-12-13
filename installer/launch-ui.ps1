@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [ValidateRange(1, 65535)][int]$Port,
@@ -22,12 +22,19 @@ try {
     [IO.Directory]::CreateDirectory($logDirectory) | Out-Null
     if (-not (Test-Path -LiteralPath $python -PathType Leaf) -or
         -not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-        throw 'Required files are missing. Run TinyStrata UI Setup again.'
+        throw '必要なファイルが見つかりません。TinyStrataUISetup.exe をもう一度実行してください。'
     }
-    $ErrorActionPreference = 'Continue'
-    & $python @arguments 2>&1 | ForEach-Object {
-        [IO.File]::AppendAllText($log, "$_`r`n", [Text.UTF8Encoding]::new($false))
-        if ($NoBrowser) { Write-Output $_ }
+    # portable_ui.py writes UTF-8 even on a Windows console with a legacy code page.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $ErrorActionPreference = 'Continue'
+        & $python @arguments 2>&1 | ForEach-Object {
+            [IO.File]::AppendAllText($log, "$_`r`n", [Text.UTF8Encoding]::new($false))
+            if ($NoBrowser) { Write-Output $_ }
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
     }
     if ($LASTEXITCODE -eq 0) { exit 0 }
     $ErrorActionPreference = 'Stop'
@@ -36,7 +43,11 @@ try {
     if ($NoBrowser) { Write-Error -ErrorAction Continue $_ }
     else {
         Add-Type -AssemblyName System.Windows.Forms
-        [Windows.Forms.MessageBox]::Show("$($_.Exception.Message)`r`n`r`n$log", 'TinyStrata', 'OK', 'Error') | Out-Null
+        $message = $_.Exception.Message
+        if ($message -notmatch '[ぁ-んァ-ヶ一-龯]') {
+            $message = if ($Stop) { 'TinyStrataを終了できませんでした。' } else { 'TinyStrataを起動できませんでした。' }
+        }
+        [Windows.Forms.MessageBox]::Show("$message`r`n`r`nログファイル`r`n$log", 'TinyStrata', 'OK', 'Error') | Out-Null
     }
     exit 1
 }

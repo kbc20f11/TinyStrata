@@ -90,9 +90,9 @@ var
   Base: String;
 begin
   Base := AddBackslash(Folder);
-  Result := ShortcutInstallRoot(Base + 'Start ' + Name + '.lnk', '', Backend, False);
+  Result := ShortcutInstallRoot(Base + Name + 'を起動.lnk', '', Backend, False);
   if Result = '' then
-    Result := ShortcutInstallRoot(Base + Name + 'を起動.lnk', '', Backend, False);
+    Result := ShortcutInstallRoot(Base + 'Start ' + Name + '.lnk', '', Backend, False);
   if Result = '' then
     Result := ShortcutInstallRoot(Base + 'Start ' + Name + ' (Beta).lnk', '', Backend, False);
   if Result = '' then
@@ -106,6 +106,8 @@ begin
   if Desktop then begin
     Base := AddBackslash(Folder);
     Result := ShortcutInstallRoot(Base + 'TinyStrata.lnk', PowerShell, Backend, True);
+    if Result = '' then
+      Result := ShortcutInstallRoot(Base + 'TinyStrata チャット.lnk', PowerShell, Backend, True);
     if Result = '' then
       Result := ShortcutInstallRoot(Base + 'TinyStrata Chat.lnk', PowerShell, Backend, True);
     if Result = '' then
@@ -168,6 +170,12 @@ begin
     Result := Fresh;
 end;
 
+function CanWriteApiLink(const Path, Root, Backend: String): Boolean;
+begin
+  Result := (not FileExists(Path) and not DirExists(Path)) or
+    (CompareText(ShortcutInstallRoot(Path, '', Backend, False), Root) = 0);
+end;
+
 function LegacyApiLinks(const Folder, Root, Backend: String; Remove: Boolean): Boolean;
 var
   Find: TFindRec;
@@ -177,7 +185,9 @@ begin
   if FindFirst(AddBackslash(Folder) + '*TinyStrata*.lnk', Find) then begin
     try
       repeat
-        if (Pos('(beta)', LowerCase(Find.Name)) > 0) or (Pos('（ベータ）', Find.Name) > 0) then begin
+        if (Pos('(beta)', LowerCase(Find.Name)) > 0) or (Pos('（ベータ）', Find.Name) > 0) or
+           (CompareText(Find.Name, 'Start TinyStrata API.lnk') = 0) or
+           (CompareText(Find.Name, 'Start ' + ApiGroupName(Backend) + '.lnk') = 0) then begin
           Path := AddBackslash(Folder) + Find.Name;
           if CompareText(ShortcutInstallRoot(Path, '', Backend, False), Root) = 0 then begin
             Result := True;

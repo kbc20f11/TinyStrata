@@ -24,8 +24,9 @@ struct Handle {
 std::wstring systemMessage(DWORD code) {
     wchar_t detail[512]{};
     FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                   code, 0, detail, 512, nullptr);
-    return std::to_wstring(code) + L" " + detail;
+                   code, MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT), detail, 512, nullptr);
+    return L"TinyStrataの起動プロセスでエラーが発生しました（Windowsエラー " +
+           std::to_wstring(code) + L"）。\n" + detail;
 }
 
 bool encode(std::string& line, const std::wstring& data) {

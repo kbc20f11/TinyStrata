@@ -39,7 +39,7 @@ function fixture(saved={thinking:'high'}){
   querySelector(selector){return element(selector); }
  }
  const element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
- const ctx={console,StrataI18n:{lang:'en'},StrataModelLibrary:{describe:id=>({name:id})},document:{createElement:tag=>new Element(tag)},$:element,
+ const ctx={console,StrataModelLibrary:{describe:id=>({name:id})},document:{createElement:tag=>new Element(tag)},$:element,
   health:{status:'ok',model:ids[0]},modelNames:{},modelCatalog:[],modelSwitching:false,sharedSaving:false,
   tr:(_key,fallback)=>fallback,store:{get:key=>key==='sampling'?plain(saved):{},set:(key,value)=>{storage[key]=plain(value);return true;}},
   outputs(){},projectionLoaded:()=>false,sharedOn:false,resourceOperation:null,toast(){},
@@ -172,11 +172,9 @@ async function main(){
  const html=fs.readFileSync(path.join(web,'index.html'),'utf8');
  ok(html.indexOf('web/thinking-controls.js')<html.indexOf('web/app.js'),'native control module loads before app');
  ok(html.includes('web/model-preferences.js')&&html.indexOf('web/model-preferences.js')<html.indexOf('web/app.js'),'model preferences load before app');
- for(const lang of ['en','ja','de','es','fr','pt-BR','zh-CN']){
-  const locale=JSON.parse(fs.readFileSync(path.join(web,'locales',lang+'.json'),'utf8'));
-  for(const key of ['thinking.on','thinking.alwaysOn','thinking.high','drawer.thinkingBudget','drawer.thinkingBudgetDefault',
+ const locale=JSON.parse(fs.readFileSync(path.join(web,'locales/ja.json'),'utf8'));
+ for(const key of ['thinking.on','thinking.alwaysOn','thinking.high','drawer.thinkingBudget','drawer.thinkingBudgetDefault',
     'drawer.thinkingBudgetNote'])ok(typeof locale[key]==='string'&&locale[key].length>0,'localized concise thinking labels');
- }
  const retired=T.migrate({thinkingByModel:{'gpt-oss-20b':'high',[ids[4]]:'xhigh'},seed:'123'});
  equal(retired,{thinkingByModel:{[ids[4]]:'xhigh'},seed:'123'},'retired model preference is dropped without changing supported preferences');
  const g=fixture(),shown=x=>['s-temp','s-topp','s-topk'].map(id=>+x.element(id).value);

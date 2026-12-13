@@ -2,6 +2,7 @@
 // The startup, chat and model management pages are the regular web UI.
 #include "worker.h"
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <wrl.h>
@@ -17,18 +18,6 @@ constexpr wchar_t windowClass[] = L"TinyStrata.Win32.Chat";
 constexpr UINT workerMessage = WM_APP + 11;
 constexpr UINT_PTR shutdownTimer = 1;
 constexpr DWORD graceMs = 6000;
-
-const wchar_t* busyMessage() {
-    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
-    case LANG_JAPANESE:   return L"TinyStrata は既に起動しています。スタートメニューの「TinyStrataを終了」を実行してから再試行してください。";
-    case LANG_GERMAN:     return L"TinyStrata läuft bereits. Beenden Sie es im Startmenü und versuchen Sie es erneut.";
-    case LANG_SPANISH:    return L"TinyStrata ya está en ejecución. Ciérralo desde el menú Inicio y vuelve a intentarlo.";
-    case LANG_FRENCH:     return L"TinyStrata est déjà ouvert. Fermez-le depuis le menu Démarrer et réessayez.";
-    case LANG_PORTUGUESE: return L"O TinyStrata já está em execução. Feche-o pelo menu Iniciar e tente novamente.";
-    case LANG_CHINESE:    return L"TinyStrata 已在运行。请先在开始菜单中退出 TinyStrata，然后重试。";
-    default:              return L"TinyStrata is already running. Stop it from the Start menu, then retry.";
-    }
-}
 
 // Trust the port only on the private pipe's first OPEN. Include the slash in
 // the match so that another port or a URL containing userinfo cannot match.
@@ -62,7 +51,7 @@ struct Window {
 
     void fail(const wstring& reason) {
         if (closing || !error.empty()) return;
-        error = reason.empty() ? L"TinyStrata could not start." : reason;
+        error = reason.empty() ? L"TinyStrataを起動できませんでした。" : reason;
         // Never pump a nested dialog loop or tear down a WebView in its callback.
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
@@ -70,9 +59,7 @@ struct Window {
     void webError(HRESULT result) {
         wchar_t code[24]{};
         swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(result));
-        wstring detail = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE
-            ? L"WebView2 を起動できません。Microsoft Edge WebView2 Runtime をインストールまたは修復してください。"
-            : L"WebView2 could not start. Install or repair the Microsoft Edge WebView2 Runtime.";
+        const wstring detail = L"WebView2を起動できません。Microsoft Edge WebView2 Runtimeをインストールまたは修復してください。";
         fail(detail + code);
     }
 
@@ -153,7 +140,7 @@ struct Window {
                 if (SUCCEEDED(args->get_ProcessFailedKind(&kind)) &&
                     (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
                      kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED))
-                    fail(L"WebView2 stopped unexpectedly. Restart TinyStrata.");
+                    fail(L"WebView2が予期せず停止しました。TinyStrataを起動し直してください。");
                 return S_OK;
             }).Get(), &token);
     }
@@ -183,10 +170,15 @@ struct Window {
     void start() {
         wchar_t path[32768]{};
         const auto length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-        if (!length || length >= ARRAYSIZE(path)) return fail(L"Cannot locate TinyStrata.");
+        if (!length || length >= ARRAYSIZE(path)) return fail(L"TinyStrataのインストール先を確認できませんでした。");
         const auto root = wstring(path).substr(0, wstring_view(path).find_last_of(L'\\'));
         const auto profile = root + L"\\TinyStrata-work\\webview2";
-        const HRESULT result = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), nullptr,
+        // Use Japanese for WebView2 menus and dialogs regardless of the Windows display language.
+        auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        if (!options) return webError(E_OUTOFMEMORY);
+        const HRESULT language = options->put_Language(L"ja-JP");
+        if (FAILED(language)) return webError(language);
+        const HRESULT result = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile.c_str(), options.Get(),
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [this](HRESULT hr, ICoreWebView2Environment* environment) {
                     if (closing || !error.empty()) return S_OK;
@@ -209,17 +201,17 @@ struct Window {
             running = false;
             worker.close();
             if (closing) DestroyWindow(hwnd);
-            else fail(L"TinyStrata worker exited (" + event.data + L").\nTinyStrata-work\\runtime\\native.stderr.log");
+            else fail(L"TinyStrataの起動プロセスが終了しました（終了コード " + event.data + L"）。\nログ: TinyStrata-work\\runtime\\native.stderr.log");
         } else if (!closing && error.empty()) {
             if (event.tag == "OPEN") {
                 const auto urlBase = loopbackBase(event.data);
                 if (urlBase.empty() || (!base.empty() && base != urlBase))
-                    return fail(L"Invalid TinyStrata UI address.");
+                    return fail(L"TinyStrataの画面を開くアドレスが正しくありません。");
                 base = urlBase;
                 pending = event.data;
                 navigate();
             } else if (event.tag == "BUSY") {
-                fail(busyMessage());
+                fail(L"TinyStrataは既に起動しています。スタートメニューの「TinyStrataを終了」を実行してから再試行してください。");
             } else if (event.tag == "ERROR" || event.tag == "FATAL") {
                 fail(event.data);
             }

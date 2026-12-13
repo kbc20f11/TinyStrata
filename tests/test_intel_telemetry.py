@@ -243,15 +243,8 @@ const nodes = new Map();
 const element = (id) => ({id, dataset: {}, style: {}, title: "", parentElement: {},
   previousElementSibling: {removeAttribute() {}}, removeAttribute() {}, setAttribute() {}, classList: {toggle() {}}});
 const $ = (id) => { if (!nodes.has(id)) nodes.set(id, element(id)); return nodes.get(id); };
-$("req-body").closest = (selector) => {
-  assert.equal(selector, "table");
-  return {querySelector: (selector) => {
-    assert.equal(selector, '[data-i18n="monitor.hitRate"]');
-    return $("request-hit-header");
-  }};
-};
 const location = {origin: "http://localhost"}, document = {querySelectorAll: () => []};
-const StrataI18n = {lang: "en"}, statusIcon = () => "";
+const statusIcon = () => "";
 const health = {status: "ok", model: "qwen3.6-35b-a3b"};
 const cloverGenerationText = () => null, projectionText = () => null;
 const output = {}, facts = (el, rows) => { output[el.id] = rows.filter((r) => r[1] != null && r[1] !== ""); };
@@ -331,12 +324,11 @@ assert.ok(output["facts-engine"].some(([name]) => name === "Speculation"));
                                 capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_uma_locale_keys_are_available_in_english_and_japanese(self):
-        for language in ("en", "ja"):
-            catalog = json.loads((ROOT / f"ui/web/locales/{language}.json").read_text(encoding="utf-8"))
-            for key in ("metrics.sharedRam", "monitor.sharedRamNote", "monitor.sharedRamHint", "placement.umaHint",
-                        "about.umaKv", "about.memoryTopology", "about.umaMemory"):
-                self.assertTrue(catalog[key])
+    def test_uma_locale_keys_are_available_in_japanese(self):
+        catalog = json.loads((ROOT / "ui/web/locales/ja.json").read_text(encoding="utf-8"))
+        for key in ("metrics.sharedRam", "monitor.sharedRamNote", "monitor.sharedRamHint", "placement.umaHint",
+                    "about.umaKv", "about.memoryTopology", "about.umaMemory"):
+            self.assertTrue(catalog[key])
 
 
 if __name__ == "__main__":

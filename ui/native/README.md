@@ -1,21 +1,29 @@
-# TinyStrata for Windows with WebView2
+# TinyStrata の Windows デスクトップ版（WebView2）
 
-The optional desktop window displays the installed TinyStrata web UI, including its startup page, chats, tools, attachments, model management, and monitoring. The desktop uses the same local API, model files, profiles, and SQLite chat history as the browser shortcut. WebView2 stores its own per-origin preferences and recovery data under `TinyStrata-work/webview2`. It does not import the browser's local storage, cookies or API key.
+デスクトップ版は、インストール済みの TinyStrata の画面を専用ウィンドウに表示します。起動画面、チャット、ツール、添付、モデル管理、モニターを利用できます。ブラウザー版のショートカットと同じローカル API、モデルファイル、プロファイル、SQLite のチャット履歴を使います。
 
-## Developer build
+WebView2 は接続先ごとの設定や復旧用データを `TinyStrata-work\webview2` に保存します。ブラウザーのローカルストレージ、Cookie、API キーは取り込みません。
 
-Use MSVC x64, the Windows SDK and a current Microsoft Edge WebView2 Evergreen Runtime. The first build downloads the pinned WebView2 SDK from NuGet and checks its SHA-256. The loader is linked statically.
+## 開発用ビルド
+
+MSVC x64、Windows SDK、最新の Microsoft Edge WebView2 Evergreen ランタイムを用意してください。初回ビルドではバージョンを固定した WebView2 SDK を NuGet から取得して SHA-256 を照合し、ローダーを静的にリンクします。リポジトリのルートで次のコマンドを実行します。
 
 ```powershell
 .\scripts\build-native-ui.ps1 -OutputDirectory .\build\desktop -Test
 ```
 
-Use a Windows UI installation built from the same revision. Place `build/desktop/TinyStrataNative.exe` beside the installation's `python`, `TinyStrata` and `TinyStrata-work` directories. The UI package includes the desktop launch script. The host executable is a separate developer build. When replacing the old RichEdit prototype, update the executable and UI files together.
+同じリビジョンからビルドした Windows チャット版を導入し、`build\desktop\TinyStrataNative.exe` を導入先の `python`、`TinyStrata`、`TinyStrata-work` フォルダーと同じ階層に置きます。起動スクリプトは UI パッケージに含まれます。ホスト実行ファイルは別途ビルドします。旧 RichEdit 試作版から移行する場合は、実行ファイルと UI を一緒に更新してください。
 
-## Running the desktop
+## 起動と終了
 
-Stop a running browser session for this installation from the Start menu before launching `TinyStrataNative.exe`. A second launch focuses the existing window. The desktop chooses free loopback ports and verifies its UI and API listeners. Clicking an external web link opens the system browser. Host objects and WebView2 messaging are disabled.
+同じ導入先でブラウザー版を使用中の場合は、スタートメニューから終了してから `TinyStrataNative.exe` を起動してください。もう一度起動すると既存のウィンドウが前面に出ます。デスクトップ版はループバックの空きポートを選び、UI と API の待ち受けを確認します。外部リンクは既定のブラウザーで開きます。ホストオブジェクトと WebView2 のメッセージ通信は無効です。
 
-Use the header's unload control to free GPU memory while keeping the chat open. Closing the window disconnects an active reply and unloads its own model and image encoder. The window's private Windows job also terminates its process tree on startup cancellation, a crash or a shutdown timeout. It never uses a saved PID to unload another API. An external client connected to this desktop's API will lose its connection when the window closes.
+チャットを開いたまま GPU メモリを解放するには、ヘッダーのアンロードボタンを使います。ウィンドウを閉じると生成中の応答を切断し、自分で起動したモデルと画像エンコーダーを解放します。この API に接続中の外部クライアントも切断されます。
 
-Diagnostics are in `TinyStrata-work/runtime/native.stderr.log` and the existing UI log directory. Run `python -m unittest discover -s tests -p test_native_desktop.py` for the launcher tests. The build's `-Test` switch exercises process cleanup with stand-in children. On hardware, verify the engine and encoder PIDs and GPU memory after closing while idle, loading and generating. For memory comparisons, include the host, its WebView2 processes and the Python services. Report model processes separately.
+起動を取り消した場合や、異常終了、終了処理のタイムアウトが起きた場合は、専用の Windows ジョブが子プロセスも含めて終了させます。保存済みのプロセス ID を使って別の API をアンロードすることはありません。
+
+## ログとテスト
+
+診断ログは `TinyStrata-work\runtime\native.stderr.log` と既存の UI ログフォルダーに出力されます。リポジトリのルートから `python -m unittest discover -s tests -p test_native_desktop.py` でランチャーのテストを実行できます。ビルド時の `-Test` は模擬の子プロセスを使って終了処理を確認します。
+
+実機では、待機中・読み込み中・生成中のそれぞれでウィンドウを閉じ、推論エンジンと画像エンコーダーのプロセス ID、GPU メモリ使用量を確認してください。メモリ使用量の比較にはホスト、WebView2 の各プロセス、Python サービスを含め、モデルのプロセスは別に報告します。

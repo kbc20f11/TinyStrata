@@ -24,7 +24,7 @@ def installed_backend():
         backend = read_json(APP / "package-runtime.json").get("backend")
         if backend in ("hip", "sycl"):
             return backend
-        raise ValueError("The installed GPU backend is unrecognized. Run TinyStrata UI Setup again.")
+        raise ValueError("インストール済みのGPU用ランタイムを識別できません。TinyStrataUISetup.exe をもう一度実行してください。")
     return "cuda"
 
 
@@ -52,7 +52,7 @@ class PortableLauncher(Launcher):
             script = APP / "portable_api.py"
         process = self.spawn(script, common, "api-prepare")
         if process.wait() != 0:
-            raise RuntimeError(f"API configuration failed; see {self.state_dir / 'api-prepare.stderr.log'}")
+            raise RuntimeError(f"APIの設定に失敗しました。{self.state_dir / 'api-prepare.stderr.log'} を確認してください。")
 
     def save_api_process(self, process, config):
         super().save_api_process(process, config)
@@ -73,13 +73,13 @@ class PortableLauncher(Launcher):
     def existing_ui(self):
         health = super().existing_ui()
         if health and Path(health.get("data_dir", "")).resolve() != self.state_dir.resolve():
-            raise RuntimeError(f"Another TinyStrata installation is using UI port {self.port}.")
+            raise RuntimeError(f"別のTinyStrataが画面表示用のポート {self.port} を使用しています。")
         return health
 
     def choose_ports(self, args):
         if port_occupied(self.api_port) and not self.own_api_listener():
             if args.api_port is not None:
-                raise RuntimeError(f"API port {self.api_port} belongs to another application.")
+                raise RuntimeError(f"別のアプリがAPI用のポート {self.api_port} を使用しています。")
             self.api_port = self.next_free_port(self.api_port, self.port)
         try:
             self.existing_ui()
@@ -94,7 +94,7 @@ class PortableLauncher(Launcher):
         for port in range(current + 1, min(current + 21, 65536)):
             if port != reserved and not port_occupied(port):
                 return port
-        raise RuntimeError(f"No nearby port is available after {current}.")
+        raise RuntimeError(f"ポート {current} に続く範囲に空きポートがありません。")
 
     def stop(self):
         api_state_path = self.state_dir / "api-process.json"
@@ -108,11 +108,11 @@ class PortableLauncher(Launcher):
                 if matching_ui_process(metadata, pid, command) and process_started(pid) == started:
                     health = request_json(self.api_port, "/health")
                     if health.get("status") == "switching":
-                        raise RuntimeError("Wait for the model switch to finish, then close TinyStrata again.")
+                        raise RuntimeError("モデルの切り替えが終わってから、もう一度TinyStrataを終了してください。")
                     headers = api_headers(state["config"])
                     download = request_json(self.api_port, "/v1/model/download", headers=headers)
                     if download.get("state") in ("downloading", "verifying", "loading"):
-                        raise RuntimeError("Wait for the model download to finish, then close TinyStrata again.")
+                        raise RuntimeError("モデルのダウンロードが終わってから、もう一度TinyStrataを終了してください。")
                     request_json(self.api_port, "/unload?wait=5", method="POST", timeout=65, headers=headers)
                     stop_owned_ui(pid, command, started, self.api_port)
         health = self.existing_ui() if port_occupied(self.port) else None
@@ -139,7 +139,7 @@ def main():
         with launch_lock(WORK / ".tinystrata-ui-launch.lock", wait=args.no_browser or args.stop) as acquired:
             if not acquired:
                 if args.no_browser or args.stop:
-                    raise RuntimeError("TinyStrata is already starting. Wait for the UI and try again.")
+                    raise RuntimeError("TinyStrataは起動中です。画面が開いてからもう一度お試しください。")
                 return 0  # The first desktop launch owns the waiting page.
             args.backend = installed_backend()
             launcher = PortableLauncher(args)

@@ -68,7 +68,7 @@ for(const dark of [false,true]){
  equal(unsupported.doc.documentElement.dataset.theme,'light','missing matchMedia does not prevent startup');
 }
 
-// Manual choices are immediate, persistent and stable across OS and language changes.
+// Manual choices are immediate, persistent and stable across OS changes.
 {
  const f=fixture({dark:true,values:{'strata.apikey':'"untouched"'}});
  f.buttons[1].onclick();
@@ -79,10 +79,10 @@ for(const dark of [false,true]){
  const before=f.previews();f.os(false);f.os(true);
  equal(f.doc.documentElement.dataset.theme,'light','OS changes cannot override manual light');
  equal(f.previews(),before,'ignored OS changes do not rebuild preview frames');
- f.ctx.tr=(key,fallback)=>'Translated '+fallback;f.apply();
- equal(f.mode(),'light','relocalization preserves the mode');
- equal(f.doc.documentElement.dataset.theme,'light','relocalization preserves the colour');
- ok(f.ctx.$('theme-btn').title.startsWith('Translated '),'theme-dependent accessible label is relocalized');
+ f.apply();
+ equal(f.mode(),'light','reapplying the theme preserves the mode');
+ equal(f.doc.documentElement.dataset.theme,'light','reapplying the theme preserves the colour');
+ equal(f.ctx.$('theme-btn').title,'ダークモードに切り替え','the action is named in Japanese even at startup');
  const reload=fixture({values:Object.fromEntries(f.data),dark:true});
  equal(reload.painted.theme,'light','reload uses the same manual choice before paint');
  equal(reload.mode(),'light','reload retains manual mode');
@@ -118,16 +118,12 @@ for(const dark of [false,true]){
  equal(legacy.doc.documentElement.dataset.theme,'dark','legacy media listeners continue to support system mode');
 }
 
-// Use the same three-segment component, with complete translations and no
-// language handler that replaces the saved mode with a resolved colour.
+// Keep all three modes accessible and preserve the saved mode at startup.
 ok(/class="seg seg--3" id="theme-options" role="radiogroup" aria-labelledby="theme-label"/.test(html),'existing segmented style and labelled radio group are reused');
-equal((html.match(/data-i18n="theme\.(?:system|light|dark)"/g)||[]).length,3,'all three theme choices have translated labels');
-ok(!app.includes('setTheme(document.documentElement.dataset.theme'),'language/start paths do not change mode to the resolved colour');
-for(const language of ['en','ja','zh-CN','de','fr','es','pt-BR']){
- const catalog=JSON.parse(fs.readFileSync(path.join(root,'ui/web/locales',language+'.json'),'utf8'));
- for(const key of ['theme.system','theme.light','theme.dark'])ok(typeof catalog[key]==='string'&&catalog[key].length>0,language+' supplies '+key);
- ok(catalog['localTools.composerHint']!==undefined,language+' has the updated search-default guidance');
+for(const [mode,label] of [['system','OSに従う'],['light','ライト'],['dark','ダーク']]){
+ ok(new RegExp('data-v="'+mode+'"[^>]*>'+label+'</button>').test(html),mode+' has a Japanese label');
 }
+ok(!app.includes('setTheme(document.documentElement.dataset.theme'),'startup does not change mode to the resolved colour');
 const ja=JSON.parse(fs.readFileSync(path.join(root,'ui/web/locales/ja.json'),'utf8'));
 equal([ja['theme.system'],ja['theme.light'],ja['theme.dark']],['OSに従う','ライト','ダーク'],'Japanese labels are natural and concise');
 ok(ja['localTools.composerHint'].includes('既定でオン'),'Japanese guidance reflects the enabled search default');

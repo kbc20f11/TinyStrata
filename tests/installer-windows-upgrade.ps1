@@ -63,6 +63,14 @@ try {
     New-FixtureLink $obsolete (Join-Path $cuda 'start-api.cmd') $cuda
     New-FixtureLink $distinct (Join-Path $unrelated 'start-api.cmd') $unrelated
     New-FixtureLink (Join-Path $desktop 'TinyStrata API.lnk') (Join-Path $bundled 'start-api.cmd') $bundled
+    $oldEnglish = Join-Path $scratch 'english\Start TinyStrata API.lnk'
+    $oldUnrelated = Join-Path $scratch 'english\Start TinyStrata CUDA API.lnk'
+    $current = Join-Path $scratch 'english\TinyStrata APIを起動.lnk'
+    New-FixtureLink $oldEnglish (Join-Path $cuda 'start-api.cmd') $cuda
+    New-FixtureLink $oldUnrelated (Join-Path $unrelated 'start-api.cmd') $unrelated
+    New-FixtureLink $current (Join-Path $cuda 'start-api.cmd') $cuda
+    New-FixtureLink (Join-Path $scratch 'english\TinyStrata Chat.lnk') $powershell $ui $uiArgs
+    New-FixtureLink (Join-Path $scratch 'japanese\TinyStrata チャット.lnk') $powershell $ui $uiArgs
 
     $fixture = @'
 [Setup]
@@ -87,7 +95,7 @@ begin
   Programs := Root + 'programs';
   Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   Previous := Root + 'previous CUDA folder';
-  SetArrayLength(Lines, 8);
+  SetArrayLength(Lines, 12);
   Lines[0] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', True);
   Lines[1] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', False);
   Lines[2] := LocateRuntime(Local, Desktop, Programs, Shell, 'cuda', True);
@@ -97,6 +105,15 @@ begin
   Lines[6] := ShortcutInstallRoot(Desktop + '\TinyStrata API.lnk', Shell, 'cuda', False);
   if LegacyApiLinks(Programs + '\TinyStrata CUDA API (Beta)', Previous, 'cuda', True) then
     Lines[7] := 'removed';
+  Lines[8] := FindShortcutInstall(Root + 'english', Shell, 'cuda', True);
+  Lines[9] := FindShortcutInstall(Root + 'japanese', Shell, 'cuda', True);
+  if LegacyApiLinks(Root + 'english', Previous, 'cuda', False) and FileExists(Root + 'english\Start TinyStrata API.lnk') and
+     LegacyApiLinks(Root + 'english', Previous, 'cuda', True) then
+    Lines[10] := 'migrated';
+  if CanWriteApiLink(Root + 'english\TinyStrata APIを起動.lnk', Previous, 'cuda') and
+     not CanWriteApiLink(Root + 'english\TinyStrata APIを起動.lnk', Root + 'another CUDA folder', 'cuda') and
+     CanWriteApiLink(Root + 'japanese\TinyStrata APIを起動.lnk', Previous, 'cuda') then
+    Lines[11] := 'protected';
   SaveStringsToUTF8File(Root + 'result.txt', Lines, False);
   Result := False;
 end;
@@ -108,12 +125,16 @@ end;
     Start-Process -FilePath (Join-Path $scratch 'installed-runtime-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/FIXTURE=`"$scratch`"") -WindowStyle Hidden -Wait
     $actual = [IO.File]::ReadAllLines((Join-Path $scratch 'result.txt'))
     $expected = @((Join-Path $fresh 'TinyStrata Desktop'), (Join-Path $fresh 'TinyStrata CUDA API'),
-                  $ui, $cuda, $hip, (Join-Path $scratch 'local\TinyStrata Intel API'), '', 'removed')
+                  $ui, $cuda, $hip, (Join-Path $scratch 'local\TinyStrata Intel API'), '', 'removed', $ui, $ui, 'migrated', 'protected')
     if (($actual -join "`n") -cne ($expected -join "`n")) {
         throw "Installer location results differ. Expected [$($expected -join '; ')], got [$($actual -join '; ')]."
     }
     if ((Test-Path -LiteralPath $obsolete) -or -not (Test-Path -LiteralPath $distinct)) {
         throw 'Legacy shortcut migration did not preserve the unrelated link.'
+    }
+    if ((Test-Path -LiteralPath $oldEnglish) -or -not (Test-Path -LiteralPath $oldUnrelated) -or
+        -not (Test-Path -LiteralPath $current)) {
+        throw 'The migration must remove only the obsolete English link for this installation.'
     }
     Write-Output 'Installer upgrade location and shortcut checks passed.'
 } finally {

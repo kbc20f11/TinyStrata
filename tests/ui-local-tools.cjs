@@ -69,7 +69,7 @@ async function chatWithToolRounds(streams, {localReply, compactFinal=false}={}) 
       }})}};
     },
   });
-  for(const name of ['assistantMessages','onTool','prepareContext','generateReply']) vm.runInContext(production(name),ctx);
+  for(const name of ['assistantMessages','toolDisplayName','onTool','prepareContext','generateReply']) vm.runInContext(production(name),ctx);
   await ctx.generateReply();
   return {...f,requests,counts,summaries,saved,message:chat.messages.at(-1)};
 }

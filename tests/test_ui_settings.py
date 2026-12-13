@@ -37,7 +37,7 @@ class SettingsLayout(unittest.TestCase):
     def test_controls_have_unique_ids_and_belong_to_their_panel(self):
         self.assertEqual(len(self.nodes), len(self.page.findall(".//*[@id]")))
         panels = {
-            "settings-general": "lang theme-options s-list",
+            "settings-general": "theme-options s-list",
             "settings-chat": "s-show s-math s-compact s-busy",
             "settings-search": "s-search-provider s-search-key s-search-clear s-search-concurrency",
             "settings-tools": "s-mcp",
@@ -75,13 +75,14 @@ class SettingsLayout(unittest.TestCase):
         for name in ("model-preferences.js", "settings.css"):
             self.assertTrue((WEB / name).is_file(), name)
 
-    def test_translations_cover_markup_and_settings_messages(self):
-        keys = {v for e in self.page.iter() for k, v in e.items() if k.startswith("data-i18n")}
-        app = (WEB / "app.js").read_text(encoding="utf-8")
-        keys.update(re.findall(r'tr\("((?:drawer|settings)\.[^"]+)"', app))
-        for lang in ("de", "en", "es", "fr", "ja", "pt-BR", "zh-CN"):
-            with self.subTest(language=lang):
-                catalog = json.loads((WEB / "locales" / f"{lang}.json").read_text(encoding="utf-8"))
+    def test_japanese_interface_and_dynamic_messages(self):
+        self.assertEqual(self.page.get("lang"), "ja")
+        self.assertNotIn("lang", self.nodes)
+        self.assertEqual(sorted(p.name for p in (WEB / "locales").glob("*.json")), ["ja.json"])
+        catalog = json.loads((WEB / "locales/ja.json").read_text(encoding="utf-8"))
+        for script in WEB.glob("*.js"):
+            keys = re.findall(r'\btr\("([\w.-]+)"\s*[,)]', script.read_text(encoding="utf-8"))
+            with self.subTest(script=script.name):
                 self.assertEqual(sorted(k for k in keys if not catalog.get(k, "").strip()), [])
 
 

@@ -17,12 +17,12 @@
   }
   async function fetchBytes(url, expected, signal) {
     const response = await fetch(url, { credentials: "omit", cache: "no-store", redirect: "error", signal });
-    if (!response.ok) throw new Error("Sandbox runtime is unavailable");
+    if (!response.ok) throw new Error("Python の実行環境を読み込めませんでした。");
     const data = await response.arrayBuffer();
-    if (data.byteLength !== expected[1]) throw new Error("Sandbox runtime size mismatch");
+    if (data.byteLength !== expected[1]) throw new Error("Python の実行環境のファイルサイズが一致しません。");
     const digest = await crypto.subtle.digest("SHA-256", data);
     const hash = [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
-    if (hash !== expected[2]) throw new Error("Sandbox runtime integrity mismatch");
+    if (hash !== expected[2]) throw new Error("Python の実行環境のファイルのハッシュ値が一致しません。");
     return { name: expected[0], data };
   }
   async function prepare() {
@@ -30,7 +30,7 @@
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 30000);
       const source = async (name) => {
         const r = await fetch(new URL(name, script), { credentials: "omit", redirect: "error", signal: controller.signal });
-        if (!r.ok) throw new Error("Sandbox bootstrap is unavailable");
+        if (!r.ok) throw new Error("Python の起動に必要なファイルを読み込めませんでした。");
         return r.text();
       };
       try {
@@ -41,14 +41,14 @@
         return { frame, broker, worker, assets };
       } catch (e) {
         const timedOut = controller.signal.aborted; controller.abort();
-        if (timedOut) throw new Error("Python runtime preparation timed out"); throw e;
+        if (timedOut) throw new Error("Python の実行環境の準備がタイムアウトしました。"); throw e;
       }
       finally { clearTimeout(timer); }
     })().catch((e) => { prepared = null; throw e; });
     return prepared;
   }
   function sanitize(value) {
-    if (!value || typeof value !== "object") return failure("protocol", "Invalid sandbox response");
+    if (!value || typeof value !== "object") return failure("protocol", "Python の実行環境から正しい応答を受け取れませんでした。");
     let remaining = MAX_TEXT, bytes = 0;
     const text = (s) => { const out = typeof s === "string" ? s.slice(0, remaining) : ""; remaining -= out.length; return out; };
     const files = [];
@@ -74,24 +74,24 @@
       timeMs, time: timeMs / 1000, truncated: value.truncated === true, errorCode: value.errorCode === "python" ? "python" : null };
   }
   async function execute(options = {}) {
-    if (!["python", "py", "python3"].includes(String(options.language || "python").toLowerCase())) return failure("unsupported", "Only Python is available");
-    if (typeof options.code !== "string" || options.code.length > MAX_CODE) return failure("code_limit", "Code exceeds the execution limit");
-    if (options.signal?.aborted) return failure("aborted", "Execution cancelled", 130);
-    if (active) return failure("busy", "Another code block is running");
+    if (!["python", "py", "python3"].includes(String(options.language || "python").toLowerCase())) return failure("unsupported", "実行できるのは Python のみです。");
+    if (typeof options.code !== "string" || options.code.length > MAX_CODE) return failure("code_limit", "コードが長すぎるため実行できません。");
+    if (options.signal?.aborted) return failure("aborted", "実行を中止しました。", 130);
+    if (active) return failure("busy", "別のコードブロックを実行中です。");
     let cancel = null;
     const marker = {}; active = marker;
     try {
       // Keep cancellation responsive during trusted asset loading too.
       const preload = prepare();
-      const aborted = new Promise((_, reject) => { cancel = () => reject(new DOMException("Execution cancelled", "AbortError")); options.signal?.addEventListener("abort", cancel, { once: true }); });
+      const aborted = new Promise((_, reject) => { cancel = () => reject(new DOMException("実行を中止しました。", "AbortError")); options.signal?.addEventListener("abort", cancel, { once: true }); });
       const data = await Promise.race([preload, aborted]);
       options.signal?.removeEventListener("abort", cancel); cancel = null;
-      if (options.signal?.aborted) return failure("aborted", "Execution cancelled", 130);
+      if (options.signal?.aborted) return failure("aborted", "実行を中止しました。", 130);
       return await new Promise((resolve) => {
         const iframe = document.createElement("iframe"), channel = new MessageChannel();
         let timer = 0, done = false, started = false;
         const timeout = Math.min(30000, Math.max(1000, Number(options.timeoutMs) || 10000));
-        iframe.hidden = true; iframe.title = "Isolated Python execution";
+        iframe.hidden = true; iframe.title = "隔離環境での Python 実行";
         iframe.setAttribute("sandbox", "allow-scripts");
         iframe.setAttribute("referrerpolicy", "no-referrer");
         iframe.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'");
@@ -99,15 +99,15 @@
           if (done) return; done = true; clearTimeout(timer);
           options.signal?.removeEventListener("abort", cancel); channel.port1.close(); iframe.remove(); resolve(value);
         }
-        cancel = () => finish(failure("aborted", "Execution cancelled", 130));
+        cancel = () => finish(failure("aborted", "実行を中止しました。", 130));
         options.signal?.addEventListener("abort", cancel, { once: true });
-        timer = setTimeout(() => finish(failure("startup_timeout", "Python initialization timed out", 124)), 30000);
+        timer = setTimeout(() => finish(failure("startup_timeout", "Python の初期化がタイムアウトしました。", 124)), 30000);
         channel.port1.onmessage = (event) => {
           if (event.data?.type === "ready" && !started) {
             started = true; clearTimeout(timer);
-            timer = setTimeout(() => finish(failure("timeout", "Execution timed out", 124)), timeout);
+            timer = setTimeout(() => finish(failure("timeout", "実行がタイムアウトしました。", 124)), timeout);
           } else if (event.data?.type === "done") finish(sanitize(event.data.value));
-          else if (event.data?.type === "failure") finish(failure("worker", "Python worker could not start"));
+          else if (event.data?.type === "failure") finish(failure("worker", "Python の実行用ワーカーを起動できませんでした。"));
         };
         const nonce = [...crypto.getRandomValues(new Uint8Array(18))].map((n) => n.toString(16).padStart(2, "0")).join("");
         iframe.srcdoc = data.frame.replaceAll("__TS_NONCE__", nonce).replace("__TS_FRAME_SCRIPT__", () => data.broker.replace(/<\/script/gi, "<\\/script"));
@@ -118,7 +118,7 @@
         }, { once: true });
         document.body.appendChild(iframe);
       });
-    } catch (error) { return error?.name === "AbortError" ? failure("aborted", "Execution cancelled", 130) : failure("runtime_unavailable", error?.message || "Sandbox runtime is unavailable"); }
+    } catch (error) { return error?.name === "AbortError" ? failure("aborted", "実行を中止しました。", 130) : failure("runtime_unavailable", error?.message || "Python の実行環境を読み込めませんでした。"); }
     finally { options.signal?.removeEventListener("abort", cancel); if (active === marker) active = null; }
   }
   root.StrataSandbox = Object.freeze({ execute, languages: Object.freeze(["python"]), runtimeVersion: VERSION,

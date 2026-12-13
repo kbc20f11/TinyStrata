@@ -117,7 +117,12 @@
 
   function place(slot, r, tr) {
     if (r.ok) slot.replaceChildren(r.element.cloneNode(true));
-    else { slot.dataset.mathError = r.reason; slot.title = tr ? tr("math.source", "Math source ({reason})", {reason: r.reason}) : "Math source (" + r.reason + ")"; }
+    else {
+      slot.dataset.mathError = r.reason;
+      const reason = r.reason === "limit" ? "サイズまたは処理時間の上限を超えました"
+        : r.reason === "invalid" ? "書式を確認してください" : "数式を表示できません";
+      slot.title = tr ? tr("math.source", null, {reason}) : `数式のソース (${reason})`;
+    }
   }
   // hydrate(container): draw the placeholders in a container. A formula drawn before is placed at once, so a streaming
   // answer that is rebuilt on every frame does not flicker back to source text.

@@ -70,7 +70,7 @@ function fixture(){
  const handlers=new Map(),chat=new Element(),scroll={scrollTop:123};
  chat.addEventListener=(type,listener)=>handlers.set(type,listener);
  const ctx={console,Map,Set,JSON,Number,String,Object,Array,Math,Date,Node:{TEXT_NODE:3},busy:null,messages:[],
-  settings:{show:true,math:false},StrataI18n:{lang:'en'},readingToolOutput:false,
+  settings:{show:true,math:false},readingToolOutput:false,
   document:{createElement:tag=>new Element(tag),createTextNode:value=>new Text(value)},window:{getSelection:()=>selection},
   $:id=>id==='chat'?chat:scroll,
   tr:(key,fallback,values={})=>String(fallback).replace(/\{(\w+)\}/g,(_,key)=>values[key]),fmt:value=>String(value),

@@ -23,9 +23,8 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&l
 const numberFormats = new Map();
 const fmt = (n, d = 0) => {
   if (n == null || Number.isNaN(n)) return "–";
-  const key = `${StrataI18n.lang}:${d}`;
-  if (!numberFormats.has(key)) numberFormats.set(key, new Intl.NumberFormat(StrataI18n.lang, {maximumFractionDigits: d, minimumFractionDigits: d}));
-  return numberFormats.get(key).format(Number(n));
+  if (!numberFormats.has(d)) numberFormats.set(d, new Intl.NumberFormat("ja-JP", {maximumFractionDigits: d, minimumFractionDigits: d}));
+  return numberFormats.get(d).format(Number(n));
 };
 const kfmt = (n) => (n == null ? "–" : n >= 1000 ? `${fmt(n / 1000, n >= 10000 ? 0 : 1)}k` : fmt(n));
 // a context size: 32768 -> "32K" (powers of two), else like kfmt
@@ -177,7 +176,7 @@ function applyTheme() {
   document.documentElement.dataset.themeMode = themeMode;
   setIconSymbol($("theme-icon"), t === "dark" ? "sun" : "moon");
   $("dark-toggle").setAttribute("aria-checked", String(t === "dark"));
-  $("theme-btn").title = t === "dark" ? tr("theme.switchToLight", "Switch to light mode") : tr("theme.switchToDark", "Switch to dark mode");
+  $("theme-btn").title = t === "dark" ? "ライトモードに切り替え" : "ダークモードに切り替え";
   $("theme-btn").setAttribute("aria-label", $("theme-btn").title);
   for (const button of $("theme-options").children) {
     const selected = button.dataset.v === themeMode;
@@ -291,7 +290,7 @@ async function loadHealth() {
     const r = await fetch(healthRequestPath(), {cache: "no-store"});
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const next = await r.json();
-    if (next.status !== "ok" || typeof next.model !== "string") throw new Error("Invalid model health");
+    if (next.status !== "ok" || typeof next.model !== "string") throw new Error("モデルの状態を確認できませんでした。");
     if (epoch !== healthRequestEpoch) return health.status === "ok";
     const changed = health.model !== next.model;
     health = next;
@@ -313,21 +312,21 @@ async function loadHealth() {
 
 // ------------------------------------------------------------------ Monitor
 const METRICS = [
-  {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
-  {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100},
+  {key: "speed", label: "処理速度", icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "gpu", label: "GPU使用率", icon: "gpu", unit: "%", series: "gpu_util", max: 100},
   {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "power", label: "Power", icon: "bolt", unit: "W", series: "gpu_power"},
+  {key: "temp", label: "GPU温度", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
+  {key: "power", label: "消費電力", icon: "bolt", unit: "W", series: "gpu_power"},
   {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
   {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
-  {key: "disk", label: "Disk read", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
+  {key: "disk", label: "ディスク読み込み", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
   <div class="st-card metric-card"><div class="st-metric">
-    <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}<span id="ml-${m.key}" data-i18n="metrics.${m.key}">${esc(m.label)}</span></span>
+    <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}<span id="ml-${m.key}">${esc(m.label)}</span></span>
     ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed" data-i18n="monitor.decode">Decode</span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill" data-i18n="monitor.prefill">Prefill</span></div>
+      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">生成</span></div>
+      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">入力処理</span></div>
     </div>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
     <span class="st-metric__sub" id="ms-${m.key}"></span>`}
     <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
@@ -725,7 +724,7 @@ function renderConvCache(c) {
 
 function renderTotals(t) {
   if (!t || !t.requests) return "";
-  const since = new Date(t.since * 1000).toLocaleString(StrataI18n.lang, {weekday: "short", hour: "2-digit", minute: "2-digit"});
+  const since = new Date(t.since * 1000).toLocaleString("ja-JP", {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = t.prompt_tokens - t.reused;
   const pSpeed = t.prompt_ms > 0 && read > 0 ? tr("monitor.atRate", " at {rate} tok/s", {rate: fmt(read / (t.prompt_ms / 1000))}) : "";
   const oSpeed = t.decode_ms > 0 && t.output_tokens > 0 ? tr("monitor.atRate", " at {rate} tok/s", {rate: fmt(t.output_tokens / (t.decode_ms / 1000), 1)}) : "";
@@ -793,7 +792,6 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setGpuMetric("gpu", hw.gpu_util == null ? null : fmt(hw.gpu_util), "%",
             multi ? per((g) => (g.util == null ? "–" : `${fmt(g.util)}%`)) : st.gpu_name || (st.gpu_note ? tr("monitor.unavailable", "not available") : ""), hw, "util");
   spark("sp-gpu", hw.gpu_util == null ? [] : h.gpu_util, 100);
-  $("ml-vram").removeAttribute("data-i18n");
   $("ml-vram").textContent = memory.uma ? tr("metrics.sharedRam", "GPU shared RAM") : tr("metrics.vram", "VRAM");
   const sharedNote = tr("monitor.sharedRamNote", "Adapter total; included in RAM");
   setGpuMetric("vram", memory.used == null ? null : gb(memory.used), memory.total ? `/ ${gb(memory.total, 0)} GB` : "GB",
@@ -839,7 +837,6 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("ctx-sub").textContent = context ? `${kfmt(context.used)} / ${ctxfmt(context.total)}` : "–";
   const cacheBytes = eng.expert_cache_bytes ?? (eng.expert_cache_mib || 0) * 1048576;
   const slotsLabel = $("slots-text").previousElementSibling;
-  slotsLabel.removeAttribute("data-i18n");
   slotsLabel.textContent = memory.uma ? tr("placement.label", "Expert placement") : tr("monitor.expertsVram", "Experts in VRAM");
   $("slots-text").textContent = memory.uma ? tr("monitor.metricUnavailable", "Unavailable") : eng.expert_slots ? `${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
   $("slots-bar").parentElement.hidden = memory.uma;
@@ -856,7 +853,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
 
   // recent requests
   const body = $("req-body");
-  body.closest("table").querySelector('[data-i18n="monitor.hitRate"]').hidden = memory.uma;
+  $("request-hit-header").hidden = memory.uma;
   if (!requests.length) {
     setStableHtml(body, `<tr><td colspan="${memory.uma ? 8 : 9}" class="muted">${esc(tr("monitor.noRequests", "No requests yet"))}</td></tr>`);
   } else {
@@ -865,7 +862,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
                    timeout: ["st-badge--queued", tr("monitor.timeout", "Timeout"), "timeout"]};
     setStableHtml(body, requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
       const [cls, text, state] = badge[r.finish] || ["", r.finish || "–", "info"];
-      const t = new Date(r.time * 1000).toLocaleTimeString(StrataI18n.lang, {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+      const t = new Date(r.time * 1000).toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
       const proj = r.projection == null ? "" : ` <span class="st-badge${r.projection ? " st-badge--reading" : ""}" title="${esc(tr("monitor.projectionState", "Experimental speed projection: {state}", {state: r.projection ? tr("common.on", "on") : tr("common.off", "off")}))}">${r.projection ? "ESP" : tr("monitor.stock", "stock")}</span>`;
       // #588: the VRAM share; the PCIe share (--pcie-frac) beside it when there is one
       const hit = r.hit_rate == null ? "–" : `${(r.hit_rate * 100).toFixed(1)}%` +
@@ -998,8 +995,8 @@ async function loadMcp() {
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
-const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-badge--reading", "Starting"],
-                   failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", tr("monitor.stopped", "Stopped")], idle: ["", "Waiting"]};
+const MCP_STATE = {ready: "st-badge--generating", starting: "st-badge--reading",
+                   failed: "st-badge--error", stopped: "st-badge--queued", idle: ""};
 function renderMcp() {
   const servers = mcpInfo.servers || [];
   $("mcp-card").hidden = !servers.length;
@@ -1008,8 +1005,8 @@ function renderMcp() {
   $("mcp-row-sub").textContent = mcpInfo.tools ? tr("mcp.toolsFrom", "{n} tools from {servers}; the model calls them when it decides to", {n: fmt(mcpInfo.tools), servers: ready.map((s) => s.name).join(", ")})
                                                : tr("mcp.notConnected", "no server is connected yet (see the Monitor)");
   setStableHtml($("mcp-list"), servers.map((s) => {
-    const [cls, english] = MCP_STATE[s.status] || ["", s.status];
-    const text = tr("mcp.state." + s.status, english);
+    const cls = MCP_STATE[s.status] || "";
+    const text = tr("mcp.state." + s.status);
     const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
     return `<div class="mcp-server"><div class="mcp-server__head"><span class="st-badge st-badge--icon ${cls}">${statusIcon(s.status === "idle" ? "inactive" : s.status)}${esc(text)}</span>` +
       `<strong>${esc(s.name)}</strong><span class="muted small">${esc(s.transport)} · ${esc(tr("mcp.toolCount", "{n} tools", {n: fmt(s.tools.length)}))}${esc(info)}</span></div>` +
@@ -1163,7 +1160,7 @@ async function loadSamplingDefaults() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const props = await response.json();
     if (epoch !== samplingDefaultsEpoch || model !== health.model) return;
-    if (!receiveSamplingDefaults(model, props)) throw new Error("Model sampling defaults are unavailable");
+    if (!receiveSamplingDefaults(model, props)) throw new Error("モデルの生成設定の既定値を取得できませんでした。");
   } catch (_) {
     if (epoch === samplingDefaultsEpoch && model === health.model) serverSamplingDefaults.delete(model);
   } finally {
@@ -1331,7 +1328,7 @@ function renderModelLibrary() {
   const ids = [...new Set([...metadata.filter((item) => !item.catalogOnly || catalogIds.has(item.id)).map((item) => item.id), ...catalogIds])];
   for (const id of ids) {
     const item = modelCatalog.find((value) => value.id === id), management = item?.management;
-    const info = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.describe(id, StrataI18n.lang) : null;
+    const info = typeof StrataModelLibrary !== "undefined" ? StrataModelLibrary.describe(id) : null;
     const row = modelLibraryRow(id), flow = modelDownloads.get(id);
     const active = libraryActiveModelId() === id, transferring = flow && downloadIsActive(flow);
     const name = info?.name || modelNames[id] || id;
@@ -1409,7 +1406,7 @@ async function deleteModel() {
   modelDeleting = target; modelDeleteError = ""; renderModelDelete(); renderModelLibrary(); syncComposerControls();
   try {
     const result = await modelControl("v1/model/delete", {method: "POST", body: JSON.stringify({model: target})});
-    if (!Array.isArray(result.catalog)) throw new Error("Invalid model catalog");
+    if (!Array.isArray(result.catalog)) throw new Error("モデル一覧の形式が正しくありません。");
     // A read begun before this mutation must not resurrect the removed model.
     modelCatalogEpoch++;
     modelCatalog = result.catalog;
@@ -1700,7 +1697,7 @@ function downloadFailure(flow, error) {
 }
 async function acceptDownloadStatus(flow, job, {confirmation = false} = {}) {
   if (modelDownloads.get(flow.target) !== flow) return;
-  if (!job || job.model_id !== flow.target || !["idle", "downloading", "verifying", "loading", "ready", "cancelled", "error"].includes(job.state)) throw new Error("Invalid model download status");
+  if (!job || job.model_id !== flow.target || !["idle", "downloading", "verifying", "loading", "ready", "cancelled", "error"].includes(job.state)) throw new Error("モデルのダウンロード状態を確認できませんでした。");
   const fileStages = ["downloading", "verifying", "loading"];
   const permissionsChanged = fileStages.includes(flow.job?.state) !== fileStages.includes(job.state);
   const refreshCatalog = permissionsChanged || (!confirmation && job.state === "ready");
@@ -1899,7 +1896,7 @@ async function pollModelSwitch() {
       return;
     }
     // /health is the authority after success or rollback; never guess the active model.
-    if (!await loadHealth()) throw new Error("Model health is unavailable");
+    if (!await loadHealth()) throw new Error("モデルの状態を取得できませんでした。");
     const target = modelSwitchTarget;
     const flow = modelDownloads.get(modelSwitchDownload);
     const succeeded = !state.error && state.state === "ready" && (!target || (state.model === target && health.model === target));
@@ -1989,7 +1986,7 @@ $("composer-effort").onchange = async () => {
     catch (e) { toast("error", tr("drawer.savedHere", "Saved here, but not for other apps"), e.message, 6000); }
   }
 };
-function timeStr(t) { return new Date(t).toLocaleTimeString(StrataI18n.lang, {hour: "2-digit", minute: "2-digit"}); }
+function timeStr(t) { return new Date(t).toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit"}); }
 
 // Local terminal UI: request-bound SSE supplies prompt/final timings. During
 // generation only, a fresh single-request /metrics sample supplies native counts.
@@ -2278,6 +2275,20 @@ function msgEl(m, i, citationView = null) {
 const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Writing")], running: ["st-badge--generating", () => tr("tool.running", "Running")],
                     done: ["st-badge--success", () => tr("tool.done", "Done")], error: ["st-badge--error", () => tr("tool.error", "Error")],
                     skipped: ["st-badge--queued", () => tr("tool.skipped", "Not run")]};
+// Stored chats may still contain the display name from an older UI language.
+function toolDisplayName(t) {
+  if (t.local || t.server === "TinyStrata") {
+    switch (t.name) {
+      case "web_search": return tr("localTools.search", "Web search");
+      case "run_python": return tr("localTools.python", "Python");
+      case "read_webpage": return tr("localTools.webpage", "Read webpage");
+      case "get_current_time": return tr("localTools.clock", "Current time");
+      case "calculate": return tr("localTools.calculate", "Calculator");
+    }
+  }
+  return t.tool || t.name || "ツール";
+}
+
 function toolPreview(t, args) {
   let preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
   if (t.local && t.name === "web_search") preview = t.arguments?.query || "";
@@ -2333,7 +2344,7 @@ function toolHtml(t, k) {
   }
   const sourceKind = toolSourceKind(t), sources = toolSourcesHtml(t, sourceKind);
   return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${t.open ? " open" : ""}>` +
-    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(t.tool || t.name || "tool")}</span>` +
+    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(toolDisplayName(t))}</span>` +
     `<span class="tool-call__server muted small"${t.server ? "" : " hidden"}>${esc(t.server || "")}</span>` +
     `<span class="tool-call__preview muted">${esc(toolPreview(t, args))}</span>` +
     `<span class="st-badge st-badge--icon ${cls}" data-tool-badge>${statusIcon(t.state)}${esc(labelOf())}</span><span class="tool-call__time muted small" hidden></span>` +
@@ -2362,7 +2373,7 @@ function patchToolPart(part, t, k) {
   if (wasOpen && !t.open) part._toolScroll = [...part.querySelectorAll(".tool-call__pre")].map((pre) => [pre.scrollTop, pre.scrollLeft]);
   details.dataset.tool = String(k); details.dataset.state = t.state;
   if (details.open !== !!t.open) details.open = !!t.open;
-  const name = find(".tool-call__name"); name.textContent = t.tool || t.name || "tool"; name.title = t.name || "";
+  const name = find(".tool-call__name"); name.textContent = toolDisplayName(t); name.title = t.name || "";
   const server = find(".tool-call__server"); server.hidden = !t.server; server.textContent = t.server || "";
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
   const preview = toolPreview(t, args), previewNode = find(".tool-call__preview");
@@ -2401,9 +2412,9 @@ function patchToolPart(part, t, k) {
   const sources = find(".tool-sources"), sourceKind = toolSourceKind(t), sourceMarkup = toolSourcesHtml(t, sourceKind);
   sources.hidden = !sourceMarkup; sources.dataset.sourceKind = sourceKind; sources.setAttribute("aria-label", toolSourceLabel(sourceKind));
   if (sources._sourceMarkup !== sourceMarkup) {sources.innerHTML = sourceMarkup; sources._sourceMarkup = sourceMarkup;}
-  const media = find(".tool-media"), lang = StrataI18n.lang;
-  if (media._images !== t.images || media._files !== t.files || media._lang !== lang) {
-    media.innerHTML = toolImages(t); media._images = t.images; media._files = t.files; media._lang = lang;
+  const media = find(".tool-media");
+  if (media._images !== t.images || media._files !== t.files) {
+    media.innerHTML = toolImages(t); media._images = t.images; media._files = t.files;
     hydrateToolImages(media);
   }
 }
@@ -2543,8 +2554,8 @@ function renderAnswerBubble(bubble, m, streaming, timeline = null, primaryThough
   };
   const markdownPart = (key, value) => {
     const part = add(key, () => {const node = document.createElement("div"); node.className = "answer-part"; return node;});
-    const changed = part._text !== value || part._math !== settings.math || part._lang !== StrataI18n.lang;
-    if (changed) {part.innerHTML = answerMarkdown(value); part._text = value; part._math = settings.math; part._lang = StrataI18n.lang;}
+    const changed = part._text !== value || part._math !== settings.math;
+    if (changed) {part.innerHTML = answerMarkdown(value); part._text = value; part._math = settings.math;}
     if (changed || part._streaming !== streaming) {
       part._streaming = streaming;
       if (typeof StrataSyntax !== "undefined") StrataSyntax.hydrate(part, !!streaming);
@@ -3401,11 +3412,7 @@ async function generateReply(targetChat = chat) {
     for (const call of requested) {
       let args = {};
       try { args = StrataLocalTools.parseCall(call); } catch (_) { /* The bounded executor returns the argument error. */ }
-      onTool(m, {event: "call", id: call.id, name: call.name, tool: call.name === "web_search"
-        ? tr("localTools.search", "Web search") : call.name === "run_python" ? tr("localTools.python", "Python")
-        : call.name === "read_webpage" ? tr("localTools.webpage", "Read webpage")
-        : call.name === "get_current_time" ? tr("localTools.clock", "Current time")
-        : call.name === "calculate" ? tr("localTools.calculate", "Calculator") : call.name,
+      onTool(m, {event: "call", id: call.id, name: call.name, tool: toolDisplayName({local: true, name: call.name}),
         server: "TinyStrata", arguments: args, round: localRound});
     }
     paint();
@@ -3482,10 +3489,10 @@ $("new-btn").onclick = startChat;
 $("export-btn").onclick = () => {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
   const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
-    `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
+    `<details><summary>ツール ${t.server ? `${t.server} / ` : ""}${toolDisplayName(t)}${t.ok ? "" : "（エラー）"}</summary>\n\n` +
     `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
-  const md = messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n` :
-    `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
+  const md = messages.map((m) => m.role === "user" ? `## あなた\n\n${m.text}\n` :
+    `## ${health.model}\n\n${m.reasoning ? `<details><summary>思考</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
   a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
@@ -3595,7 +3602,7 @@ function openDrawer(open) {
   if (open) {
     $("drawer").dataset.model = runtimeModelId();
     const id = runtimeModelId();
-    $("drawer-model-name").textContent = StrataModelLibrary.describe(id, StrataI18n.lang)?.name || modelNames[id] || id;
+    $("drawer-model-name").textContent = StrataModelLibrary.describe(id)?.name || modelNames[id] || id;
     $("drawer").querySelector(".st-drawer__body").scrollTop = 0;
     loadDrawer();
     loadShared();
@@ -3862,7 +3869,6 @@ for (const [i, button] of settingsTabs.entries()) {
 function openSettings(section = "general") {
   if (settingsDialog.open) return;
   previewBaseTheme = themeMode;
-  $("lang").value = StrataI18n.lang;
   $("api-key").value = apiKey;
   $("settings-error").textContent = "";
   $("s-math").setAttribute("aria-checked", String(!!settings.math));
@@ -3913,12 +3919,6 @@ $("settings-apply").onclick = async () => {
       $("settings-error").textContent = error.message;
       return;
     }
-    if ($("lang").value !== StrataI18n.lang && !await applyLanguageChoice()) {
-      body.inert = false;
-      selectSettingsTab($("settings-tab-general"));
-      $("settings-error").textContent = tr("settings.languageFailed", "Could not load the language");
-      return;
-    }
     const prev = settings;
     const locked = !!busy || !!resourceOperation || !!panel;
     settings = {...prev, show: checked("s-show"), math: checked("s-math"), mcp: checked("s-mcp"),
@@ -3952,59 +3952,26 @@ $("settings-apply").onclick = async () => {
   }
 };
 
-// ------------------------------------------------------------------ language (serve/web/i18n.js)
-// A URL can preview a language, but an explicit choice supersedes that preview.
-const urlLang = new URLSearchParams(location.search).get("lang");
-let languageChangeEpoch = 0;
-$("lang").innerHTML = StrataI18n.LANGUAGES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
-async function changeLanguage(code, persist = false) {
-  const epoch = ++languageChangeEpoch;
-  try {
-    await StrataI18n.setLanguage(code);
-    if (epoch !== languageChangeEpoch) return false;
-    if (persist) {
-      const saved = store.set("lang", StrataI18n.lang);
-      const url = new URL(location.href);
-      url.searchParams.delete("lang");
-      history.replaceState(null, "", url.pathname + url.search + url.hash);
-      if (!saved) toast("warn", tr("settings.languageUnsaved", "The language changed for this page, but could not be saved in this browser."));
-    }
-    return true;
-  } catch (e) {
-    if (epoch === languageChangeEpoch) {
-      toast("error", tr("settings.languageFailed", "Could not load the language"),
-        tr("settings.languageRetry", "Your current language was kept. Check the connection and try again."));
-    }
-    return false;
-  } finally {
-    if (epoch === languageChangeEpoch) $("lang").value = StrataI18n.lang;
-  }
-}
-function showLanguage() {
-  $("lang").value = StrataI18n.lang;
-  renderEmptyChat();
-  applyTheme();
-  renderMcp();
-  setSidebar(sidebarOpen, false);
-  syncThinkingControls();
-  outputs();
-  renderChat();
-  setBusy(!!busy);
-  renderModelDownload();
-  renderModelDelete();
-  renderLocalToolStatus();
-  if (lastMetrics) render(lastMetrics);
-}
-async function applyLanguageChoice() {
-  if (!await changeLanguage($("lang").value, true)) return false;
-  showLanguage();
-  return true;
-}
-
 // ------------------------------------------------------------------ start
 async function start() {
-  await changeLanguage(urlLang || store.get("lang", "ja"));
-  $("lang").value = StrataI18n.lang;
+  try {
+    await loadJapaneseMessages();
+  } catch (error) {
+    console.error(error);
+    const panel = document.createElement("section");
+    panel.className = "st-card startup-error";
+    const notice = document.createElement("p");
+    notice.setAttribute("role", "alert");
+    notice.textContent = "画面の表示に必要なデータを読み込めませんでした。";
+    const retry = document.createElement("button");
+    retry.className = "st-btn st-btn--primary";
+    retry.textContent = "再試行";
+    retry.onclick = () => location.reload();
+    panel.append(notice, retry);
+    document.body.replaceChildren(panel);
+    retry.focus();
+    return;
+  }
   applyTheme();
   renderEmptyChat();
   initChats();
