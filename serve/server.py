@@ -508,13 +508,14 @@ def owns_live_process(worker) -> bool:
     return proc is not None and proc.poll() is None
 
 
-def stop_native_process(proc, name: str, quit_wait: float, kill_wait: float, *, terminate_wait: float = 0):
+def stop_native_process(proc, name: str, quit_wait: float | None, kill_wait: float, *, terminate_wait: float = 0):
     def quit():
         proc.stdin.write("QUIT\n")
         proc.stdin.flush()
         proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown.
 
-    attempts = [(quit, quit_wait)]
+    # After a terminal protocol failure the engine may no longer read stdin.
+    attempts = [] if quit_wait is None else [(quit, quit_wait)]
     if terminate_wait:
         attempts.append((proc.terminate, terminate_wait))
     attempts.append((proc.kill, kill_wait))
@@ -940,7 +941,35 @@ EOS_IDS = {248044, 248046}   # <|endoftext|>, <|im_end|>: the engine's default -
 # The engine's own words for a verifier that cannot go on (its GPU waits were released, or an earlier window never
 # finished, #267): the process may stay alive and even print DONE, but it must not take another request.
 FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed out at layer ",
-                  "ERR verify: an earlier window never finished", "ERR verify batch: an earlier window never finished")
+                  "ERR verify: an earlier window never finished", "ERR verify batch: an earlier window never finished",
+                  "ERR verify: the GPU stopped waiting for ", "ERR session_run_token: the GPU stopped waiting for ")
+
+
+# Older engines report persistent device faults as ordinary ERR lines, then keep
+# reading commands. Match runtime diagnostics, never arbitrary text in a path.
+# See PolyStrata 3cfa27f44 and the native Qwen4 / Inkling2 fatal GPU protocol.
+_GPU_CONTEXT_FAULT = re.compile(
+    r"(?:^|:\s+)(?:an? )?(?:illegal memory access|illegal address|(?:unspecified )?launch failure|"
+    r"hardware exception|illegal instruction|misaligned address|uncorrectable ecc|"
+    r"(?:the )?(?:kernel )?launch timed out|device-side assert|device lost|(?:the )?context is destroyed|"
+    r"command buffer failed|sycl kernel or command failed|level_zero backend failed with error: 20)\b|"
+    r"(?:^|[\s(])(?:(?:hip|cuda)Error(?:IllegalAddress|LaunchFailure|LaunchTimeOut|Assert|MisalignedAddress|"
+    r"IllegalInstruction|ContextIsDestroyed|ECCUncorrectable)|(?:UR|ZE)_RESULT_ERROR_DEVICE_LOST)(?=$|[\s):,])", re.I)
+
+
+def fatal_gpu_error(line: str) -> bool:
+    if not line.startswith("ERR "):
+        return False
+    text = line[4:].strip().lower()
+    if text.startswith("fatal gpu error:"):
+        return True
+    if text.startswith(("cannot ", "bad ", "the file ", "the prompt ", "prompt ", "expected:",
+                        "unsupported model:", "invalid ")):
+        return False
+    if any(reason in text for reason in ("out of memory", "out_of_device_memory", "out_of_host_memory",
+                                         "invalid argument", "invalid_value", "bad_alloc")):
+        return False
+    return _GPU_CONTEXT_FAULT.search(text) is not None
 
 
 class StrataEngine:
@@ -1189,18 +1218,14 @@ class StrataEngine:
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
         slot_q = self.slot_q
         line = None
+        terminal = False
         for line in proc.stdout:
             # checked before batch routing: a fatal line is never a slot's own
-            if line.startswith(FATAL_PREFIXES):
-                # release_gpu_waits invalidates the verifier, even if the native
-                # process stays alive and prints DONE afterwards.
+            if line.startswith(FATAL_PREFIXES) or fatal_gpu_error(line):
+                terminal = True
                 if self.proc is proc:
-                    self.silent_note = "Unrecoverable native verification failure: " + line[4:].strip()
+                    self.silent_note = "GPU 処理を続行できません。" + native_error_summary(line[4:].strip())
                     self.ended = True
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
                 break                           # publish EOF, never the trailing DONE
             if line.startswith("INFO "):
                 # A growing KV cache borrows pages from the Expert cache. Keep
@@ -1227,6 +1252,22 @@ class StrataEngine:
         lines.put(None)
         for q in slot_q:
             q.put(None)
+        if terminal:
+            # Wake all waiters before reaping. Only touch the captured child:
+            # close()/restart() may already be handling its replacement.
+            if line.startswith("ERR fatal GPU error:"):
+                # Native Qwen4 and Inkling2 exit immediately. Preserve their
+                # diagnostic exit code, but never wait indefinitely for it.
+                try:
+                    proc.wait(timeout=0.5)
+                    return
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            try:
+                stop_native_process(proc, "TinyStrata", None, 20, terminate_wait=2)
+            except EngineStuck:
+                # Keep the handle. close() must confirm exit before a new start.
+                pass
 
     def death_note(self) -> str:
         """Explain what the current engine's exit status and diagnostics establish."""
@@ -2402,12 +2443,14 @@ class StrataEngine:
     def close(self):
         """End the engine process: QUIT first (the engine frees its memory itself - unpinning tens of GB can take
         a while). Verified sub-4-MiB HIP gets 60 s for QUIT; other paths get 20 s.
-        Terminate and kill each retain 20 s. Raises EngineStuck if all three fail."""
+        Skip QUIT if the protocol has ended. Terminate and kill each retain 20 s.
+        Raises EngineStuck if the child is still running."""
         proc = self.proc
         if proc is None:
             return
+        quit_wait = None if getattr(self, "ended", False) else engine_quit_wait(getattr(self, "info", None))
         self.ended = True
-        stop_native_process(proc, "TinyStrata", engine_quit_wait(getattr(self, "info", None)), 20, terminate_wait=20)
+        stop_native_process(proc, "TinyStrata", quit_wait, 20, terminate_wait=20)
         if self.pump is not None and self.pump.ident is not None:   # a restart can stop before starting it
             self.pump.join(timeout=2)
         try:
@@ -3899,6 +3942,8 @@ class Service:
                     self.status["queued"] -= 1
                 counted = False
                 self.ensure_loaded(retry_vision=retry_vision)
+                # A cold load can outlast the idle timeout. Start the interval before releasing the FIFO.
+                self.last_request_at = time.time()
         finally:
             if counted:
                 with self.status_lock:
@@ -4462,10 +4507,14 @@ class Service:
         if cancel is None:
             self.fifo.acquire()
         else:
-            while not self.fifo.acquire(timeout=0.25):
-                if cancel.is_set():
-                    raise ClientGone()
+            while not cancel.is_set():
+                if self.fifo.acquire(timeout=0.25):
+                    break
+            else:
+                raise ClientGone()
         try:
+            if cancel is not None and cancel.is_set():
+                raise ClientGone()
             yield
         finally:
             self.fifo.release()
@@ -5052,32 +5101,31 @@ class Service:
         try:
             # --batch: the engine runs several requests at once (StrataEngine.generate_batched orders them)
             turn = contextlib.ExitStack()
-            if not getattr(self.engine, "batch", 0):
+            try:
+                # Parallel requests only need the FIFO while restarting a stopped worker.
+                needs_turn = not par or not self.loaded() or self._vision_down()
                 # #1619: a request waiting for the single turn sends a keep-alive every QUEUE_BEAT_S, so a client with
                 # a stream idle timeout does not abort a healthy queued request (and its retry read the prompt again);
                 # a client that left while queued gives its place up instead of taking the turn only to cancel there
-                got = False
-                try:
-                    while not got:
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
-                        if got:
-                            turn.callback(self.fifo.release)
-                        elif cancel.is_set():
-                            break
-                        else:
-                            yield "ping", None
-                except BaseException:                    # the consumer closed us at a ping: no longer queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                    raise
-                if not got:                              # cancelled while queued
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                    if live_stats is not None:
-                        yield "stats", live_stats.snapshot(force=True, done=True)
-                    yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "reasoning_tokens": 0, "reasoning_recoveries": 0}
-                    return
+                while needs_turn and not cancel.is_set():
+                    if self.fifo.acquire(timeout=QUEUE_BEAT_S):
+                        turn.callback(self.fifo.release)
+                        break
+                    if not cancel.is_set():
+                        yield "ping", None
+            except BaseException:                    # the consumer closed us at a ping: no longer queued
+                with self.status_lock:
+                    self.status["queued"] -= 1
+                raise
+            if cancel.is_set():                       # cancellation can race a successful acquire
+                turn.close()
+                with self.status_lock:
+                    self.status["queued"] -= 1
+                if live_stats is not None:
+                    yield "stats", live_stats.snapshot(force=True, done=True)
+                yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
+                               "reasoning_tokens": 0, "reasoning_recoveries": 0}
+                return
             with turn:
                 try:
                     with self.status_lock:
@@ -5089,11 +5137,10 @@ class Service:
                     # waiting here for the fifo (an image encode) left it neither - and one on a
                     # loaded engine has nothing to start, so it does not wait for the fifo at all
                     try:
-                        if not par:
+                        if needs_turn:
                             self.ensure_loaded()
-                        elif not (self.loaded() and not self._vision_down()):
-                            with self.fifo:
-                                self.ensure_loaded()
+                            if par:
+                                turn.close()
                         # Recheck the engine's actual READY context after a reload
                         # before sending any ids to the native process.
                         if getattr(self.engine, "context_auto", False):

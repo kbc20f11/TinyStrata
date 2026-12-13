@@ -1036,7 +1036,339 @@ diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/na
 diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
 --- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-@@ -2101,6 +2101,10 @@ __device__ __forceinline__ void prompt_attn_wmma_body(const float* __restrict__
+@@ -1398,8 +1398,331 @@
+     }
+ }
+
++#if !defined(__HIPCC__)
++// Strata #9540, adapted for q4_lite. Transpose K * Q and V * P so all eight
++// query heads fill the short dimension of m16n8k32. Keep i8v3's signed high
++// and middle bytes, unsigned low byte, 127 scaling, and FP32 reduction order.
++// Transposed MMA for the unsigned low byte of Q or P.
++__device__ __forceinline__ void imma16832_su(int* c, const uint32_t* a, const uint32_t* b) {
++#if !STRATA_PA_SM80
++    __trap();
++#else
++    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
++                 "{%0,%1,%2,%3};\n"
++                 : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
++                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
++#endif
++}
++struct Smem3Tr {
++    int8_t kv[4][2][CH2][64];   // 16,384 B
++    float sc[4][2][CH2];        //  1,024 B
++    float part[4][8][36];       //  4,608 B (0-bank-conflict STS.32 & float4 LDS.128)
++    float p[8][48];             //  1,536 B (0-bank-conflict float4 STS.128 & LDS.128)
++    float alpha[8];             //     32 B
++    float lsum[8];              //     32 B
++    float mrow[8];              //     32 B
++};
++
++__global__ void __launch_bounds__(THREADS, 4) prompt_attn_i8v3_tr_kernel(
++    const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
++    int n_kv_heads, int page_size, float scale_log2, float* __restrict__ attn, int cap) {
++#if STRATA_PA_SM80
++    if constexpr (G != 8 || HD != 256) {
++        return;
++    } else {
++        extern __shared__ __align__(16) unsigned char smem_raw[];
++        Smem3Tr& S = *reinterpret_cast<Smem3Tr*>(smem_raw);
++        const int qi = (int) blockIdx.x;
++        const int kvh = (int) blockIdx.y;
++        const int n_head = n_kv_heads * G;
++        q += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
++        attn += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
++        ids += (size_t) qi * cap;
++        const int n = __ldg(steps + (size_t) qi * kStepCount + kStepWidth);
++        const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
++        const int gid = lane >> 2, tig = lane & 3;
++        const int dim0 = warp * 64;
++        if (t < 8) { S.mrow[t] = -INFINITY; S.lsum[t] = 0.0f; S.alpha[t] = 0.0f; }
++
++        // Q: head gid, warp's 64 dims -> B fragments of m16n8k32 for 2 k-steps (3 parts: s8, s8, u8)
++        uint32_t qa[3][2][2];
++        float qinv;
++        {
++            float x[2][2][4];
++            float mx = 0.0f;
++#pragma unroll
++            for (int ks = 0; ks < 2; ++ks)
++#pragma unroll
++                for (int kh = 0; kh < 2; ++kh) {
++                    const float4 v = *reinterpret_cast<const float4*>(q + (size_t) gid * HD + dim0 + ks * 32 + kh * 16 + tig * 4);
++                    x[ks][kh][0] = v.x; x[ks][kh][1] = v.y; x[ks][kh][2] = v.z; x[ks][kh][3] = v.w;
++                    mx = fmaxf(mx, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
++                }
++#pragma unroll
++            for (int o = 1; o < 4; o <<= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++            const float up = mx > 0.0f ? 127.0f / mx : 0.0f;
++            qinv = mx * (1.0f / 127.0f);
++#pragma unroll
++            for (int ks = 0; ks < 2; ++ks)
++#pragma unroll
++                for (int kh = 0; kh < 2; ++kh) {
++                    int hh[4], ll[4], mm[4];
++#pragma unroll
++                    for (int e = 0; e < 4; ++e) split3(x[ks][kh][e] * up, hh[e], ll[e], mm[e]);
++                    qa[0][ks][kh] = pack4(hh[0], hh[1], hh[2], hh[3]);
++                    qa[1][ks][kh] = pack4(ll[0], ll[1], ll[2], ll[3]);
++                    qa[2][ks][kh] = pack4(mm[0], mm[1], mm[2], mm[3]);
++                }
++        }
++        const float qinv_0 = __shfl_sync(0xffffffffu, qinv, (2 * tig) * 4);
++        const float qinv_1 = __shfl_sync(0xffffffffu, qinv, (2 * tig + 1) * 4);
++
++        const int n_chunks = (n + CH2 - 1) / CH2;
++        const bool pow2_pg = (page_size & (page_size - 1)) == 0;
++        const int pg_shift = __ffs(page_size) - 1;
++        const int pg_mask = page_size - 1;
++        auto cell_of = [&](int c) -> int { return c < n ? __ldg(ids + c) : -1; };
++        auto row_of = [&](int cell) -> int32_t {
++            if (cell < 0) return -1;
++            const int pg_idx = pow2_pg ? (cell >> pg_shift) : (int) ((unsigned) cell / (unsigned) page_size);
++            const int pg_off = pow2_pg ? (cell & pg_mask) : (int) ((unsigned) cell % (unsigned) page_size);
++            const int page = __ldg(p.page_table + pg_idx);
++            return page >= 0 ? (int32_t) ((page * n_kv_heads + kvh) * page_size + pg_off) : -1;
++        };
++        auto issue_kv = [&](int32_t r, int kv, uint16_t& sc_pend) {
++            const int8_t* pool = kv == 0 ? p.k_q : p.v_q;
++#pragma unroll
++            for (int j = 0; j < 4; ++j) {
++                const int idx = lane + 32 * j, cell = idx >> 2, pc = idx & 3;
++                const int32_t rr = __shfl_sync(0xffffffffu, r, cell);
++                const bool ok = rr >= 0;
++                const size_t off = ok ? (size_t) (uint32_t) rr * HD + dim0 + pc * 16 : 0;
++                cp_async16(&S.kv[warp][kv][0][0] + swz(cell, pc * 16), pool + off, ok);
++            }
++            const uint16_t* sc = kv == 0 ? p.k_scale : p.v_scale;
++            sc_pend = r >= 0 ? __ldg(sc + (size_t) (uint32_t) r * (HD / KV_Q8_GROUP) + warp) : (uint16_t) 0;
++        };
++
++        uint16_t ksc_pend = 0, vsc_pend = 0;
++        int32_t r_nxt = row_of(cell_of(lane));   // chunk 0
++        issue_kv(r_nxt, 0, ksc_pend);
++        cp_async_commit();
++        issue_kv(r_nxt, 1, vsc_pend);
++        cp_async_commit();
++        r_nxt = row_of(cell_of(CH2 + lane));     // chunk 1
++        int cell_nn = cell_of(2 * CH2 + lane);   // chunk 2
++        __syncthreads();
++
++        float acc[4][4];
++#pragma unroll
++        for (int mt = 0; mt < 4; ++mt) acc[mt][0] = acc[mt][1] = acc[mt][2] = acc[mt][3] = 0.0f;
++        const int8_t* K = &S.kv[warp][0][0][0];
++        const int8_t* V = &S.kv[warp][1][0][0];
++
++        for (int ci = 0; ci < n_chunks; ++ci) {
++            const int c0 = ci * CH2;
++            const bool more = ci + 1 < n_chunks;
++            cp_async_wait1();   // K(ci) is in (pending: V(ci))
++            S.sc[warp][0][lane] = __half2float(__ushort_as_half(ksc_pend));
++            __syncwarp();
++            // Transposed K * Q^T: A = K[16,32] (2 m-tiles) x B = Q[8,32] -> 12 native m16n8k32
++#pragma unroll
++            for (int mt = 0; mt < CH2 / 16; ++mt) {
++                int ch[4] = {0, 0, 0, 0}, cl[4] = {0, 0, 0, 0}, cm[4] = {0, 0, 0, 0};
++                const int c0_m = mt * 16 + gid;
++                const int c1_m = c0_m + 8;
++#pragma unroll
++                for (int ks = 0; ks < 2; ++ks) {
++                    uint32_t a[4];
++                    a[0] = *reinterpret_cast<const uint32_t*>(K + swz(c0_m, ks * 32 + tig * 4));
++                    a[1] = *reinterpret_cast<const uint32_t*>(K + swz(c1_m, ks * 32 + tig * 4));
++                    a[2] = *reinterpret_cast<const uint32_t*>(K + swz(c0_m, ks * 32 + 16 + tig * 4));
++                    a[3] = *reinterpret_cast<const uint32_t*>(K + swz(c1_m, ks * 32 + 16 + tig * 4));
++                    imma16832(ch, a, qa[0][ks]);
++                    imma16832(cl, a, qa[1][ks]);
++                    imma16832_su(cm, a, qa[2][ks]);
++                }
++                const float sc0 = S.sc[warp][0][c0_m];
++                const float sc1 = S.sc[warp][0][c1_m];
++                const int h0 = 2 * tig, h1 = h0 + 1;
++                S.part[warp][h0][c0_m] = join3(ch[0], cl[0], cm[0]) * qinv_0 * sc0;
++                S.part[warp][h1][c0_m] = join3(ch[1], cl[1], cm[1]) * qinv_1 * sc0;
++                S.part[warp][h0][c1_m] = join3(ch[2], cl[2], cm[2]) * qinv_0 * sc1;
++                S.part[warp][h1][c1_m] = join3(ch[3], cl[3], cm[3]) * qinv_1 * sc1;
++            }
++            __syncwarp();   // every lane has read K(ci) and its scales
++            if (more) issue_kv(r_nxt, 0, ksc_pend);
++            cp_async_commit();
++            __syncthreads();
++            // Online softmax over the four groups' sum (fixed order): rows 0..7, 8 threads/row, float4 LDS/STS
++            if (t < 64) {
++                const int r = t >> 3, sub = t & 7, cb = sub * 4;
++                const float4 p0 = *reinterpret_cast<const float4*>(&S.part[0][r][cb]);
++                const float4 p1 = *reinterpret_cast<const float4*>(&S.part[1][r][cb]);
++                const float4 p2 = *reinterpret_cast<const float4*>(&S.part[2][r][cb]);
++                const float4 p3 = *reinterpret_cast<const float4*>(&S.part[3][r][cb]);
++                float x[4];
++                x[0] = c0 + cb + 0 < n ? (((p0.x + p1.x) + p2.x) + p3.x) * scale_log2 : -INFINITY;
++                x[1] = c0 + cb + 1 < n ? (((p0.y + p1.y) + p2.y) + p3.y) * scale_log2 : -INFINITY;
++                x[2] = c0 + cb + 2 < n ? (((p0.z + p1.z) + p2.z) + p3.z) * scale_log2 : -INFINITY;
++                x[3] = c0 + cb + 3 < n ? (((p0.w + p1.w) + p2.w) + p3.w) * scale_log2 : -INFINITY;
++                float mx = fmaxf(fmaxf(x[0], x[1]), fmaxf(x[2], x[3]));
++#pragma unroll
++                for (int o = 1; o < 8; o <<= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++                const float m_old = S.mrow[r];
++                const float m_new = fmaxf(m_old, mx);
++                const float e0 = x[0] == -INFINITY ? 0.0f : exp2f(x[0] - m_new);
++                const float e1 = x[1] == -INFINITY ? 0.0f : exp2f(x[1] - m_new);
++                const float e2 = x[2] == -INFINITY ? 0.0f : exp2f(x[2] - m_new);
++                const float e3 = x[3] == -INFINITY ? 0.0f : exp2f(x[3] - m_new);
++                *reinterpret_cast<float4*>(&S.p[r][cb]) = make_float4(e0, e1, e2, e3);
++                float sum = ((e0 + e1) + e2) + e3;
++#pragma unroll
++                for (int o = 1; o < 8; o <<= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
++                if (sub == 0) {
++                    const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
++                    S.alpha[r] = a;
++                    S.lsum[r] = fmaf(S.lsum[r], a, sum);
++                    S.mrow[r] = m_new;
++                }
++            }
++            __syncthreads();
++            cp_async_wait1();   // V(ci) is in (pending: K(ci + 1))
++            S.sc[warp][1][lane] = __half2float(__ushort_as_half(vsc_pend));
++            __syncwarp();
++            // Transposed V^T * P^T: A = V^T[16,32] (4 m-tiles covering 64 dims) x B = P^T[8,32] (i8v3 s8,s8,u8)
++            {
++                uint32_t pa[3][2];
++                float pinv;
++                {
++                    float a[2][4];
++                    float mx = 0.0f;
++#pragma unroll
++                    for (int kh = 0; kh < 2; ++kh) {
++                        const int cb = kh * 16 + tig * 4;
++                        const float4 pv = *reinterpret_cast<const float4*>(&S.p[gid][cb]);
++                        const float4 sv = *reinterpret_cast<const float4*>(&S.sc[warp][1][cb]);
++                        a[kh][0] = pv.x * sv.x;
++                        a[kh][1] = pv.y * sv.y;
++                        a[kh][2] = pv.z * sv.z;
++                        a[kh][3] = pv.w * sv.w;
++                        mx = fmaxf(mx, fmaxf(fmaxf(a[kh][0], a[kh][1]), fmaxf(a[kh][2], a[kh][3])));
++                    }
++#pragma unroll
++                    for (int o = 1; o < 4; o <<= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++                    const float up = mx > 0.0f ? 127.0f / mx : 0.0f;
++                    pinv = mx * (1.0f / 127.0f);
++#pragma unroll
++                    for (int kh = 0; kh < 2; ++kh) {
++                        int hh[4], ll[4], mm[4];
++#pragma unroll
++                        for (int e = 0; e < 4; ++e) split3(a[kh][e] * up, hh[e], ll[e], mm[e]);
++                        pa[0][kh] = pack4(hh[0], hh[1], hh[2], hh[3]);
++                        pa[1][kh] = pack4(ll[0], ll[1], ll[2], ll[3]);
++                        pa[2][kh] = pack4(mm[0], mm[1], mm[2], mm[3]);
++                    }
++                }
++                uint32_t bv[2][8];
++#pragma unroll
++                for (int kh = 0; kh < 2; ++kh) {
++                    uint32_t lo[4], hi[4];
++#pragma unroll
++                    for (int e = 0; e < 4; ++e) {
++                        const uint2 w = *reinterpret_cast<const uint2*>(V + swz(kh * 16 + tig * 4 + e, gid * 8));
++                        lo[e] = w.x;
++                        hi[e] = w.y;
++                    }
++                    tr4x4(lo[0], lo[1], lo[2], lo[3], &bv[kh][0]);
++                    tr4x4(hi[0], hi[1], hi[2], hi[3], &bv[kh][4]);
++                }
++                __syncwarp();   // every lane has read V(ci) and its scales
++                if (more) issue_kv(r_nxt, 1, vsc_pend);
++                cp_async_commit();
++                const float pinv_0 = __shfl_sync(0xffffffffu, pinv, (2 * tig) * 4);
++                const float pinv_1 = __shfl_sync(0xffffffffu, pinv, (2 * tig + 1) * 4);
++                const float a0 = S.alpha[2 * tig];
++                const float a1 = S.alpha[2 * tig + 1];
++#pragma unroll
++                for (int mt = 0; mt < 4; ++mt) {
++                    int ch[4] = {0, 0, 0, 0}, cl[4] = {0, 0, 0, 0}, cm[4] = {0, 0, 0, 0};
++                    const uint32_t va[4] = {bv[0][2 * mt], bv[0][2 * mt + 1], bv[1][2 * mt], bv[1][2 * mt + 1]};
++                    imma16832(ch, va, pa[0]);
++                    imma16832(cl, va, pa[1]);
++                    imma16832_su(cm, va, pa[2]);
++                    acc[mt][0] = fmaf(acc[mt][0], a0, join3(ch[0], cl[0], cm[0]) * pinv_0);
++                    acc[mt][1] = fmaf(acc[mt][1], a1, join3(ch[1], cl[1], cm[1]) * pinv_1);
++                    acc[mt][2] = fmaf(acc[mt][2], a0, join3(ch[2], cl[2], cm[2]) * pinv_0);
++                    acc[mt][3] = fmaf(acc[mt][3], a1, join3(ch[3], cl[3], cm[3]) * pinv_1);
++                }
++            }
++            r_nxt = row_of(cell_nn);
++            cell_nn = cell_of((ci + 3) * CH2 + lane);
++        }
++        __syncthreads();
++        const int h0 = 2 * tig, h1 = h0 + 1;
++        const float l0 = S.lsum[h0], l1 = S.lsum[h1];
++        const float i0 = l0 > 0.0f ? 1.0f / l0 : 0.0f;
++        const float i1 = l1 > 0.0f ? 1.0f / l1 : 0.0f;
++#pragma unroll
++        for (int mt = 0; mt < 4; ++mt) {
++            const int d0 = dim0 + gid * 8 + 2 * mt;
++            *reinterpret_cast<float2*>(attn + (size_t) h0 * HD + d0) = make_float2(acc[mt][0] * i0, acc[mt][2] * i0);
++            *reinterpret_cast<float2*>(attn + (size_t) h1 * HD + d0) = make_float2(acc[mt][1] * i1, acc[mt][3] * i1);
++        }
++    }
++#else
++    (void) q; (void) p; (void) ids; (void) steps; (void) n_kv_heads; (void) page_size; (void) scale_log2;
++    (void) attn; (void) cap;
++    __trap();
++#endif
++}
++
++bool launch_i8v3_tr(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
++                 const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
++    static bool attr[64] = {};
++    int dev = 0;
++    cudaGetDevice(&dev);
++    const int bytes = (int) sizeof(Smem3Tr);
++    if (dev < 0 || dev >= 64) return false;
++    if (!attr[dev]) {
++        if (cudaFuncSetAttribute(prompt_attn_i8v3_tr_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
++            cudaSuccess) {
++            cudaGetLastError();
++            return false;
++        }
++        // Prefer shared memory to fit four blocks per SM.
++        cudaFuncSetAttribute(prompt_attn_i8v3_tr_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
++        cudaGetLastError();
++        attr[dev] = true;
++        std::fprintf(stderr, "strata: QSA INT8 TR active (i8v3 arithmetic)\n");
++    }
++    const float scale_log2 = 1.4426950408889634f / sqrtf((float) HD);
++    for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
++        const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
++        prompt_attn_i8v3_tr_kernel<<<dim3((unsigned) nb, (unsigned) s.n_head_kv), THREADS, bytes, st>>>(
++            q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv,
++            (int) s.page_size, scale_log2, attn + q0 * s.n_head * HD, (int) cap);
++    }
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) {
++        std::fprintf(stderr, "qsa_prompt_attn_batch (v3 tr): %s\n", cudaGetErrorString(e));
++        std::exit(1);
++    }
++    return true;
++}
++#endif
++
+ bool launch_i8v3(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                  const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
++#if !defined(__HIPCC__)
++    if constexpr (G == 8 && HD == 256) {
++        static const bool transpose = [] {
++            const char* v = std::getenv("STRATA_PA_I8_TR");
++            return !v || v[0] != '0';
++        }();
++        if (transpose && launch_i8v3_tr(q, pools, ids, steps, cap, s, attn, n_q, st)) return true;
++    }
++#endif
+     static bool attr[64] = {};
+     int dev = 0;
+     cudaGetDevice(&dev);
+@@ -2101,6 +2424,10 @@
                  s = wmma_f16(qh[kk], b, s);
                  if constexpr (SPLIT) s = wmma_f16(ql[kk], b, s);
              }
@@ -1050,10 +1382,15 @@ diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cud
 diff --git a/engine/src/kernels/qsa_prompt_attn_parity.cpp b/engine/src/kernels/qsa_prompt_attn_parity.cpp
 --- a/engine/src/kernels/qsa_prompt_attn_parity.cpp
 +++ b/engine/src/kernels/qsa_prompt_attn_parity.cpp
-@@ -238,6 +238,12 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
+@@ -238,6 +238,17 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
          for (float x : nw) { uint32_t u; std::memcpy(&u, &x, 4); hh = (hh ^ u) * 1099511628211ull; }
          std::printf("NEWHASH %016llx\n", (unsigned long long) hh);
      }
++    if (!im.empty()) {
++        uint64_t hash = 1469598103934665603ull;
++        for (float x : im) { uint32_t u; std::memcpy(&u, &x, 4); hash = (hash ^ u) * 1099511628211ull; }
++        std::printf("IMMAHASH %016llx\n", (unsigned long long) hash);
++    }
 +    {   // a non-finite output fails every comparison below silently (NaN > x is false): count them first
 +        long long bad = 0;
 +        for (float x : nw) bad += !std::isfinite(x);
@@ -2445,3 +2782,46 @@ diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
          for (const auto& r : pin_ranges) pin_unregister((uint8_t*) base + r.first);
          release_alias_claims(alias_claims);
          release(mapping_base ? mapping_base : base, mapping_bytes ? mapping_bytes : capacity);
+diff --git a/engine/include/strata/core/conversation_cache.hpp b/engine/include/strata/core/conversation_cache.hpp
+--- a/engine/include/strata/core/conversation_cache.hpp
++++ b/engine/include/strata/core/conversation_cache.hpp
+@@ -635,8 +635,11 @@
+         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+         if (!make_room(n, held)) return false;
+-        entries_.push_back(std::move(image));
+-        serials_.push_back(next_serial_++);
++        // Strata #9486 (aktalascloud d2fb1b9e4c): publish both deques together, as in put_exchanged.
++        serials_.push_back(next_serial_);
++        try { entries_.push_back(std::move(image)); }
++        catch (...) { serials_.pop_back(); throw; }
++        ++next_serial_;
+         bytes_ += n;
+         return true;
+     }
+diff --git a/engine/src/ngram/ple_reader.cpp b/engine/src/ngram/ple_reader.cpp
+--- a/engine/src/ngram/ple_reader.cpp
++++ b/engine/src/ngram/ple_reader.cpp
+@@ -358,12 +358,13 @@
+     }
+     impl_->table_offset = table_offset;
+     impl_->n_rows = n_rows;
+-    impl_->max_inflight = max_inflight;
+     impl_->slab = (uint8_t*) DirectFile::alloc_aligned((size_t) max_inflight * 2 * PAGE);
+     if (impl_->slab == nullptr) { err = "PleReader: cannot allocate read buffers"; close(); return false; }
+     impl_->inflight.assign(max_inflight, Job{});
+     impl_->free_slots.clear();
+     for (uint32_t s = max_inflight; s-- > 0;) impl_->free_slots.push_back(s);
++    // Strata #9493 (Basalt edd09ff3f): close() drains only fully initialized slots.
++    impl_->max_inflight = max_inflight;
+     impl_->cache.init(cache_rows, row_bytes);
+     impl_->error.clear();
+     impl_->keep_us = 0;
+@@ -420,6 +421,7 @@
+     m.delayed.clear();
+     m.inflight.clear();
+     m.free_slots.clear();
++    m.max_inflight = 0;
+     m.cache.init(0);
+     m.threaded = false;
+     m.stop = false;

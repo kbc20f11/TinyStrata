@@ -8,7 +8,9 @@ json_schema is checked against its schema when the package is installed - withou
 JSON object, and the server says so once.
 """
 import json
+import re
 import threading
+from urllib.parse import unquote
 
 
 class StructuredOutputError(RuntimeError):
@@ -66,11 +68,25 @@ def _only_objects(node, root, refs=()):
     ref = node.get("$ref")
     if isinstance(ref, str) and ref.startswith("#") and ref not in refs:
         target = root
-        for part in ref[1:].split("/")[1:]:
-            part = part.replace("~1", "/").replace("~0", "~")
-            if not isinstance(target, dict) or part not in target:
+        # A local URI fragment is decoded before JSON Pointer token unescaping.
+        pointer = unquote(ref[1:], errors="strict")
+        if pointer and not pointer.startswith("/"):
+            return False
+        for part in pointer.split("/")[1:]:
+            if re.search(r"~(?![01])", part):
                 return False
-            target = target[part]
+            part = part.replace("~1", "/").replace("~0", "~")
+            if isinstance(target, list):
+                if not re.fullmatch(r"0|[1-9][0-9]*", part) or len(part) > len(str(len(target))):
+                    return False
+                index = int(part)
+                if index >= len(target):
+                    return False
+                target = target[index]
+            elif isinstance(target, dict) and part in target:
+                target = target[part]
+            else:
+                return False
         return _only_objects(target, root, refs + (ref,))
     for key in ("anyOf", "oneOf"):
         branches = node.get(key)
@@ -159,9 +175,11 @@ def _extract_json(text: str) -> str:
     if s.startswith("```"):
         first = s.find("\n")
         if first != -1:
-            end = s.find("```", first + 1)
-            if end != -1:
-                s = s[first + 1:end].strip()
+            # Backticks inside a JSON string are data, not the closing fence.
+            body = s[first + 1:]
+            end = re.search(r"^[ \t]*```", body, re.MULTILINE)
+            if end:
+                s = body[:end.start()].strip()
     start = s.find("{")
     if start == -1:
         return s

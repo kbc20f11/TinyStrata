@@ -1,5 +1,8 @@
-"""Malformed native diagnostics must not stop protocol delivery or EOF wakeups."""
+"""Native output, including diagnostics and terminal failures, reaches the right waiters."""
+import http.client
+import json
 import os
+import queue
 import struct
 import subprocess
 import sys
@@ -8,7 +11,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from serve import server
 
@@ -49,16 +52,33 @@ if mode.startswith("vision"):
         emit(b"OK 2 \xfe " + "画像".encode() + b"\n")
 else:
     emit(b"diagnostic before READY: \xff\n")
-    emit(b"INFO label=" + "日本語".encode() + (b" batch_slots=2" if mode == "slots" else b"") + b"\n")
+    emit(b"INFO label=" + "日本語".encode() + (b" batch_slots=2" if mode.startswith("slots") else b"") + b"\n")
     if mode == "inkling-memory":
         emit(b"INFO expert_slots=624 expert_total=3072 kv=k8v8\n")
         emit(b"INFO expert_cache_bytes=2822926912 expert_cache_mib=2692 "
              b"expert_cache_full_bytes=14035509248 expert_cache_full_mib=13385 kv_logical_bytes=2344353792 "
              b"kv_mapped_bytes=2344353792 kv_host_bytes=0 kv_committed_rows=131072 kv_grow=0\n")
     emit(b"READY 131072 stop\n" if mode == "inkling-memory" else b"READY 8192 stop\n")
-    for line in sys.stdin:
+    for index, line in enumerate(sys.stdin):
         if line.startswith("QUIT"):
             break
+        if mode == "faults":
+            errors = ["prompt exceeds context", "eval: out of memory", "cannot open /tmp/device lost/data",
+                      "router: an illegal memory access was encountered"]
+            emit(("ERR " + errors[index] + "\n").encode())
+            continue  # A damaged engine can keep accepting requests.
+        if mode == "reloaded":
+            if index == 1:
+                emit(b"T 65\nERR eval: hipErrorIllegalAddress\nDONE 1 3 1.0 2.0 stop\n")
+                continue
+            emit(b"T 79\nT 75\nDONE 2 3 1.0 2.0 stop 0 0 0 0 0 0 0 0.0 3 0\n")
+            continue
+        if mode.startswith("slots:"):
+            emit(("ERR " + mode.partition(":")[2] + "\nDONE 0 1 0 1 error\nBDONE 0 0 error 1\n").encode())
+            continue
+        if mode == "fatal-exit":
+            emit(b"ERR fatal GPU error: eval: lost context\n")
+            sys.exit(3)
         emit(b"T 101\n")
         emit(b"diagnostic between tokens: \xfe " + "日本語".encode() + b"\n")
         if mode == "inkling-memory":
@@ -70,6 +90,40 @@ else:
 
 
 class NativeExitDiagnosis(unittest.TestCase):
+    def test_sticky_device_errors_are_distinct_from_user_input_and_ordinary_refusals(self):
+        for message in ("ERR eval: an illegal memory access was encountered", "ERR eval: unspecified launch failure",
+                        "ERR cudaStreamSynchronize: device-side assert triggered", "ERR kernel: hipErrorLaunchFailure",
+                        "ERR level_zero backend failed with error: 20", "ERR eval: ZE_RESULT_ERROR_DEVICE_LOST",
+                        "ERR SYCL kernel or command failed", "ERR eval: uncorrectable ECC error encountered"):
+            with self.subTest(message=message):
+                self.assertTrue(server.fatal_gpu_error(message))
+        for message in ("ERR eval: invalid argument", "ERR SYCL kernel or command failed: out of memory",
+                        "ERR sycl kernel or command failed: UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY",
+                        "ERR level_zero backend failed with error: 201", "ERR cudaErrorMemoryAllocation",
+                        "ERR prompt mentions: device lost", "ERR invalid image: illegal memory access",
+                        "ERR cannot read D:/data/hipErrorIllegalAddress.txt", "ERR bad shm name: device lost",
+                        "ERR image: /tmp/ZE_RESULT_ERROR_DEVICE_LOST/model", "INFO eval: illegal address"):
+            with self.subTest(message=message):
+                self.assertFalse(server.fatal_gpu_error(message))
+
+    def test_failed_termination_keeps_ownership_and_blocks_replacement(self):
+        engine = object.__new__(server.StrataEngine)
+        proc = Mock(stdout=["ERR eval: device lost\n"])
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired("fixture", 2)
+        engine.proc, engine.pump = proc, None
+        engine.lines, engine.slot_q, engine.info = queue.Queue(), [], {}
+        engine._pump()
+        self.assertFalse(engine.alive())
+        self.assertIsNone(engine.lines.get_nowait())
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        with patch.object(server, "popen") as spawn, self.assertRaises(server.EngineStuck):
+            engine.restart(tries=1)
+        self.assertIs(engine.proc, proc)
+        proc.stdin.write.assert_not_called()
+        spawn.assert_not_called()
+
     def test_windows_exits_use_current_status_and_memory_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "engine.log"
@@ -209,6 +263,90 @@ class NativeStdoutDecode(unittest.TestCase):
         engine.pump.join(timeout=3)
         self.assertFalse(engine.pump.is_alive())
         self.assertFalse(engine.alive())
+
+    def test_only_a_fatal_gpu_error_restarts_the_worker_on_the_next_http_request(self):
+        engine = self.native("faults")
+        original = engine.proc
+        svc = server.Service(engine, server.ByteTokenizer(), server.ChatTemplate(server.ROOT / "serve/chat_template.jinja"))
+        api = server.Server(("127.0.0.1", 0), server.make_handler(svc))
+        thread = threading.Thread(target=api.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(api.server_close)
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(api.shutdown)
+
+        def request(stream=False):
+            body = {"messages": [{"role": "user", "content": "回答してください"}],
+                    "max_tokens": 8, "stream": stream, "chat_template_kwargs": {"enable_thinking": False}}
+            connection = http.client.HTTPConnection("127.0.0.1", api.server_port, timeout=8)
+            try:
+                connection.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+                response = connection.getresponse()
+                data = response.read()
+                return response.status, data.decode() if stream else json.loads(data)
+            finally:
+                connection.close()
+
+        with self.spawn("reloaded"):
+            for reason in ("prompt exceeds context", "out of memory", "cannot open"):
+                status, reply = request()
+                self.assertEqual(status, 400, reply)
+                self.assertIn(reason, reply["error"]["message"])
+                self.assertTrue(svc.loaded())
+                self.assertIs(engine.proc, original)
+            status, reply = request()
+            self.assertEqual(status, 503, reply)
+            self.assertFalse(svc.loaded())
+            self.assertEqual(len(self.processes), 1)
+            self.assertIn("illegal memory access", engine.death_note())
+            self.assertIsNotNone(original.wait(timeout=3))
+            status, reply = request()
+            self.assertEqual(status, 200, reply)
+            self.assertEqual(reply["choices"][0]["message"]["content"], "OK")
+            self.assertEqual(len(self.processes), 2)
+            self.assertTrue(svc.loaded())
+            self.assertIsNone(engine.last_err)
+            status, events = request(stream=True)
+            self.assertEqual(status, 200)  # SSE headers had already gone out.
+            self.assertIn('"server_error"', events)
+            self.assertTrue(events.rstrip().endswith("data: [DONE]"))
+            self.assertFalse(svc.loaded())
+            self.assertEqual(len(self.processes), 2)
+            status, reply = request()
+            self.assertEqual(status, 200, reply)
+            self.assertEqual(reply["choices"][0]["message"]["content"], "OK")
+            self.assertEqual(len(self.processes), 3)
+
+    def test_canonical_fatal_exit_is_engine_death_even_before_eof(self):
+        engine = self.native("fatal-exit")
+        with self.assertRaises(server.EngineDied):
+            list(engine.generate([1], 4, {}, threading.Event()))
+        self.assertIn("lost context", engine.death_note())
+        self.assertEqual(engine.proc.poll(), 3)
+        self.assertFalse(engine.alive())
+
+    def test_session_restore_reports_the_gpu_failure_and_releases_the_child(self):
+        engine = self.native("fatal-exit")
+        with self.assertRaises(server.EngineDied):
+            engine.session_file("restore", "session.bin")
+        self.assertFalse(engine.alive())
+        self.assertIn("lost context", engine.death_note())
+        self.assertIsNotNone(engine.proc.wait(timeout=3))
+
+    def test_fatal_error_wakes_all_slots_and_discards_trailing_done(self):
+        for failure in ("fatal GPU error: device fault", "expert upload: hipErrorIllegalAddress",
+                        "level_zero backend failed with error: 20 (UR_RESULT_ERROR_DEVICE_LOST)",
+                        "verify: the GPU stopped waiting for the plan for its GPU share",
+                        "verify batch: timed out at layer 2"):
+            with self.subTest(failure=failure):
+                engine = self.native("slots:" + failure)
+                engine._send("TEST")
+                for lines in [engine.lines, *engine.slot_q]:
+                    self.assertIsNone(lines.get(timeout=2))
+                engine.pump.join(timeout=3)
+                self.assertFalse(engine.pump.is_alive())
+                self.assertIsNotNone(engine.proc.poll())
+                self.assertIn(failure, engine.death_note())
 
     def test_replacement_and_valid_unicode_reach_queue_and_eof_releases_slots(self):
         engine = self.native("slots")
