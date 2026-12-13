@@ -166,43 +166,6 @@ class IntelRuntimeBundleTests(unittest.TestCase):
         self.assertEqual(valid.returncode, 0, valid.stderr)
         self.assert_installed_payload()
 
-    def resolve_setup_bundle(self, bundle):
-        self.catalog.write_text(json.dumps({"schema": 1, "backend": "sycl",
-                                           "availability": "published", "bundle": bundle}), encoding="utf-8")
-        status = self.root / "setup-status.txt"
-        if status.exists():
-            status.unlink()
-        command = ("function Invoke-WebRequest { param($Uri) "
-                   "if ($Uri -cne "
-                   "'https://raw.githubusercontent.com/kbc20f11/TinyStrata/refs/heads/main/cmake/intel-runtime-catalog.json') "
-                   "{ throw 'Unexpected catalog URL' }; "
-                   "[pscustomobject]@{StatusCode=200;Content=[IO.File]::ReadAllText(" + quote(self.catalog) + ")} }; "
-                   "& " + quote(ROOT / "installer/resolve-intel-runtime.ps1") + " -StatusFile " + quote(status))
-        return self.run_powershell(command), status
-
-    def test_online_setup_reads_the_current_intel_pin(self):
-        release = "https://github.com/kbc20f11/TinyStrata/releases/download/windows-beta/"
-        for identity in ("1111111", "2222222"):
-            name = f"TinyStrata-api-windows-x64-sycl-{identity}.zip"
-            bundle = {"url": release + name, "sha256": sha(identity.encode()),
-                      "bytes": 907232059, "unpacked_bytes": 2643264528}
-            with self.subTest(identity=identity):
-                result, status = self.resolve_setup_bundle(bundle)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(status.read_text(encoding="utf-8").splitlines(),
-                                 [name, bundle["url"], bundle["sha256"], "907232059", "2643264528"])
-
-    def test_online_setup_rejects_a_nonrelease_url_or_unverifiable_pin(self):
-        bundle = {"url": "https://github.com/kbc20f11/TinyStrata/releases/download/windows-beta/"
-                         "TinyStrata-api-windows-x64-sycl-1111111.zip",
-                  "sha256": "a" * 64, "bytes": 4, "unpacked_bytes": 8}
-        for changes in ({"url": bundle["url"].replace("github.com/", "example.org/")},
-                        {"sha256": "unknown"}, {"bytes": "4"}, {"unpacked_bytes": -1}):
-            with self.subTest(changes=changes):
-                result, status = self.resolve_setup_bundle({**bundle, **changes})
-                self.assertNotEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(status.exists())
-
 
 if __name__ == "__main__":
     unittest.main()

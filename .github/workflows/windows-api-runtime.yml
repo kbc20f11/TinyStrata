@@ -6,10 +6,22 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: Windows runtime candidate to prepare
+        description: 対象のランタイム（正式版は all）
         type: choice
         options: [cuda, hip, sycl, all]
-        default: cuda
+        default: all
+      version:
+        description: '正式版のタグ（例 v1.0.0.1）。空欄は候補の作成のみ'
+        type: string
+        required: false
+      publish:
+        description: '3社の検証後、新しい正式版を公開する（main・all・タグの指定が必要）'
+        type: boolean
+        default: false
+
+env:
+  TINYSTRATA_RELEASE_TAG: ${{ inputs.version || 'v1.0.0.0' }}
+  PYTHONDONTWRITEBYTECODE: '1'
 
 permissions:
   contents: read
@@ -36,6 +48,21 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Validate explicit Windows release request before building
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_REQUEST: ${{ inputs.publish }}
+          TARGET_BACKEND: ${{ inputs.backend }}
+          REQUESTED_TAG: ${{ inputs.version }}
+        run: |
+          if ($env:PUBLISH_REQUEST -eq 'true' -and ($env:TARGET_BACKEND -ne 'all' -or
+              $env:GITHUB_REF -ne 'refs/heads/main' -or -not $env:REQUESTED_TAG)) {
+            throw 'Publication requires main, all and an explicit release tag.'
+          }
+          if ($env:REQUESTED_TAG) { python scripts/windows-release.py preflight }
+
       - name: Check the CUDA build plan without installing the toolkit
         shell: powershell
         run: |
@@ -49,6 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_hip_runtime.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_windows_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python .\scripts\package-windows-ui.py --dry-run
 
       - name: Check the HIP and Intel distribution plans without downloads
@@ -57,19 +86,24 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'ts-optional'
           .\cmake\build-windows-hip.ps1 -DryRun -BuildDirectory (Join-Path $root 'build') -NativeDirectory (Join-Path $root 'hip') -Python (Get-Command python.exe).Source
-          .\cmake\stage-windows-intel-api.ps1 -DryRun -NativeDirectory (Join-Path $root 'sycl') -CacheDirectory (Join-Path $root 'cache')
+          $native = Join-Path $root 'sycl'
+          $stages = Join-Path $native 'intel-stages'
+          .\cmake\install-windows-sycl-sdk.ps1 -DryRun -CacheDirectory (Join-Path $root 'sdk')
+          .\cmake\build-windows-sycl.ps1 -DryRun -BuildDirectory (Join-Path $root 'intel-build') -StageDirectory $stages
+          .\cmake\stage-windows-intel-api.ps1 -DryRun -NativeDirectory $native -StageDirectory $stages
 
       - name: Parse the setup helper with Windows PowerShell
         shell: powershell
         run: |
           $tokens = $null
           $errors = $null
-          foreach ($script in @('.\installer\install-runtime.ps1', '.\installer\launch-ui.ps1', '.\scripts\build-windows-setup.ps1')) {
+          foreach ($script in @('.\installer\install-runtime.ps1', '.\scripts\build-native-ui.ps1', '.\scripts\build-windows-setup.ps1')) {
             $helper = (Resolve-Path -LiteralPath $script).Path
             [void][System.Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$errors)
             if ($errors) { throw ($errors | Out-String) }
           }
 
+  # Artifacts belong to one workflow run. Keep names stable when only failed jobs retry.
   candidate:
     name: Build and verify a release candidate
     if: github.event_name == 'workflow_dispatch' && (inputs.backend == 'cuda' || inputs.backend == 'all')
@@ -117,9 +151,10 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-api-cuda-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: windows-api-cuda-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/ts/candidate/*
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
           retention-days: 14
 
@@ -147,7 +182,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Build both RDNA 4 targets or verify the pinned B390 engines
+      - name: Build RDNA 4 or B390 engines from the same checkout
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'ts'
@@ -155,7 +190,10 @@ jobs:
           if ($env:TINYSTRATA_CI_BACKEND -eq 'hip') {
             .\cmake\build-windows-hip.ps1 -BuildDirectory (Join-Path $root 'build') -NativeDirectory $native -Python (Get-Command python.exe).Source -Parallel 2
           } else {
-            .\cmake\stage-windows-intel-api.ps1 -NativeDirectory $native -CacheDirectory (Join-Path $root 'downloads')
+            $stages = Join-Path $native 'intel-stages'
+            .\cmake\install-windows-sycl-sdk.ps1 -CacheDirectory (Join-Path $root 'sdk')
+            .\cmake\build-windows-sycl.ps1 -BuildDirectory (Join-Path $root 'build') -StageDirectory $stages -Parallel 2
+            .\cmake\stage-windows-intel-api.ps1 -NativeDirectory $native -StageDirectory $stages
           }
 
       - name: Package and verify the Windows API ZIP
@@ -164,6 +202,9 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ts'
           $out = Join-Path $root 'candidate'
           $backend = $env:TINYSTRATA_CI_BACKEND
+          # Stage the large native libraries on the same volume for hard links.
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
           $zipName = "TinyStrata-api-windows-x64-$backend-$($env:GITHUB_SHA.Substring(0, 12)).zip"
           $zip = Join-Path $out $zipName
           python .\scripts\package-windows-gpu-api.py --backend $backend --native-dir (Join-Path $root 'native') --output $zip
@@ -176,18 +217,19 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-api-${{ matrix.backend }}-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: windows-api-${{ matrix.backend }}-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/ts/candidate/*
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
           retention-days: 14
 
   setup:
-    name: Compile the combined Setup candidate
+    name: Build WebView2 and both Windows installers
     if: github.event_name == 'workflow_dispatch' && inputs.backend == 'all'
     needs: [candidate, gpu-candidate]
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         shell: powershell
@@ -196,19 +238,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-api-cuda-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: windows-api-cuda-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/setup/cuda
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-api-hip-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: windows-api-hip-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/setup/hip
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-api-sycl-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          name: windows-api-sycl-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/setup/sycl
 
       - name: Compile Setup with pinned candidate ZIPs
@@ -224,14 +270,37 @@ jobs:
           $parameters = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $tool + '"'
           $process = Start-Process -FilePath $installer -ArgumentList $parameters -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Inno Setup installer failed.' }
-          $cuda = (Get-ChildItem (Join-Path $root 'cuda') -Filter '*.zip').FullName
-          $hip = (Get-ChildItem (Join-Path $root 'hip') -Filter '*.zip').FullName
-          $intel = (Get-ChildItem (Join-Path $root 'sycl') -Filter '*.zip').FullName
-          .\scripts\build-windows-setup.ps1 -Compiler (Join-Path $tool 'ISCC.exe') -OutputDirectory (Join-Path $root 'candidate') -CudaPackage $cuda -HipPackage $hip -IntelPackage $intel -RequiredEngineCommit $env:GITHUB_SHA
+          .\tests\installer-windows-upgrade.ps1 -Compiler (Join-Path $tool 'ISCC.exe')
+          python scripts/windows-release.py assemble --folder $root --compiler (Join-Path $tool 'ISCC.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'The combined Windows release did not pass validation.' }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-api-setup-candidate-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/setup/candidate/TinyStrataSetup.exe
+          name: windows-release-${{ env.TINYSTRATA_RELEASE_TAG }}-${{ github.sha }}
+          path: ${{ runner.temp }}/setup/candidate/*
+          overwrite: true
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
+
+  publish:
+    name: Publish the verified Windows release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.version != '' && inputs.backend == 'all' && github.ref == 'refs/heads/main' && github.repository == 'kbc20f11/TinyStrata'
+    needs: setup
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release-${{ env.TINYSTRATA_RELEASE_TAG }}-${{ github.sha }}
+          path: ${{ runner.temp }}/verified
+      - name: Verify the draft inventory, publish and verify anonymous downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_WINDOWS_RELEASE: 'true'
+        run: python3 scripts/windows-release.py publish --folder "$RUNNER_TEMP/verified"

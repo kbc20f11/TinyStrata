@@ -16,10 +16,11 @@ $encoding = New-Object Text.UTF8Encoding($false)
 $runtimeLibraries = @('cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')
 $engineFiles = @('tinystrata.exe', 'tinystrata-gemma4.exe', 'tinystrata-lfm2.exe',
                  'tinystrata-inkling2.exe', 'tinystrata-vision.exe', 'strata_kq.dll')
-# The AVITO configuration and model store under runtime\.tinystrata are outside
+# The host configuration and model store under runtime\.tinystrata are outside
 # this list. Do not replace runtime as a whole.
 $backendDirectory = @{ cuda = 'build'; hip = 'build-hip'; sycl = 'intel-stages' }[$Backend]
 $payload = @('python', 'TinyStrata', "TinyStrata-work\$backendDirectory")
+if ($UiArchive) { $payload += 'TinyStrataNative.exe' }
 if ($Backend -eq 'cuda') {
     $payload += @($runtimeLibraries | ForEach-Object { "TinyStrata-work\runtime\$_" })
 }
@@ -69,7 +70,7 @@ function Expand-VerifiedArchive {
                 $components = $relative.Split('/')
                 if ($UiOverlay) {
                     $allowed = $relative -match '^TinyStrata/(ui|ui-packages)(/|$)' -or
-                        $relative -ieq 'TinyStrata/portable_ui.py'
+                        $relative -in @('TinyStrata/portable_ui.py', 'TinyStrataNative.exe')
                 } else {
                     $allowed = $relative -match "^(python|TinyStrata|TinyStrata-work/$backendDirectory)(/|$)" -or
                         ($Backend -eq 'cuda' -and $relative -match '^TinyStrata-work/runtime/[^/]+$' -and
@@ -193,7 +194,8 @@ function Start-ProbePython {
 
 function Confirm-UiPayload {
     param([string]$Root, [string]$Log)
-    foreach ($relative in @('TinyStrata\portable_ui.py', 'TinyStrata\ui\server.py',
+    foreach ($relative in @('TinyStrataNative.exe', 'TinyStrata\ui\native\desktop.py',
+            'TinyStrata\portable_ui.py', 'TinyStrata\ui\server.py',
             'TinyStrata\ui\web\index.html', 'TinyStrata\ui-packages\ddgs\__init__.py')) {
         if (-not [IO.File]::Exists((Join-Path $Root $relative))) {
             throw "The TinyStrata UI ZIP is missing $relative."
@@ -327,15 +329,15 @@ function Confirm-ModelFreeStartup {
 
 function Assert-InstallIdle {
     param([string]$Root)
-    $bundledApp = $null
-    if ($Root.EndsWith('\runtime\tinystrata', [StringComparison]::OrdinalIgnoreCase)) {
-        $bundledApp = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Root))) 'AVITO.exe'
+    $hostFolder = $null
+    if ($Root -match '^(?<host>.+)\\runtime\\(?:bundled\\)?tinystrata$') {
+        $hostFolder = $Matches['host']
     }
     foreach ($process in Get-CimInstance Win32_Process -Property ProcessId, ExecutablePath) {
         if ($process.ExecutablePath -and
             ($process.ExecutablePath.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase) -or
-             $process.ExecutablePath -eq $bundledApp)) {
-            throw 'TinyStrata or AVITO is using this folder. Close it and try again.'
+             ($hostFolder -and [IO.Path]::GetDirectoryName($process.ExecutablePath) -eq $hostFolder))) {
+            throw 'An application is using this folder. Close it and try again.'
         }
     }
 }

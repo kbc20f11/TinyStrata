@@ -2,7 +2,6 @@
 
 Only the sentence around a candidate is sent to the proofreader. Offsets always
 refer to the original answer, even when a previous sentence has been edited.
-The detection, writing and review prompts follow the AVITO c37b3c5 workflow.
 """
 from collections.abc import Iterable
 import difflib

@@ -37,8 +37,6 @@
 !/installer/TinyStrataSetup.iss
 !/installer/installed-runtime.iss
 !/installer/install-runtime.ps1
-!/installer/resolve-intel-runtime.ps1
-!/installer/launch-ui.ps1
 !/installer/start-api.cmd
 !/installer/portable_api.py
 !/installer/portable_hip.py
@@ -50,6 +48,7 @@
 !/scripts/package-windows-gpu-api.py
 !/scripts/package-windows-ui.py
 !/scripts/build-windows-setup.ps1
+!/scripts/windows-release.py
 !/scripts/build-native-ui.ps1
 !/scripts/check-model-addition.py
 !/assets/
@@ -71,6 +70,7 @@
 !/tests/test_parser_think_end_quotes.py
 !/tests/test_ui_startup.py
 !/tests/test_package_windows_api.py
+!/tests/test_windows_release.py
 !/tests/test_qwen4_managed.py
 !/tests/test_qwen4_model_lifecycle.py
 !/tests/test_proofread.py
@@ -233,6 +233,8 @@
 !/cmake/prepare_qwen4_mtp.py
 !/cmake/qwen4-requirements.txt
 !/cmake/build-windows-hip.ps1
+!/cmake/install-windows-sycl-sdk.ps1
+!/cmake/build-windows-sycl.ps1
 !/cmake/stage-windows-intel-api.ps1
 !/cmake/windows-api-hip.json
 !/cmake/windows-api-cuda.json

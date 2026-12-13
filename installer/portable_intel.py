@@ -64,18 +64,31 @@ def verify_intel_package(root: Path) -> None:
     """Recheck package data after extraction, without loading a driver or GPU."""
     record = _load_receipt(root)
     version = json.loads((root / "TinyStrata" / "VERSION.json").read_text(encoding="utf-8"))
-    if (record.get("api_revision") != version["revision"]
-            or record.get("native_source") != "pinned-intel-runtime-catalog"):
+    revision = version["revision"]
+    built = record.get("native_source") == "source-build"
+    if (record.get("api_revision") != revision or not re.fullmatch("[a-f0-9]{40}", revision)
+            or (not built and record.get("native_source") != "pinned-intel-runtime-catalog")
+            or (built and (record.get("revision") != revision or QWEN4_PROFILE not in record["profiles"]))):
         raise ValueError("The portable Intel receipt does not match the API source revision.")
     inspected = {}
     for family in available_families(root, record):
         entry, profile, stage = _runtime(root, family, record)
+        if built:
+            expected_stage = "b390-qwen36" if family in ("clover", "tiel") else profile
+            if (entry["stage"] != f"intel-stages/{expected_stage}" or entry.get("native_compile_commit") != revision
+                    or (entry["vision"] and entry.get("encoder_compile_commit") != revision)):
+                raise ValueError(f"Wrong Intel source build for {profile}.")
         if stage not in inspected:
             manifest_path = stage / ".tinystrata-intel-runtime.json"
             _check_sha256(manifest_path, entry["manifest_sha256"])
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if manifest.get("Backend") != "sycl" or manifest.get("State") != "staged":
                 raise ValueError(f"Invalid staged manifest for {profile}.")
+            if built and (manifest.get("native_compile_commit") != revision
+                          or manifest.get("staging_source_commit") != revision
+                          or (entry["vision"] and (manifest.get("encoder_compile_commit") != revision
+                              or manifest["VisionEncoder"].get("EncoderCompileCommit") != revision))):
+                raise ValueError(f"Intel manifest revision mismatch for {profile}.")
             inventory = {}
             for file in manifest["Files"]:
                 name = file["RelativePath"]

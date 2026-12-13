@@ -1,10 +1,11 @@
-"""Exercise the AVITO Windows ZIP layout without downloading a toolkit or weights."""
+"""Exercise the portable Windows ZIP layout without downloading a toolkit or weights."""
 
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,13 +91,101 @@ if ($env:TINYSTRATA_API_KEY -cne 'local-fixture' -or $env:STRATA_API_KEY -cne 'u
 
 
 class PortableIntelProfilesTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows PowerShell")
+    def test_intel_source_build_without_a_published_catalog(self):
+        revision = "a" * 40
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native = root / "TinyStrata-work"
+            stages = native / "intel-stages"
+            cmake = root / "cmake"
+            cmake.mkdir()
+            for filename in ("stage-windows-intel-api.ps1", "install-intel-runtime.ps1"):
+                shutil.copy2(packager.ROOT / "cmake" / filename, cmake)
+            plan = dict(packager.CUDA_BUILD_PLAN, qwen4_draft_vocab_sha256=hashlib.sha256(
+                b"qwen4-tools/draft_vocab.bin").hexdigest())
+            (cmake / "windows-api-cuda.json").write_text(json.dumps(plan))
+            hashes = {}
+            for stage in ("b390-qwen36", "b390-gemma4", "b390-lfm25", "b390-qwen4"):
+                directory = stages / stage
+                files = []
+                manifest = dict(Schema=1, Backend="sycl", State="staged", Experimental=True, ModelFamilies=[],
+                                ModelsIncluded=False, DriverIncluded=False, GlobalPathChanged=False, MklEnabled=True,
+                                DynamicRuntimeSeeds=[], VisionEnabled=stage != "b390-lfm25", Files=files,
+                                native_compile_commit=revision, staging_source_commit=revision)
+                names = ["tinystrata-intel.exe", "licenses/TinyStrata/LICENSE", "licenses/TinyStrata/NOTICE",
+                         "licenses/TinyStrata/third_party/ggml/LICENSE", "licenses/compiler/credist.txt",
+                         "licenses/TinyStrata/third_party/licenses/gufo.txt"]
+                if manifest["VisionEnabled"]:
+                    names.extend(["tinystrata-vision.exe", "licenses/TinyStrata/third_party/licenses/llama-vision.txt"])
+                    baseline = "3cf03257f219afbe7334045ff7c6a06ac68c627d"
+                    manifest.update(encoder_compile_commit=revision, VisionEncoder=dict(
+                        RelativePath="tinystrata-vision.exe", Backend="sycl", InputProtocol="enc-tabs",
+                        WarmupBeforeReady=True, LlamaCommit=baseline, BaselineLlamaCommit=baseline,
+                        EncoderCompileCommit=revision, EncoderSourceDirty=False, VisionSourcePatchHashes=["c" * 64]))
+                if stage == QWEN4_PROFILE:
+                    manifest["Qwen4Tools"] = True
+                    names.extend("qwen4-tools/" + n for n in plan["qwen4_tools"] + plan["intel_qwen4_extra_tools"])
+                    names.extend(["licenses/TinyStrata/strata-qwen4/LICENSE", "licenses/TinyStrata/strata-qwen4/ggml/LICENSE"])
+                for name in names:
+                    path = directory / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    data = (stage if name == "tinystrata-intel.exe" else name).encode()
+                    path.write_bytes(data)
+                    files.append(dict(RelativePath=name, Sha256=hashlib.sha256(data).hexdigest(), Bytes=len(data),
+                                      Component="tinystrata", RedistributionEvidence="test fixture"))
+                raw = json.dumps(manifest).encode()
+                (directory / ".tinystrata-intel-runtime.json").write_bytes(raw)
+                hashes[stage] = hashlib.sha256(raw).hexdigest()
+            command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                       "$ErrorActionPreference='Stop'; function git { $global:LASTEXITCODE=0; '" + revision + "' }; "
+                       r".\cmake\stage-windows-intel-api.ps1 -NativeDirectory .\TinyStrata-work "
+                       r"-StageDirectory .\TinyStrata-work\intel-stages"]
+            build = dict(schema=1, revision=revision, aot_target="intel_gpu_ptl_h", manifests=hashes)
+            for invalid in (dict(build, revision="b" * 40), dict(build, aot_target=""),
+                            dict(build, manifests={**hashes, QWEN4_PROFILE: "0" * 64})):
+                (stages / "build.json").write_text(json.dumps(invalid))
+                result = subprocess.run(command, cwd=root, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((native / "intel-build.json").exists())
+            (stages / "build.json").write_text(json.dumps(build))
+            subprocess.run(command, cwd=root, check=True, timeout=30)
+            output = root / "intel.zip"
+            base = gpu_packager.base
+            with (mock.patch.object(base, "source_version", return_value={"revision": revision}),
+                  mock.patch.object(base, "prepare_python"),
+                  mock.patch.object(gpu_packager, "QWEN4_TOOLS_PLAN", cmake / "windows-api-cuda.json")):
+                base.write_package(output, lambda target: gpu_packager.stage(target, native, "sycl", None))
+            extracted = root / "日本語 の展開先"
+            with zipfile.ZipFile(output) as archive:
+                archive.extractall(extracted)
+            app = extracted / "TinyStrata"
+            # The fixture omits its own embedded interpreter. When the test runner
+            # uses an isolated ._pth, explicitly import from this extracted app.
+            entry = ["portable_api.py"]
+            if sys.flags.isolated:
+                entry = ["-c", "import runpy, sys; sys.path.insert(0, '.'); "
+                         "runpy.run_path('portable_api.py', run_name='__main__')"]
+            subprocess.run([sys.executable, "-B", *entry, "--verify-package",
+                            "--expected-backend", "sycl"], cwd=app, check=True, timeout=30)
+            receipt = json.loads((app / "intel-build.json").read_text())
+            self.assertEqual(set(receipt["profiles"]), set(MODEL_PROFILES.values()))
+            receipt["profiles"][QWEN4_PROFILE]["native_compile_commit"] = "b" * 40
+            (app / "intel-build.json").write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "Wrong Intel source build"):
+                portable_intel.verify_intel_package(extracted)
+
     def test_intel_qwen4_does_not_download_bundle_or_require_cpu_server(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             native = root / "native"
-            (native / "intel-stages").mkdir(parents=True)
+            for stage_name in ("b390-qwen36", "b390-gemma4", "b390-lfm25", "b390-qwen4"):
+                folder = native / "intel-stages" / stage_name
+                folder.mkdir(parents=True)
+                (folder / "tinystrata-intel.exe").write_bytes(stage_name.encode())
+            (native / "intel-stages" / "build.json").write_text("{}")
             (native / "intel-build.json").write_text(json.dumps({
-                "backend": "sycl", "api_revision": "a" * 40,
+                "backend": "sycl", "api_revision": "a" * 40, "revision": "a" * 40, "native_source": "source-build",
                 "profiles": {QWEN4_PROFILE: {"stage": "intel-stages/b390-qwen4"}},
             }), encoding="utf-8")
             output = root / "intel.zip"
@@ -112,6 +201,8 @@ class PortableIntelProfilesTest(unittest.TestCase):
                 verify.assert_not_called()
             with zipfile.ZipFile(output) as archive:
                 self.assertFalse(any("/proofread-cpu/" in name for name in archive.namelist()))
+                self.assertNotIn("TinyStrata-work/intel-stages/build.json", archive.namelist())
+                self.assertEqual(len([n for n in archive.namelist() if n.endswith("/tinystrata-intel.exe")]), 4)
 
     def test_qwen4_requires_a_dedicated_receipt_entry(self):
         old = {profile: {} for profile in MODEL_PROFILES.values() if profile != QWEN4_PROFILE}
@@ -180,7 +271,7 @@ class ApiPackageTest(unittest.TestCase):
                              smoke=smoke, require_verified_native=verified, proofread_archive=self.cpu)
         return pip
 
-    def test_packages_api_and_all_native_engines_in_avito_layout(self):
+    def test_packages_api_and_all_native_engines_in_portable_layout(self):
         pip = self.build()
         guest_dependencies = pip.call_args.args[0]
         self.assertIn("win_amd64", guest_dependencies)

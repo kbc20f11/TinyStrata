@@ -41,7 +41,8 @@ begin
   if not FileExists(Base + 'python\python.exe') or not FileExists(Base + 'TinyStrata\run.py') then
     Exit;
   if Desktop then begin
-    if not FileExists(Base + 'launch-ui.ps1') or not FileExists(Base + 'TinyStrata\portable_ui.py') then
+    if not FileExists(Base + 'TinyStrata\portable_ui.py') or
+       not (FileExists(Base + 'TinyStrataNative.exe') or FileExists(Base + 'launch-ui.ps1')) then
       Exit;
   end else if not FileExists(Base + 'start-api.cmd') or FileExists(Base + 'TinyStrata\portable_ui.py') then
     Exit;
@@ -70,7 +71,8 @@ begin
     Arguments := Link.Arguments;
     if Desktop then begin
       Root := WorkingDir;
-      if (CompareText(Target, PowerShell) <> 0) or (CompareText(Arguments, UiLauncherArgs(Root, '')) <> 0) then
+      if not (((CompareText(Target, PowerShell) = 0) and (CompareText(Arguments, UiLauncherArgs(Root, '')) = 0)) or
+              ((CompareText(Target, AddBackslash(Root) + 'TinyStrataNative.exe') = 0) and (Arguments = ''))) then
         Exit;
     end else begin
       Root := ExtractFileDir(Target);

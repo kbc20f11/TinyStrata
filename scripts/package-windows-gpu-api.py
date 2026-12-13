@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,11 +18,20 @@ base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
 HIP_PLAN_FILE = base.ROOT / "cmake" / "windows-api-hip.json"
 HIP_PLAN = json.loads(HIP_PLAN_FILE.read_text(encoding="utf-8"))
+QWEN4_TOOLS_PLAN = base.ROOT / "cmake" / "windows-api-cuda.json"
 
 
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def link_or_copy(path, target):
+    """Avoid a second multi-GB copy of the Intel DLLs on the build runner."""
+    try:
+        os.link(path, target)
+    except OSError:
+        shutil.copy2(path, target)
 
 
 def verify_hip(native: Path, receipt: dict, revision: str) -> None:
@@ -49,7 +59,6 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None,
     for filename in ("portable_api.py", "portable_hip.py" if backend == "hip" else "portable_intel.py"):
         shutil.copy2(base.ROOT / "installer" / filename, source)
     work = root / "TinyStrata-work"
-    qwen4 = backend == "hip"
     if backend == "hip":
         verify_hip(native, receipt, version["revision"])
         build = work / "build-hip"
@@ -70,13 +79,16 @@ def stage(root: Path, native: Path, backend: str, embedded_python: Path | None,
         shutil.copy2(HIP_PLAN_FILE, source / "hip-runtime-assets.json")
         base.proofreader.stage(source / base.proofreader.DIRECTORY, proofread_archive)
     else:
-        if receipt.get("backend") != "sycl" or receipt.get("api_revision") != version["revision"]:
+        if (receipt.get("backend") != "sycl" or receipt.get("native_source") != "source-build"
+                or receipt.get("api_revision") != version["revision"] or receipt.get("revision") != version["revision"]
+                or "b390-qwen4" not in receipt["profiles"]):
             raise ValueError("Intel staging receipt does not match the API source revision")
-        shutil.copytree(native / "intel-stages", work / "intel-stages")
-        qwen4 = "b390-qwen4" in receipt["profiles"]
-        if qwen4:
-            shutil.copy2(base.ROOT / "cmake" / "windows-api-cuda.json", source / "qwen4-runtime-assets.json")
-    base.prepare_python(root / "python", embedded_python, qwen4=qwen4)
+        # Only include verified stage payloads. The builder's own build.json stays in CI.
+        for profile in ("b390-qwen36", "b390-gemma4", "b390-lfm25", "b390-qwen4"):
+            stage_path = Path("intel-stages") / profile
+            shutil.copytree(native / stage_path, work / stage_path, copy_function=link_or_copy)
+        shutil.copy2(QWEN4_TOOLS_PLAN, source / "qwen4-runtime-assets.json")
+    base.prepare_python(root / "python", embedded_python, qwen4=True)
 
 
 def verify_archive(archive: Path) -> None:

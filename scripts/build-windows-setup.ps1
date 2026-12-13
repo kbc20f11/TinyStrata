@@ -12,13 +12,20 @@ param(
     [string]$UiPackage,
     [string]$UiUrl,
     [ValidatePattern('^[a-f0-9]{7,40}$')][string]$RequiredEngineCommit,
-    [ValidatePattern('^\d+\.\d+\.\d+(?:(?:-beta)?\.\d+)?$')][string]$SetupVersion
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')][string]$SetupVersion = '1.0.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repository = Split-Path -Parent $PSScriptRoot
+
+$releaseRoot = "https://github.com/kbc20f11/TinyStrata/releases/download/v$SetupVersion/"
+foreach ($part in $SetupVersion.Split('.')) {
+    if ($part.Length -gt 5 -or [int]$part -gt 65535 -or [string][int]$part -cne $part) {
+        throw "Invalid Windows version: $SetupVersion"
+    }
+}
 
 function Read-ZipMetadata {
     param([IO.Compression.ZipArchive]$Archive, [string]$Name)
@@ -39,8 +46,7 @@ function Get-PackageDefines {
     if ($fileInfo.Name -notmatch "^TinyStrata-api-windows-x64-$Backend-[A-Za-z0-9.-]+\.zip$") {
         throw "Unexpected $Backend ZIP filename: $($fileInfo.Name)"
     }
-    if ($Url -and ($Url -notmatch '^https://github\.com/kbc20f11/TinyStrata/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or
-                   -not $Url.EndsWith('/' + $fileInfo.Name, [StringComparison]::Ordinal))) {
+    if ($Url -and $Url -cne ($releaseRoot + $fileInfo.Name)) {
         throw "Provide the TinyStrata release URL for $($fileInfo.Name)."
     }
 
@@ -60,6 +66,24 @@ function Get-PackageDefines {
                                 'proofread-cpu/NOTICE.txt','proofread-cpu/LICENSE-LLVM-OpenMP')) {
                 if (-not $archive.GetEntry("TinyStrata/$file")) {
                     throw "Rebuild the $Backend API ZIP with the Qwen4 CPU proofreader. Missing $file."
+                }
+            }
+        }
+        if ($Backend -eq 'sycl') {
+            $intel = Read-ZipMetadata $archive 'intel-build.json'
+            $version = Read-ZipMetadata $archive 'VERSION.json'
+            if ($intel.native_source -eq 'source-build') {
+                if ($intel.revision -cnotmatch '^[a-f0-9]{40}$' -or $intel.revision -cne $version.revision -or
+                    $intel.api_revision -cne $version.revision -or
+                    ($RequiredEngineCommit -and $intel.revision -cne $RequiredEngineCommit)) {
+                    throw 'The SYCL build must match the requested API revision.'
+                }
+            } else {
+                # Only the first stable release uses the already tested B390 build.
+                $known = '104b0ef46d53e2d84cdb20ce4d0d134ccaf4251c462d5acb86847b7b896b8227'
+                if ($SetupVersion -ne '1.0.0.0' -or $intel.native_source -ne 'pinned-intel-runtime-catalog' -or
+                    (Get-FileHash -LiteralPath $fileInfo.FullName -Algorithm SHA256).Hash -ne $known) {
+                    throw 'Unexpected prebuilt Intel runtime. Use a source build from the combined CI run.'
                 }
             }
         }
@@ -94,8 +118,7 @@ function Get-UiPackageDefines {
         throw "Unexpected UI ZIP filename: $($fileInfo.Name)"
     }
     $revisionPrefix = $Matches[1]
-    if ($UiUrl -cnotmatch '^https://github\.com/kbc20f11/TinyStrata/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or
-        -not $UiUrl.EndsWith('/' + $fileInfo.Name, [StringComparison]::Ordinal)) {
+    if ($UiUrl -cne ($releaseRoot + $fileInfo.Name)) {
         throw "Provide the TinyStrata release URL for $($fileInfo.Name)."
     }
 
@@ -111,7 +134,8 @@ function Get-UiPackageDefines {
         if ($LASTEXITCODE -ne 0 -or $package.revision -cne $installerRevision) {
             throw 'The desktop UI package source and the setup source must be from the same revision.'
         }
-        foreach ($file in @('TinyStrata/portable_ui.py', 'TinyStrata/ui/server.py', 'TinyStrata/ui/web/index.html',
+        foreach ($file in @('TinyStrataNative.exe', 'TinyStrata/ui/native/desktop.py',
+                             'TinyStrata/portable_ui.py', 'TinyStrata/ui/server.py', 'TinyStrata/ui/web/index.html',
                              'TinyStrata/ui-packages/ddgs/__init__.py')) {
             if (-not $archive.GetEntry($file)) { throw "The desktop UI ZIP is missing $file." }
         }
@@ -134,13 +158,8 @@ $defines = @(Get-PackageDefines '' $CudaPackage $CudaUrl 'cuda') +
            @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip') +
            @(Get-PackageDefines 'Intel' $IntelPackage $IntelUrl 'sycl') +
            @(Get-UiPackageDefines)
-if ($IntelUrl) { $defines += '/DIntelOnlineCatalog=1' }
-if ($SetupVersion) {
-    $version = $SetupVersion.Replace('-beta.', '.')
-    $fileVersion = if (($version -split '\.').Count -eq 3) { "$version.0" } else { $version }
-    $defines += "/DSetupVersion=$version"
-    $defines += "/DSetupFileVersion=$fileVersion"
-}
+$defines += "/DSetupVersion=$SetupVersion"
+$defines += "/DSetupFileVersion=$SetupVersion"
 $source = Join-Path $repository 'installer\TinyStrataSetup.iss'
 & $compilerPath "/O$output" @defines $source
 if ($LASTEXITCODE -ne 0) { throw "The TinyStrata Setup build failed ($LASTEXITCODE)." }

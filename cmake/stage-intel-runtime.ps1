@@ -19,6 +19,7 @@ param(
     [string]$VisionBuildReceipt,
     [string]$Qwen4ToolsDirectory,
     [string]$Qwen4LicenseDirectory,
+    [string]$LevelZeroImportLibrary,
     [switch]$PlanOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -138,7 +139,14 @@ function Get-IntelRuntimePlan {
           [string]$UmfRoot = 'C:\Program Files (x86)\Intel\oneAPI\umf\latest',
           [string]$SystemDirectory = [Environment]::SystemDirectory,
           [string]$VcRuntimeDirectory, [string]$VcRedistributionNotice, [string]$VisionEncoder, [string]$VisionBuildReceipt,
-          [string]$Qwen4ToolsDirectory, [string]$Qwen4LicenseDirectory)
+          [string]$Qwen4ToolsDirectory, [string]$Qwen4LicenseDirectory, [string]$LevelZeroImportLibrary)
+    # A driverless CI runner links the SDK import library. The actual loader
+    # remains an external prerequisite supplied by the user's Intel driver.
+    if ($LevelZeroImportLibrary -and
+        ([IO.Path]::GetFileName($LevelZeroImportLibrary) -ne 'ze_loader.lib' -or
+         -not (Test-Path -LiteralPath $LevelZeroImportLibrary -PathType Leaf))) {
+        throw 'Expected the Level Zero SDK import library ze_loader.lib.'
+    }
     $mkl = $null; $tbb = $null; $tcm = $null; $umf = $null
     $exe = (Get-Item -LiteralPath $ExecutablePath -ErrorAction Stop).FullName
     if ([bool]$Qwen4ToolsDirectory -ne [bool]$Qwen4LicenseDirectory -or ($Qwen4ToolsDirectory -and -not $VisionEncoder)) {
@@ -195,7 +203,7 @@ function Get-IntelRuntimePlan {
             $name = $matches[1]; $file = Join-Path $compiler ('bin\' + $name)
             # OCLOC/IGC and the graphics device driver belong to the installed
             # driver/build tools, never this app-local inference generation.
-            if ($name -match '^(igc|igdfcl|ocloc|ze_intel_gpu)') { continue }
+            if ($name -match '^(igc|igdfcl|ocloc|ze_intel_gpu)' -or $name -eq 'ze_loader.dll') { continue }
             if (Test-Path -LiteralPath $file -PathType Leaf) { $approved[$name] = [pscustomobject]@{ Path = $file; Component = 'compiler'; Evidence = 'compiler/credist.txt' } }
         }
     }
@@ -282,7 +290,8 @@ function Get-IntelRuntimePlan {
             }
             if ($approved.ContainsKey($dependency)) { $queue.Enqueue($approved[$dependency]); continue }
             $systemFile = Join-Path $SystemDirectory $dependency
-            if ($dependency -notmatch '^(api-ms-win-|ext-ms-win-)' -and -not (Test-Path -LiteralPath $systemFile -PathType Leaf)) { throw "Unresolved dependency (not an approved SDK file or system prerequisite): $dependency required by $($entry.Path)" }
+            $driverLoader = $dependency -eq 'ze_loader.dll' -and $LevelZeroImportLibrary
+            if (-not $driverLoader -and $dependency -notmatch '^(api-ms-win-|ext-ms-win-)' -and -not (Test-Path -LiteralPath $systemFile -PathType Leaf)) { throw "Unresolved dependency (not an approved SDK file or system prerequisite): $dependency required by $($entry.Path)" }
             $external[$dependency] = [pscustomobject]@{ Name = $dependency; Provider = 'Windows / installed graphics driver / Microsoft VC++ runtime'; Bundled = $false }
         }
     }
@@ -381,7 +390,7 @@ function Write-IntelRuntimeStage {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $plan = Get-IntelRuntimePlan -ExecutablePath $ExecutablePath -Destination $Destination -VisionEncoder $VisionEncoder -VisionBuildReceipt $VisionBuildReceipt -CompilerRoot $CompilerRoot -MklRoot $MklRoot -TbbRoot $TbbRoot -TcmRoot $TcmRoot -UmfRoot $UmfRoot -VcRuntimeDirectory $VcRuntimeDirectory -VcRedistributionNotice $VcRedistributionNotice -Qwen4ToolsDirectory $Qwen4ToolsDirectory -Qwen4LicenseDirectory $Qwen4LicenseDirectory
+    $plan = Get-IntelRuntimePlan -ExecutablePath $ExecutablePath -Destination $Destination -VisionEncoder $VisionEncoder -VisionBuildReceipt $VisionBuildReceipt -CompilerRoot $CompilerRoot -MklRoot $MklRoot -TbbRoot $TbbRoot -TcmRoot $TcmRoot -UmfRoot $UmfRoot -VcRuntimeDirectory $VcRuntimeDirectory -VcRedistributionNotice $VcRedistributionNotice -Qwen4ToolsDirectory $Qwen4ToolsDirectory -Qwen4LicenseDirectory $Qwen4LicenseDirectory -LevelZeroImportLibrary $LevelZeroImportLibrary
     if ($PlanOnly) { $plan | ConvertTo-Json -Depth 8 }
     else { Write-Output (Write-IntelRuntimeStage $plan) }
 }

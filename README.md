@@ -543,17 +543,13 @@ Windows のセットアップはエンジンと GPU ランタイムライブラ�
 
 ### Windows 配布版のビルドと更新
 
-専用のウィンドウでチャットを開く開発用ビルドについては、[WebView2 版のビルドと起動](ui/native/README.md) を参照してください。
+チャット版は WebView2 の専用ウィンドウで動作します。通常は `TinyStrataUISetup.exe` だけを実行してください。API だけを使う場合は `TinyStrataSetup.exe` を選びます。開発用の手順は [WebView2 版のビルドと起動](ui/native/README.md) にあります。
 
-[Windows API ランタイムのワークフロー](.github/workflows/windows-api-runtime.yml) は、push とプルリクエストのたびに配布手順を試行します。手動実行では、CUDA 版、AMD RDNA 4 版（`gfx1200`・`gfx1201`）のビルド、または固定した Intel Arc B390 用エンジンの梱包を選べます。`main` で `all` を選ぶと、3 種類のパッケージに対応するインストーラーの候補を 1 回の実行で作れます。
+[Windows 配布ワークフロー](.github/workflows/windows-api-runtime.yml) は、push とプルリクエストでは配布手順のドライランだけを行います。手動で `main` と `backend=all` を選ぶと、同じコミットから NVIDIA CUDA、AMD HIP、Intel SYCL の各エンジンとチャット版、2 種類のインストーラーをまとめて作ります。単一の GPU を選んだ場合は、その GPU 用の検証候補だけを作ります。
 
-CUDA 版では GPU 用のネイティブコードを確認し、日本語を含むパスからモデルなしで API を起動します。AMD 版と Intel 版では CI で ZIP の内容を確認し、導入時の起動確認には対応 GPU を使います。公開は別の作業です。対象 GPU で実モデルを使って検証し、公開する ZIP と検証した ZIP の SHA-256 が一致することを確認してください。
+正式版を公開する場合は、4 つの数字をドットで区切った未使用のタグ（例 `v1.0.0.1`）を指定し、`publish` を有効にします。既定では公開しません。公開前にファイルの構成、ビルド元と SHA-256 を照合し、公開後もダウンロードした内容を検証します。公開済みの正式版は残し、次の更新には新しいバージョンを使います。CI の検査に加え、対象 GPU での実モデル検証が必要です。
 
-[Inno Setup 用ビルドスクリプト](scripts/build-windows-setup.ps1) は、各 ZIP の SHA-256 とサイズを記録し、必要なソースのコミットを指定した場合は CUDA・AMD 版で照合します。CI で作る検証用インストーラーは手元の ZIP を使います。公開用にオンライン版をビルドするときは `-CudaUrl`、`-HipUrl`、`-IntelUrl` を指定します。
-
-**AVITO 同梱版の更新（CUDA）**　AVITO を終了し、API 版のインストーラーで既存の `runtime\tinystrata` を選択します。AMD 版と Intel 版は別フォルダーに導入してください。
-
-ZIP は組み込み Python、API、ネイティブエンジン、ランタイムライブラリを含み、AVITO 開発版の `runtime\bundled\tinystrata` と導入版の `runtime\tinystrata` に対応しています。ZIP で手動更新する場合は、同梱 API を停止してから、`model-files` を含む TinyStrata の状態保存フォルダーを残してランタイムを置き換えます。既定の保存先は同梱先の `TinyStrata-work\runtime\.tinystrata` です。パスに日本語を含む場合などには、AVITO 側で保存先を分けることもできます。
+配布 ZIP には Python、API、ネイティブエンジン、ランタイムライブラリが含まれます。更新時には使用中のアプリを終了し、現在のインストール先を指定してください。モデル、設定、履歴は引き継がれます。
 
 ## 謝辞
 

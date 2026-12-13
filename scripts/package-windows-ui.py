@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 
@@ -25,6 +26,7 @@ PRIMP_LICENSE = "third_party/licenses/primp-MIT.txt"
 REQUIRED_UI = ("ui/server.py", "ui/startup.py", "ui/native/desktop.py", "ui/web/index.html", "ui/web/startup.html",
                "ui/web/startup.css", "ui/web/startup.js", "ui/requirements.txt")
 REQUIRED_ARCHIVE = {
+    "TinyStrataNative.exe",
     "TinyStrata/portable_ui.py",
     "TinyStrata/ui/VERSION.json",
     "TinyStrata/ui-packages/ddgs/__init__.py",
@@ -35,8 +37,7 @@ REQUIRED_ARCHIVE = {
 
 def ui_files() -> list[str]:
     files = subprocess.check_output(["git", "ls-files", "-z", "--", "ui/"], cwd=base.ROOT).decode("utf-8")
-    # Keep the WebView2 launch script across UI upgrades. The optional host
-    # executable is built separately and shares this exact web application.
+    # Only ship the WebView2 worker from the native source tree.
     paths = [path for path in files.split("\0") if path and
              (not path.startswith("ui/native/") or path == "ui/native/desktop.py")]
     for path in (*REQUIRED_UI, LAUNCHER, PRIMP_LICENSE):
@@ -46,6 +47,11 @@ def ui_files() -> list[str]:
 
 
 def stage(root: Path, paths: list[str], version: dict[str, str]) -> None:
+    with tempfile.TemporaryDirectory(prefix="ts-webview2-") as temp:
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(base.ROOT / "scripts/build-native-ui.ps1"),
+                        "-OutputDirectory", temp, "-Test"], check=True)
+        shutil.copy2(Path(temp) / "TinyStrataNative.exe", root)
     source = root / "TinyStrata"
     for path in paths:
         destination = source / path
@@ -53,6 +59,8 @@ def stage(root: Path, paths: list[str], version: dict[str, str]) -> None:
         shutil.copy2(base.ROOT / path, destination)
     shutil.copy2(base.ROOT / LAUNCHER, source / "portable_ui.py")
 
+    base.stamp_product_version(source / "ui/web/app.js", r'const tinyStrataVersion = "v[0-9.]+"',
+                               'const tinyStrataVersion = "v')
     packages = source / "ui-packages"
     python_version = ".".join(base.PYTHON_VERSION.split(".")[:2])
     abi = "cp" + python_version.replace(".", "")
@@ -81,7 +89,7 @@ def verify_archive(path: Path) -> None:
         missing = REQUIRED_ARCHIVE - files
         if missing:
             raise ValueError(f"The UI ZIP is missing {', '.join(sorted(missing))}")
-        if any(name != "TinyStrata/portable_ui.py" and
+        if any(name not in {"TinyStrataNative.exe", "TinyStrata/portable_ui.py"} and
                not name.startswith(("TinyStrata/ui/", "TinyStrata/ui-packages/")) for name in files):
             raise ValueError("The UI ZIP includes files outside the desktop overlay")
         if damaged := archive.testzip():

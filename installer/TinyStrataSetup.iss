@@ -4,25 +4,25 @@
 #define KitName "TinyStrata API"
 #endif
 #ifndef SetupVersion
-#define SetupVersion "2026.12.3.6"
+#define SetupVersion "1.0.0.0"
 #endif
 #ifndef SetupFileVersion
-#define SetupFileVersion "2026.12.3.6"
+#define SetupFileVersion "1.0.0.0"
 #endif
 #ifndef RuntimeZip
-#define RuntimeZip "TinyStrata-api-windows-x64-cuda-beta-ac8199f.zip"
+#define RuntimeZip ""
 #endif
 #ifndef RuntimeUrl
-#define RuntimeUrl "https://github.com/kbc20f11/TinyStrata/releases/download/windows-api-cuda-beta-20261203/" + RuntimeZip
+#define RuntimeUrl ""
 #endif
 #ifndef RuntimeSha256
-#define RuntimeSha256 "138e4d3b62462d12002ed20747b5f5dfd55b221c8e15604a6bdc187e869d8fa0"
+#define RuntimeSha256 ""
 #endif
 #ifndef RuntimeBytes
-#define RuntimeBytes 691622199
+#define RuntimeBytes 0
 #endif
 #ifndef RuntimeUnpackedBytes
-#define RuntimeUnpackedBytes 1020928751
+#define RuntimeUnpackedBytes 0
 #endif
 #define HipSdkTemporaryBytes 3221225472
 
@@ -109,11 +109,10 @@ japanese.WelcomeLabel2=お使いのGPUに合ったランタイムをインスト
 #endif
 
 [CustomMessages]
-japanese.AvitoDestinationHint=インストール先を選んでください。AVITO同梱版を更新する場合は、AVITOの runtime\tinystrata を指定します。
 japanese.DetectedGpu=検出したGPU：%1
 japanese.RuntimeBackend=ランタイム：%1
-japanese.AvitoFolderRequired=AVITO\runtime\tinystrata など、AVITOのランタイムフォルダーを選んでください。
-japanese.AvitoCudaOnly=AVITO同梱版はNVIDIA CUDA向けです。%1のインストールには別のフォルダーを指定してください。
+japanese.BundleFolderRequired=同梱ランタイムのフォルダーを指定してください。
+japanese.BundleCudaOnly=同梱版はNVIDIA CUDA向けです。%1のインストールには別のフォルダーを指定してください。
 japanese.DownloadSummary=インストール時に必要なファイルをダウンロードします。
 japanese.DownloadSummarySize=インストール時に必要なファイルをダウンロードします（約%1 MB）。
 japanese.HipSdkDownload=必要に応じてAMDからHIPランタイム（約1.3 GB）もダウンロードします。
@@ -123,7 +122,6 @@ japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファ
 japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。対応GPUはNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390です。
 japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
 japanese.PackageUnavailable=このセットアップには%1のパッケージがありません。TinyStrataのリリースページから、お使いのGPUに合うセットアップとパッケージを入手してください。
-japanese.IntelCatalogError=現在のIntelパッケージを検証できませんでした。インターネット接続を確認するか、このセットアップに対応するZIPを /ZIP で指定してください。
 japanese.DiskSpaceRequired=インストール先のドライブに少なくとも %1 MB の空き容量を確保してください。
 japanese.DiskSpaceSummary=ランタイムのインストールに約 %1 MB の空き容量が必要です。
 japanese.HipDiskSpaceSummary=ランタイムと一時ファイルに約 %1 MB の空き容量が必要です。
@@ -150,9 +148,9 @@ japanese.UseUiSetup=チャット版の更新には TinyStrataUISetup.exe を使�
 japanese.SeparateFolder=インストール先に別のアプリ、異なるGPU用のランタイム、または別の種類のTinyStrataがあります。空のフォルダーを選んでください。
 japanese.RepairRequired=更新を完了できませんでした。元のセットアップをもう一度実行して修復してください。詳細はログを確認してください。%n%1
 #ifdef DesktopUi
-japanese.RuntimeBusy=スタートメニューからTinyStrataを終了して、更新をやり直してください。
+japanese.RuntimeBusy=TinyStrataのウィンドウを閉じてから、もう一度更新してください。
 #else
-japanese.RuntimeBusy=このフォルダを使用中のTinyStrataまたはAVITOを終了してから、更新してください。
+japanese.RuntimeBusy=このフォルダを使用中のアプリを終了してから、更新してください。
 #endif
 japanese.StartName=TinyStrata APIを起動
 japanese.StartBackendName=TinyStrata %1 APIを起動
@@ -164,11 +162,7 @@ japanese.StopUi=TinyStrataを終了
 
 [Files]
 Source: "install-runtime.ps1"; Flags: dontcopy
-#ifdef IntelOnlineCatalog
-Source: "resolve-intel-runtime.ps1"; Flags: dontcopy
-#endif
 #ifdef DesktopUi
-Source: "launch-ui.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ui\web\terminal-logo.ico"; DestDir: "{app}"; DestName: "tinystrata-ui.ico"; Flags: ignoreversion
 #else
 Source: "start-api.cmd"; DestDir: "{app}"; Flags: ignoreversion; Check: IsStandaloneInstall
@@ -184,9 +178,8 @@ Name: "desktopicon"; Description: "{cm:DesktopTask}"; Flags: unchecked; Check: I
 
 [Icons]
 #ifdef DesktopUi
-Name: "{group}\{code:GetUiStartName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStartLink
-Name: "{userdesktop}\{code:GetUiDesktopName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Tasks: desktopicon; Check: CanWriteUiDesktopLink
-Name: "{group}\{cm:StopUi}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:UiShortcutArgs|stop}"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Flags: runminimized; Check: CanWriteUiStopLink
+Name: "{group}\{code:GetUiStartName}"; Filename: "{app}\TinyStrataNative.exe"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Check: CanWriteUiStartLink
+Name: "{userdesktop}\{code:GetUiDesktopName}"; Filename: "{app}\TinyStrataNative.exe"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-ui.ico"; Tasks: desktopicon; Check: CanWriteUiDesktopLink
 #else
 Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiStartLink
 Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiDesktopLink
@@ -335,6 +328,9 @@ begin
     Link := Shell.CreateShortcut(Path);
     Result := (CompareText(Link.TargetPath, ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe')) = 0) and
       (CompareText(Link.Arguments, UiShortcutArgs(Mode)) = 0);
+    if (Mode = '') and not Result then
+      Result := (CompareText(Link.TargetPath, ExpandConstant('{app}\TinyStrataNative.exe')) = 0) and
+        (Link.Arguments = '');
   except
     Log('Could not verify shortcut ownership: ' + Path);
   end;
@@ -373,11 +369,6 @@ begin
   Result := CanWriteUiLink(ExpandConstant('{group}\{code:GetUiStartName}'), '');
 end;
 
-function CanWriteUiStopLink: Boolean;
-begin
-  Result := CanWriteUiLink(ExpandConstant('{group}\{cm:StopUi}'), 'stop');
-end;
-
 procedure RemoveOwnedUiShortcut(const Path, Mode: String);
 begin
   if IsOwnedUiShortcut(Path, Mode) then
@@ -405,7 +396,8 @@ begin
     if GetUiStartName('') = 'TinyStrata' then
       RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata チャット.lnk'), '');
   end;
-  if IsOwnedUiShortcut(ExpandConstant('{group}\{cm:StopUi}.lnk'), 'stop') then begin
+  if IsOwnedUiShortcut(ExpandConstant('{group}\{code:GetUiStartName}.lnk'), '') then begin
+    RemoveOwnedUiShortcut(ExpandConstant('{group}\{cm:StopUi}.lnk'), 'stop');
     RemoveOwnedUiShortcut(ExpandConstant('{group}\Stop TinyStrata.lnk'), 'stop');
     RemoveOwnedUiShortcut(ExpandConstant('{group}\Stop TinyStrata UI.lnk'), 'stop');
     RemoveOwnedUiShortcut(ExpandConstant('{group}\TinyStrata UIを終了.lnk'), 'stop');
@@ -428,12 +420,18 @@ begin
 end;
 #endif
 
+function IsHostAppFolder(const Root: String): Boolean;
+begin
+  Result := DirExists(AddBackslash(Root) + 'runtime\tinystrata') or
+    DirExists(AddBackslash(Root) + 'runtime\bundled\tinystrata');
+end;
+
 function IsStandaloneInstall: Boolean;
 var
   Target: String;
 begin
   Target := RemoveBackslashUnlessRoot(WizardDirValue);
-  Result := (ExpandConstant('{param:AVITO|0}') <> '1') and not IsBundledRuntimePath(Target);
+  Result := (ExpandConstant('{param:BUNDLED|0}') <> '1') and not IsBundledRuntimePath(Target);
 end;
 
 #ifndef DesktopUi
@@ -541,54 +539,6 @@ begin
   UpdateReadyAction;
 end;
 
-#ifdef IntelOnlineCatalog
-function ResolveOnlineIntelPackage: Boolean;
-var
-  Helper, StatusPath, Params: String;
-  StatusLines: TArrayOfString;
-  ExitCode: Integer;
-  Bytes, UnpackedBytes: Int64;
-begin
-  Result := False;
-  try
-    ExtractTemporaryFile('resolve-intel-runtime.ps1');
-    Helper := ExpandConstant('{tmp}\resolve-intel-runtime.ps1');
-    StatusPath := ExpandConstant('{tmp}\intel-catalog-status.txt');
-    DeleteFile(StatusPath);
-    Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + AddQuotes(Helper) +
-      ' -StatusFile ' + AddQuotes(StatusPath);
-    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
-      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
-      Log('Could not start the Intel catalog resolver: ' + SysErrorMessage(ExitCode));
-      Exit;
-    end;
-    if ExitCode <> 0 then begin
-      Log('The Intel catalog resolver exited with code ' + IntToStr(ExitCode));
-      Exit;
-    end;
-    if not LoadStringsFromFile(StatusPath, StatusLines) or (GetArrayLength(StatusLines) <> 5) then begin
-      Log('The Intel catalog resolver did not return a package descriptor.');
-      Exit;
-    end;
-    Bytes := StrToInt64Def(StatusLines[3], 0);
-    UnpackedBytes := StrToInt64Def(StatusLines[4], 0);
-    if (StatusLines[0] = '') or (StatusLines[1] = '') or (Length(StatusLines[2]) <> 64) or
-      (Bytes <= 0) or (UnpackedBytes <= 0) then begin
-      Log('The Intel catalog resolver returned an incomplete package descriptor.');
-      Exit;
-    end;
-    PackageZip := StatusLines[0];
-    PackageUrl := StatusLines[1];
-    PackageSha256 := StatusLines[2];
-    PackageBytes := Bytes;
-    PackageUnpackedBytes := UnpackedBytes;
-    Log('Selected approved Intel package: ' + PackageZip);
-    Result := True;
-  except
-    Log('Could not read the approved Intel package: ' + GetExceptionMessage);
-  end;
-end;
-#endif
 
 procedure InitializeWizard;
 var
@@ -597,16 +547,6 @@ var
 begin
   ConfigureBackend;
   SelectedZip := ExpandConstant('{param:ZIP|}');
-#ifdef IntelOnlineCatalog
-  if (Backend = 'sycl') and (BackendError = '') and (SelectedZip = '') then begin
-    if not ResolveOnlineIntelPackage then
-      BackendError := CustomMessage('IntelCatalogError');
-  end;
-#endif
-#ifndef DesktopUi
-  if Backend = 'cuda' then
-    WizardForm.SelectDirBrowseLabel.Caption := CustomMessage('AvitoDestinationHint');
-#endif
   NeededBytes := PackageUnpackedBytes;
 #ifdef DesktopUi
   NeededBytes := NeededBytes + {#UiPackageUnpackedBytes};
@@ -705,19 +645,19 @@ begin
     Exit;
   Target := RemoveBackslashUnlessRoot(WizardDirValue);
 #ifdef DesktopUi
-  if not IsStandaloneInstall or FileExists(AddBackslash(Target) + 'AVITO.exe') then begin
+  if not IsStandaloneInstall or IsHostAppFolder(Target) then begin
     Result := CustomMessage('UiDestinationRequired');
     Exit;
   end;
 #else
   if (Backend <> 'cuda') and not IsStandaloneInstall then begin
-    Result := FmtMessage(CustomMessage('AvitoCudaOnly'), [BackendName]);
+    Result := FmtMessage(CustomMessage('BundleCudaOnly'), [BackendName]);
     Exit;
   end;
-  if ((ExpandConstant('{param:AVITO|0}') = '1') and
+  if ((ExpandConstant('{param:BUNDLED|0}') = '1') and
       (CompareText(Target, GetDefaultRuntimeFolder('')) = 0)) or
-      FileExists(AddBackslash(Target) + 'AVITO.exe') then begin
-    Result := CustomMessage('AvitoFolderRequired');
+      IsHostAppFolder(Target) then begin
+    Result := CustomMessage('BundleFolderRequired');
     Exit;
   end;
 #endif
@@ -809,7 +749,7 @@ begin
         { Keep the helper's diagnostic details in the setup log. }
         for Line := 0 to GetArrayLength(StatusLines) - 1 do
           Log(StatusLines[Line]);
-        if Pos('TinyStrata or AVITO is using this folder', StatusLines[0]) = 1 then
+        if Pos('An application is using this folder', StatusLines[0]) = 1 then
           Result := CustomMessage('RuntimeBusy')
         else if Pos('Update this desktop installation', StatusLines[0]) = 1 then
           Result := CustomMessage('UseUiSetup')

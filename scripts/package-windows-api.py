@@ -1,4 +1,4 @@
-"""Package the prebuilt Windows CUDA API in the layout consumed by AVITO."""
+"""Package the prebuilt Windows CUDA API in the portable runtime layout."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -38,6 +39,19 @@ NATIVE_NOTICES = ("TinyStrata/LICENSE", "TinyStrata/NOTICE", "TinyStrata/ggml/LI
                   "TinyStrata/strata-inkling/zstd/LICENSE", "TinyStrata/strata-qwen4/LICENSE",
                   "TinyStrata/strata-qwen4/ggml/LICENSE")
 CUDA_NOTICES = ("cuda_cudart/LICENSE", "libcublas/LICENSE")
+
+
+def stamp_product_version(path: Path, pattern: str, prefix: str) -> None:
+    """The tag belongs to the packaged copy. Never modify the checkout."""
+    tag = os.environ.get("TINYSTRATA_RELEASE_TAG", "")
+    if not tag:
+        return
+    if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+){3}", tag):
+        raise ValueError("Expected a four-part Windows release tag")
+    data, count = re.subn(pattern, prefix + tag[1:] + '"', path.read_text(encoding="utf-8"))
+    if count != 1:
+        raise ValueError(f"Missing or ambiguous product version in {path}")
+    path.write_text(data, encoding="utf-8", newline="\n")
 
 
 def source_version() -> dict[str, str]:
@@ -100,6 +114,7 @@ def stage_api_source(target: Path) -> tuple[Path, dict[str, str]]:
         shutil.copy2(ROOT / name, source)
     shutil.copytree(ROOT / "serve", source / "serve",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    stamp_product_version(source / "serve" / "__init__.py", r'(?m)^PRODUCT_VERSION = "[0-9.]+"', 'PRODUCT_VERSION = "')
     version = source_version()
     (source / "COMMIT").write_text(version["revision"] + "\n", encoding="utf-8")
     (source / "VERSION.json").write_text(json.dumps(version, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -190,7 +205,7 @@ def verify_proofreader(root: Path) -> None:
 
 
 def smoke_archive(archive: Path) -> None:
-    """Run the unpacked API in the same layout and launch mode as AVITO."""
+    """Run the unpacked API in the portable runtime layout."""
     if os.name != "nt":
         raise ValueError("Windows is required for the API startup smoke test")
     with tempfile.TemporaryDirectory(prefix="tinystrata-smoke-") as directory:

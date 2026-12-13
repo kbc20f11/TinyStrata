@@ -43,7 +43,7 @@ try {
     $cuda = New-FixtureRuntime 'previous CUDA folder' cuda
     $unrelated = New-FixtureRuntime 'another CUDA folder' cuda
     $hip = New-FixtureRuntime 'local\TinyStrata Radeon API Beta' hip
-    $bundled = New-FixtureRuntime 'AVITO\runtime\bundled\tinystrata' cuda
+    $bundled = New-FixtureRuntime 'Host\runtime\bundled\tinystrata' cuda
 
     $shell = New-Object -ComObject WScript.Shell
     function New-FixtureLink([string]$Path, [string]$Target, [string]$Root, [string]$Arguments = '') {
@@ -72,6 +72,9 @@ try {
     New-FixtureLink (Join-Path $scratch 'english\TinyStrata Chat.lnk') $powershell $ui $uiArgs
     New-FixtureLink (Join-Path $scratch 'japanese\TinyStrata チャット.lnk') $powershell $ui $uiArgs
 
+    $native = New-FixtureRuntime 'WebView2 配布先' hip $true
+    New-FixtureFile (Join-Path $native 'TinyStrataNative.exe')
+    New-FixtureLink (Join-Path $scratch 'native\TinyStrata.lnk') (Join-Path $native 'TinyStrataNative.exe') $native
     $fixture = @'
 [Setup]
 AppName=TinyStrata installer path test
@@ -95,7 +98,7 @@ begin
   Programs := Root + 'programs';
   Shell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   Previous := Root + 'previous CUDA folder';
-  SetArrayLength(Lines, 12);
+  SetArrayLength(Lines, 13);
   Lines[0] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', True);
   Lines[1] := LocateRuntime(Root + 'fresh', Root + 'empty', Root + 'empty', Shell, 'cuda', False);
   Lines[2] := LocateRuntime(Local, Desktop, Programs, Shell, 'cuda', True);
@@ -114,6 +117,7 @@ begin
      not CanWriteApiLink(Root + 'english\TinyStrata APIを起動.lnk', Root + 'another CUDA folder', 'cuda') and
      CanWriteApiLink(Root + 'japanese\TinyStrata APIを起動.lnk', Previous, 'cuda') then
     Lines[11] := 'protected';
+  Lines[12] := LocateRuntime(Local, Root + 'native', Programs, Shell, 'hip', True);
   SaveStringsToUTF8File(Root + 'result.txt', Lines, False);
   Result := False;
 end;
@@ -125,7 +129,7 @@ end;
     Start-Process -FilePath (Join-Path $scratch 'installed-runtime-test.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/FIXTURE=`"$scratch`"") -WindowStyle Hidden -Wait
     $actual = [IO.File]::ReadAllLines((Join-Path $scratch 'result.txt'))
     $expected = @((Join-Path $fresh 'TinyStrata Desktop'), (Join-Path $fresh 'TinyStrata CUDA API'),
-                  $ui, $cuda, $hip, (Join-Path $scratch 'local\TinyStrata Intel API'), '', 'removed', $ui, $ui, 'migrated', 'protected')
+                  $ui, $cuda, $hip, (Join-Path $scratch 'local\TinyStrata Intel API'), '', 'removed', $ui, $ui, 'migrated', 'protected', $native)
     if (($actual -join "`n") -cne ($expected -join "`n")) {
         throw "Installer location results differ. Expected [$($expected -join '; ')], got [$($actual -join '; ')]."
     }
