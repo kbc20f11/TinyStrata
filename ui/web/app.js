@@ -2104,7 +2104,7 @@ const terminalWords = {
 };
 function terminalWord(key) { return tr("terminal." + key, terminalWords[key]); }
 function terminalNumber(n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; }
-function terminalSeconds(ms, active) { return `${fmt(ms / 1000, active && ms < 10000 ? 2 : 1)} s`; }
+function terminalSeconds(ms) { return `${fmt(ms / 1000, 1)} s`; }
 function writeTerminalPhase(phase, value) {
   if (!phase._terminalText) {
     phase._terminalText = document.createTextNode("");
@@ -2200,9 +2200,8 @@ function renderTerminalStats(el, m, streaming) {
   const badges = el.querySelector(".terminal-stats"), phase = el.querySelector(".terminal-phase");
   if (!badges || !phase) return;
   const s = m.stats;
-  badges.hidden = !s;
-  phase.hidden = true;
-  if (!s) return;
+  if (badges.hidden !== !s) badges.hidden = !s;
+  if (!s) { phase.hidden = true; return; }
   const active = streaming && busy && busy.msg === m;
   const source = terminalWord(s.rateSource || "native");
   const values = [];
@@ -2228,7 +2227,7 @@ function renderTerminalStats(el, m, streaming) {
       : tr("terminal.cacheValue", "{pct}% ({n} tok)", {pct, n: fmt(s.cachedTokens)});
     values.push(["cache", terminalWord("cache"), value, terminalWord("cacheHint")]);
   }
-  values.push(["elapsed", terminalWord(active ? "elapsed" : "total"), terminalSeconds(s.elapsedMs || 0, active), terminalWord("client")]);
+  values.push(["elapsed", terminalWord(active ? "elapsed" : "total"), terminalSeconds(s.elapsedMs || 0), terminalWord("client")]);
   // Keep badges and text nodes stable while counters change. Clock-only
   // frames update their existing text nodes without rebuilding this row.
   const nodes = badges._terminalNodes || (badges._terminalNodes = new Map());
@@ -2255,7 +2254,6 @@ function renderTerminalStats(el, m, streaming) {
   }
   for (const [key, badge] of nodes) if (!wanted.has(key)) { badge.remove(); nodes.delete(key); }
   let status = "";
-  phase._clockPrefix = null;
   if (active && m.compacting) {
     status = tr("context.compacting", "Summarizing earlier conversation…");
   } else if (active && busy.outputPhase === "proofreading") {
@@ -2264,13 +2262,13 @@ function renderTerminalStats(el, m, streaming) {
     status = terminalWord(s.promptProgress ? "reading" : "preparing");
     const p = s.promptProgress;
     if (p && terminalNumber(p.processed) && terminalNumber(p.total)) status += ` · ${fmt(p.processed)} / ${fmt(p.total)} tok`;
-    phase._clockPrefix = status + " · ";
-    status = phase._clockPrefix + terminalSeconds(s.elapsedMs || 0, true);
+    status += " · " + terminalSeconds(s.elapsedMs || 0);
   } else if (active && busy.outputPhase === "reasoning" && !m.error && !m.stopped) status = terminalWord("thinking");
   else if (m.error) status = terminalWord("error");
   else if (m.stopped) status = terminalWord(m.interrupted ? "interrupted" : "stopped");
-  phase.hidden = !status;
-  phase.dataset.state = m.error ? "error" : active ? "active" : "stopped";
+  if (phase.hidden !== !status) phase.hidden = !status;
+  const state = m.error ? "error" : active ? "active" : "stopped";
+  if (phase.dataset.state !== state) phase.dataset.state = state;
   writeTerminalPhase(phase, status);
 }
 
@@ -2289,33 +2287,36 @@ function refreshTerminalStats() {
   if (el) { busy.element = el; renderTerminalStats(el, m, true); }
 }
 
-function refreshTerminalClock(owner) {
-  if (busy !== owner || !owner.msg.stats) return;
-  const m = owner.msg;
-  m.stats.elapsedMs = Math.max(0, performance.now() - owner.startedMono);
-  const el = terminalMessageElement(m, owner.element);
-  if (!el) return;
-  owner.element = el;
-  const badges = el.querySelector(".terminal-stats"), phase = el.querySelector(".terminal-phase");
-  const value = terminalSeconds(m.stats.elapsedMs, true), badge = badges?._terminalNodes?.get("elapsed");
-  if (badge && badge._value.data !== value) badge._value.data = value;
-  if (phase?._clockPrefix != null) {
-    const status = phase._clockPrefix + value;
-    writeTerminalPhase(phase, status);
-  }
-}
-
+// The SSE reader accumulates every delta. Share a single frame callback for
+// text and counters so fast models and high-refresh displays don't repaint
+// the whole conversation on each packet. Phase changes get the next frame.
 function startTerminalClock(owner) {
   refreshTerminalStats();
-  let frame = 0, stopped = false;
+  let frame = 0, stopped = false, lastPhase = null, lastPaint = -Infinity;
+  let lastStats = owner.msg.stats.elapsedMs;
   const tick = () => {
     frame = 0;
     if (stopped || busy !== owner) return;
-    refreshTerminalClock(owner);
+    // A transient rendering error must not stall the rest of the stream.
     frame = requestAnimationFrame(tick);
+    const elapsed = Math.max(0, performance.now() - owner.startedMono);
+    const phase = owner.outputPhase;
+    const interval = 1000 / (phase === "reasoning" ? 15 : 30);
+    // Allow 1 ms of frame-time jitter. A text paint already draws the stats;
+    // use a separate clock update only while waiting for more text.
+    if (owner.pendingPaint && (phase !== lastPhase || elapsed - lastPaint >= interval - 1)) {
+      lastPhase = phase;
+      lastPaint = elapsed;
+      lastStats = elapsed;
+      owner.msg.stats.elapsedMs = elapsed;
+      owner.pendingPaint();
+    } else if (elapsed - lastStats >= 100) {
+      lastStats = elapsed;
+      refreshTerminalStats();
+    }
   };
   frame = requestAnimationFrame(tick);
-  return () => { stopped = true; if (frame) cancelAnimationFrame(frame); frame = 0; };
+  return () => { stopped = true; owner.pendingPaint = null; if (frame) cancelAnimationFrame(frame); frame = 0; };
 }
 
 function msgEl(m, i, citationView = null) {
@@ -2629,8 +2630,9 @@ function patchReasoningPart(details, m, start, end, active, segmented) {
     delete details.dataset.reasoningSegment;
     delete details.dataset.reasoningStart; delete details.dataset.reasoningEnd;
   }
-  details.dataset.reasoningActive = String(!!active);
-  details.hidden = !m.reasoning || end <= start;
+  if (details.dataset.reasoningActive !== String(!!active)) details.dataset.reasoningActive = String(!!active);
+  const hidden = !m.reasoning || end <= start;
+  if (details.hidden !== hidden) details.hidden = hidden;
   const title = details.querySelector(".think-title"), body = details.querySelector(".thinking");
   const label = active ? tr("think.now", "Thinking…") : !segmented && m.thinkSecs != null
     ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
@@ -2638,7 +2640,7 @@ function patchReasoningPart(details, m, start, end, active, segmented) {
   if (active && settings.show && !details.dataset.touched && !details.open) { details._auto = true; details.open = true; }
   if (!active && details.open && !details.dataset.touched) { details._auto = true; details.open = false; }
   if (details.open) { writeReasoningText(body, reasoningText(m, details)); delete body.dataset.pending; }
-  else body.dataset.pending = "1";
+  else if (!body.dataset.pending) body.dataset.pending = "1";
 }
 function renderAnswerBubble(bubble, m, streaming, timeline = null, primaryThought = null) {
   const previous = bubble._answerParts || new Map(), next = new Map(), ordered = [];
@@ -2828,7 +2830,7 @@ function updateAssistant(el, m, streaming, citationView = null) {
     ? {anchor: selection.anchorNode, anchorOffset: selection.anchorOffset, focus: selection.focusNode, focusOffset: selection.focusOffset} : null;
   const activeStream = streaming && !m.error && !m.stopped;
   const summary = el.querySelector(".context-summary");
-  summary.hidden = !m.compaction;
+  if (summary.hidden !== !m.compaction) summary.hidden = !m.compaction;
   if (m.compaction) {
     summary.querySelector("summary").textContent = tr("context.compacted", "Earlier conversation summarized") + " · " +
       tr("context.compactionStats", "{before} → {after} tokens", {before: fmt(m.compaction.beforeTokens), after: fmt(m.compaction.afterTokens)});
@@ -2849,12 +2851,12 @@ function updateAssistant(el, m, streaming, citationView = null) {
   // Code controls become available once the whole answer finishes. Markdown
   // may still rebuild a closed fence while later prose streams; keep the
   // reserved button slots hidden so their icons cannot flash as they reload.
-  bubble.dataset.streaming = String(!!streaming);
+  if (bubble.dataset.streaming !== String(!!streaming)) bubble.dataset.streaming = String(!!streaming);
   if (m.error && !timeline) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
     bubble.firstChild.textContent = m.error;
   } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
-    bubble.replaceChildren();
+    if (bubble.firstChild) bubble.replaceChildren();
   } else {
     renderAnswerBubble(bubble, m, !!streaming, timeline, det);
   }
@@ -2878,8 +2880,10 @@ function updateAssistant(el, m, streaming, citationView = null) {
   if (thoughtBody) setTerminalCursor(thoughtBody);
   else if (activeStream && busy?.msg === m && busy.outputPhase === "content" && m.text) setTerminalCursor(bubble);
   else clearTerminalCursor(el);
-  el.querySelector(".meta-text").textContent = m.stats ? "" : m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
-  el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
+  const meta = el.querySelector(".meta-text"), copy = el.querySelector("[data-msg-copy]");
+  const label = m.stats ? "" : m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
+  if (meta.textContent !== label) meta.textContent = label;
+  if (copy.hidden !== (streaming || !m.text)) copy.hidden = streaming || !m.text;
   renderTerminalStats(el, m, streaming);
   if (selected && selected.anchor.isConnected && selected.focus.isConnected) {
     const limit = (node) => node.nodeType === 3 ? node.length : node.childNodes.length;
@@ -2933,7 +2937,15 @@ function scrollDown(force) {
   }
   const touch = () => { lastReaderInput = Date.now(); };
   const inspecting = (target) => !!target?.closest?.(".tool-call,.tool-sources,.tool-media,.st-code,.think");
-  const inspect = (event) => {touch(); readingToolOutput = inspecting(event.target); if (readingToolOutput) stickToBottom = false;};
+  const inspect = (event) => {
+    // Collapsing the live thought while following should keep the answer
+    // and its final counters in view. Preserve an existing manual position.
+    const toggle = event.type === "pointerdown" || event.type === "keydown" && (event.key === "Enter" || event.key === " ");
+    if (toggle && event.target?.closest?.('details.think[open][data-reasoning-active="true"] > summary')) return;
+    touch();
+    readingToolOutput = inspecting(event.target);
+    if (readingToolOutput) stickToBottom = false;
+  };
   s.addEventListener("wheel", (e) => {
     if (e.ctrlKey) return; // Browser zoom, including trackpad pinch.
     inspect(e);
@@ -3371,7 +3383,11 @@ async function proofreadCompletedAnswer(owner) {
   // Keep a usable answer if the app closes while the CPU worker is running.
   saveChat(owner.chat);
   owner.outputPhase = "proofreading";
-  refreshTerminalStats();
+  if (owner.pendingPaint) owner.pendingPaint();
+  else {
+    if (owner.element) clearTerminalCursor(owner.element);
+    refreshTerminalStats();
+  }
   const started = performance.now();
   try {
     // A message can trigger a lazy model load and finish before the next poll.
@@ -3432,9 +3448,13 @@ async function generateReply(targetChat = chat) {
   const toolConcurrency = globalTools?.max_concurrency || 1;
   let citationCatalog = null;
   const completedRounds = [];
-  let firstAt = null, thinkStart = null, usage = null, timings = null, frame = 0;
+  let firstAt = null, thinkStart = null, usage = null, timings = null;
   let finishWithoutTools = false, completedAnswer = false;
-  const paint = () => { frame = 0; const target = currentElement(); if (target) { updateAssistant(target, m, true); scrollDown(); } };
+  const paint = () => {
+    owner.pendingPaint = null;
+    const target = currentElement();
+    if (target) { updateAssistant(target, m, true); scrollDown(); }
+  };
   try {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
@@ -3490,10 +3510,8 @@ async function generateReply(targetChat = chat) {
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) roundUsage = j.usage;
         if (j.timings) roundTimings = j.timings;
-        let statsChanged = false;
-        if (j.strata_stats) statsChanged = terminalStreamStats(m.stats, j.strata_stats, round);
-        if (j.prompt_progress) { m.stats.promptProgress = j.prompt_progress; statsChanged = true; }
-        if (statsChanged) refreshTerminalStats();
+        if (j.strata_stats) terminalStreamStats(m.stats, j.strata_stats, round);
+        if (j.prompt_progress) m.stats.promptProgress = j.prompt_progress;
         if (j.strata_mcp) {
           onTool(m, {...j.strata_mcp, ...(j.strata_mcp.round == null ? {} : {round: roundBase + j.strata_mcp.round})});
           // an interjection waited for a running tool: it has its result now, so the answer can stop
@@ -3529,7 +3547,7 @@ async function generateReply(targetChat = chat) {
         }
         // Telemetry-only packets update the small stable stats row. They must
         // never rebuild Markdown/tool output or move the reader's scroll.
-        if ((j.strata_mcp || d.reasoning_content || d.content || d.tool_calls?.length) && !frame) frame = requestAnimationFrame(paint);
+        if (j.strata_mcp || d.reasoning_content || d.content || d.tool_calls?.length) owner.pendingPaint = paint;
       }
     }
     completedRounds.push({usage: roundUsage, timings: roundTimings});
@@ -3563,7 +3581,7 @@ async function generateReply(targetChat = chat) {
         images: result.images || [], vision: !!health.images});
       const view = m.tools.find((item) => item.id === call.id);
       view.sources = result.sources || []; view.files = result.files || []; view.local = true;
-      if (!frame) frame = requestAnimationFrame(paint);
+      owner.pendingPaint = paint;
     });
     saveChat(owner.chat);                           // Tool results survive a later round being interrupted.
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
@@ -3580,7 +3598,7 @@ async function generateReply(targetChat = chat) {
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
   }
   stopStatsClock();
-  refreshTerminalStats();
+  m.stats.elapsedMs = Math.max(0, performance.now() - owner.startedMono);
   if (m.stopped || m.error) { usage = null; timings = null; m.stats.finalCount = false; }
   m.stats = terminalFinalStats(m.stats, usage, timings);
   const cut = busy.cut;                                      // an interjection ended it: kept as written, marked interrupted
@@ -3604,7 +3622,6 @@ async function generateReply(targetChat = chat) {
   busy = null;
   setBusy(false);
   paintLive();
-  if (frame) cancelAnimationFrame(frame);
   const target = currentElement();
   if (target) updateAssistant(target, m, false);
   saveChat(owner.chat);

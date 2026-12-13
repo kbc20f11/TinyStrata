@@ -49,6 +49,18 @@ for(const target of [{},inside('.think'),inside('.tool-call')]){
  s.clientHeight=500;resize(s);
  bottom('returning to a hidden tab reveals the finished reply');
 }
+for(const event of [{type:'pointerdown'},{type:'keydown',key:'Enter'},{type:'keydown',key:' '}]){
+ const {s,chat,events,resize,paint,bottom}=fixture();
+ const target={closest:selector=>selector.includes('.think')};
+ events[event.type]({...event,target});
+ s.scrollHeight+=640;resize(chat);paint();
+ bottom('collapsing the active thought keeps the answer and counters visible');
+ events.wheel({target:s,deltaY:-100});s.scrollTop-=100;events.scroll();
+ const reading=s.scrollTop;
+ events[event.type]({...event,target});
+ s.scrollHeight+=640;resize(chat);paint();
+ assert.equal(s.scrollTop,reading,'collapsing does not override a manual scroll');
+}
 for(const target of [null,inside('.think'),inside('.tool-call')]){
  const {s,chat,events,resize,paint,bottom}=fixture();
  if(target)events.pointerdown({target});

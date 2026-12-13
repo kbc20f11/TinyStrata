@@ -122,16 +122,16 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
  ok(f.badges._terminalNodes.has('input')&&f.badges._terminalNodes.has('cache'),'final fields added without rebuilding existing nodes');
  equal(f.scroll.scrollTop,123,'stats do not move scroll');
 }
-// Video-style cadence: rAF at60Hz, two decimals below10s, then ten updates/s.
+// The elapsed clock shows tenths, even during the first ten seconds.
 {
  const f=fixture(),m=f.message({promptProgress:{processed:100,total:200}});
  f.setNow(7000);const stop=f.ctx.startTerminalClock(f.ctx.busy);
  const badge=f.badges._terminalNodes.get('elapsed'),value=badge._value,phaseText=f.phase._terminalText;
  let changes=0,last=value.data;
  for(let i=1;i<=60;i++){f.frame(7000+i*1000/60);if(value.data!==last){changes++;last=value.data;}}
- ok(changes>=45&&changes<=60,'7–8s numeral changes on nearly every video frame');
- equal(value.data,'8.00 s','under10s uses two decimals');
- ok(f.phase.textContent.endsWith('8.00 s'),'prefill phase clock shares fine cadence');
+ equal(changes,10,'7–8s clock changes only at tenths');
+ equal(value.data,'8.0 s','under10s uses one decimal');
+ ok(f.phase.textContent.endsWith('8.0 s'),'prefill and badge clocks agree');
  equal(f.phase._terminalText,phaseText,'prefill phase text node remains stable');
  equal(f.phase.childNodes.length,1,'clock does not accumulate phase text nodes');
  equal(f.badges._terminalNodes.get('elapsed')._value,value,'rAF preserves elapsed text node');
@@ -143,9 +143,21 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
  const stop2=f.ctx.startTerminalClock(f.ctx.busy);f.ctx.busy=null;f.frame(19000);equal(f.frames.size,0,'expired request does not reschedule');stop2();
 }
 
+// A bad intermediate render must not leave later deltas waiting forever.
+{
+ const f=fixture();f.message();const owner=f.ctx.busy,stop=f.ctx.startTerminalClock(owner);
+ owner.outputPhase='reasoning';
+ owner.pendingPaint=()=>{throw Error('incomplete markup');};
+ assert.throws(()=>f.frame(15),/incomplete markup/);
+ let recovered=false;
+ owner.pendingPaint=()=>{recovered=true;};
+ f.frame(120);ok(recovered,'next frame can render after a transient error');
+ stop();equal(f.frames.size,0,'no orphan frame after recovery');
+}
+
 // Exercise the actual generateReply SSE reader and local-tool loop. Only
 // ordinary deltas schedule prose paints; stats-only packets never scroll.
-async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
+async function streamingFixture({tool=false,cancel=false,legacy=false,burst=false}={}){
  const f=fixture(),c=f.ctx;let fetches=0,paintCalls=0,scrollCalls=0,telemetryChecks=0;
  c.messages=[];c.busy=null;c.modelSwitching=false;c.modelSwitchAvailable=false;c.modelCatalog=[];c.resourceOperation=null;c.health={model:'clover-35b-a3b-preview'};
  c.chat={id:'streaming-chat',messages:c.messages};c.renderSidebar=()=>{};
@@ -155,7 +167,8 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
    source.slice(source.indexOf('function effortForModel('),source.indexOf('function syncComposerControls(')),c);
  c.renderChat=()=>{};c.samplingUntouched=()=>true;c.toast=()=>{};
  c.prepareContext=async body=>({messages:body.messages});
- c.updateAssistant=(el,m,streaming)=>{paintCalls++;c.renderTerminalStats(el,m,streaming);};
+ const paints=[];
+ c.updateAssistant=(el,m,streaming)=>{paintCalls++;paints.push([m.reasoning,m.text,streaming]);c.renderTerminalStats(el,m,streaming);};
  c.scrollDown=()=>{scrollCalls++;};c.onTool=(m,x)=>{m.tools=m.tools||[];let t=m.tools.find(t=>t.id===x.id);if(!t){t={id:x.id,at:0,rat:0};m.tools.push(t);}Object.assign(t,x,{state:x.event==='result'?'done':'running'});};
  c.StrataLocalTools={MAX_ROUNDS:2,session:()=>({run:async()=>({text:'ok',ok:true,images:[]})}),definitions:()=>tool?[{}]:[],
   combined:rounds=>({usage:rounds.length?{completion_tokens:rounds.reduce((n,r)=>n+(r.usage?.completion_tokens||0),0)}:null,timings:null}),
@@ -168,12 +181,16 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
   const chunk=delta=>({choices:[{index:0,delta,finish_reason:null}]});
   const packets=legacy?[]:[{...chunk({}),strata_stats:sample(0,{tok_s:null,first_token_s:null})},
                          {...chunk({}),strata_stats:sample(isTool?7:4)}];
+  if(burst){
+   for(let i=0;i<120;i++)packets.push(chunk({reasoning_content:'検'}));
+   for(let i=0;i<120;i++)packets.push(chunk({content:'文'}));
+  }
   packets.push(chunk(isTool?{tool_calls:[{index:0,id:'tool-1',function:{name:'run_python',arguments:'{}'}}]}:{content:'391'}));
   if(!legacy)packets.push({...chunk({}),strata_stats:sample(isTool?7:4,{done:true})});
   packets.push({choices:[{index:0,delta:{},finish_reason:isTool?'tool_calls':'stop'}],usage:{completion_tokens:isTool?7:4,prompt_tokens:10},timings:{predicted_per_second:25,predicted_n:isTool?7:4}});
   let index=0,previousWasTelemetry=false,lastPaint=0,lastScroll=0;
   return {ok:true,body:{getReader:()=>({read:async()=>{
-   f.frame(1000+index*100);
+   if(!burst||index<=240)f.frame(1000+index*(burst?1000/120:100));
    if(previousWasTelemetry){equal(paintCalls,lastPaint,'stats-only packet does not repaint prose');equal(scrollCalls,lastScroll,'stats-only packet does not scroll');telemetryChecks++;}
    if(cancel&&index===2){const e=Error('cancelled');e.name='AbortError';throw e;}
    if(index>packets.length)return {done:true};
@@ -186,11 +203,20 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
  vm.runInContext(readinessSource+'\n'+replySource,c);await c.generateReply();
  const m=c.messages[0];equal(c.busy,null,'request releases busy state');equal(f.frames.size,0,'all clock/prose frames cancelled on exit');
  if(cancel){ok(m.stopped,'cancelled SSE retained');ok(!m.stats.finalCount,'cancel cannot invent final usage');equal(m.stats.generated,4,'cancel retains last actual native count');}
- else{ok(!m.error,'no stream error: '+m.error);equal(m.stats.generated,tool?11:4,'HTTP local-tool offsets and final aggregate usage');ok(m.stats.finalCount,'final authoritative count saved');equal(m.text,'391','content unchanged by stats');}
+ else{ok(!m.error,'no stream error: '+m.error);equal(m.stats.generated,tool?11:4,'HTTP local-tool offsets and final aggregate usage');ok(m.stats.finalCount,'final authoritative count saved');equal(m.text,(burst?'文'.repeat(120):'')+'391','content unchanged by stats');}
+ if(burst){
+  const thoughts=paints.filter(([r,t])=>r&&!t),answers=paints.filter(([,t,live])=>t&&live);
+  ok(thoughts.length>=14&&thoughts.length<=16,'120 thought packets share about 15 paints');
+  ok(answers.length>=29&&answers.length<=31,'120 answer packets share about 30 paints');
+  equal(thoughts[0][0],'検','first thought on the next frame');
+  equal(answers[0],['検'.repeat(120),'文',true],'answer transition includes the last thought');
+  equal(paints.at(-1),['検'.repeat(120),'文'.repeat(120)+'391',false],'final burst rendered without another frame');
+ }
  if(!legacy)ok(telemetryChecks>0,'actual SSE parser consumed stats-only packets');
  equal(fetches,tool?2:1,'no per-delta metrics requests');
 }
 (async()=>{
  await streamingFixture();await streamingFixture({tool:true});await streamingFixture({cancel:true});await streamingFixture({legacy:true});
+ await streamingFixture({legacy:true,burst:true});
  console.log('PASS '+checks+' live stats checks; no API/GPU/browser execution');
 })().catch(error=>{console.error(error);process.exitCode=1;});
