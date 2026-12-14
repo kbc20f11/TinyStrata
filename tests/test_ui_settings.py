@@ -63,6 +63,20 @@ class SettingsLayout(unittest.TestCase):
             self.assertNotIn(node.tag, {"input", "select", "textarea"})
             self.assertNotIn(node.get("role"), {"switch", "radio", "radiogroup"})
 
+    def test_model_settings_name_matches_its_scope(self):
+        labels = json.loads((WEB / "locales/ja.json").read_text(encoding="utf-8"))
+        title = labels["drawer.title"]
+        self.assertEqual(title, "モデル設定")
+        button, drawer = self.nodes["sampling-btn"], self.nodes["drawer"]
+        self.assertEqual("".join(button.itertext()).strip(), title)
+        self.assertEqual(button.get("title"), title)
+        self.assertEqual(button.get("aria-label"), title)
+        self.assertEqual(drawer.get("aria-label"), title)
+        self.assertEqual(drawer.find(".//span[@class='card-title']").text, title)
+        self.assertIn(title, "".join(self.nodes["settings-chat"].itertext()))
+        for key in ("drawer.saved", "drawer.noModel", "drawer.modelChanged"):
+            self.assertIn(title, labels[key])
+
     def test_upstream_only_settings_are_absent(self):
         self.assertFalse({"s-esp", "esp-row", "theme-btn", "dark-toggle"}.intersection(self.nodes))
         sources = "\n".join((WEB / file).read_text(encoding="utf-8")

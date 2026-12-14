@@ -105,9 +105,9 @@
                 <input id="s-proofread" type="checkbox" checked><span>外国語の混入を除去</span>
               </label>
             </div>
-            <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="チャット設定" aria-label="チャット設定">
+            <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="モデル設定" aria-label="モデル設定">
               <svg class="st-icon st-icon--sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>
-              <span class="chat-settings-label">チャット設定</span><span class="chat-settings-short" aria-hidden="true">モデル</span></button>
+              <span>モデル設定</span></button>
             <span class="spacer"></span>
             <div class="composer-controls">
               <label class="composer-select composer-select--model" for="composer-model">
@@ -301,7 +301,7 @@
             <button class="st-toggle" id="s-list" role="switch" aria-checked="true" aria-label="保存したチャットの一覧"></button></div>
         </section>
         <section id="settings-chat" role="tabpanel" aria-labelledby="settings-tab-chat" hidden>
-          <p class="settings-scope muted">モデルごとの温度や思考予算は、入力欄の「チャット設定」で変更できます。</p>
+          <p class="settings-scope muted">モデルごとの温度や思考予算は、入力欄の「モデル設定」で変更できます。</p>
           <div class="toggle-row"><span><span>思考を表示</span><br><span class="muted small">生成中は思考欄を開いた状態にします。</span></span>
             <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="思考を表示"></button></div>
           <div class="toggle-row"><span><span>数式を表示</span><br><span class="muted small"
@@ -367,7 +367,7 @@
               <button class="st-btn st-btn--danger" type="button" id="api-key-confirm">削除</button>
             </div>
           </div>
-          <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデルごとのチャット設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
+          <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデル設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
         </section>
         <section id="settings-about" role="tabpanel" aria-labelledby="settings-tab-about" hidden>
           <div class="st-card">
@@ -385,9 +385,9 @@
   </section>
 </main>
 
-<!-- ============================ Chat settings drawer ============================ -->
-<aside class="st-drawer" id="drawer" data-open="false" aria-label="チャット設定" aria-hidden="true" inert>
-  <div class="st-drawer__head"><span class="card-title">チャット設定</span>
+<!-- ============================ Model settings drawer ============================ -->
+<aside class="st-drawer" id="drawer" data-open="false" aria-label="モデル設定" aria-hidden="true" inert>
+  <div class="st-drawer__head"><span class="card-title">モデル設定</span>
     <button class="st-btn st-btn--icon" id="drawer-close" aria-label="閉じる">
       <svg class="st-icon"><use href="web/sprite.svg#i-chevron"/></svg></button></div>
   <div class="st-drawer__body">

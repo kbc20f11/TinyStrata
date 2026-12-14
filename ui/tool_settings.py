@@ -106,7 +106,7 @@ class ToolSettings:
             old, revision = self._read()
             expected = changes.get("revision", revision)
             if isinstance(expected, bool) or not isinstance(expected, int) or expected != revision:
-                raise ValueError("Search settings changed in another page; reopen Chat settings")
+                raise ValueError("Search settings changed in another page; reopen Web search in Settings")
             config = validate_settings({**old, **{k: v for k, v in changes.items() if k != "revision"}})
             saved = {"version": 1, "revision": revision + 1, "provider": config["provider"],
                      "max_concurrency": config["max_concurrency"],

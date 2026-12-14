@@ -1193,7 +1193,7 @@ function activateModelSettings() {
   settings = preferences.forModel(runtimeModelId());
   if ($("drawer").dataset.open === "true") {
     openDrawer(false);
-    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen Chat settings."));
+    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen model settings."));
   }
 }
 function saveModelSettings() {
@@ -3240,7 +3240,7 @@ function busyHint() {
   return mode === "queue" ? tr("composer.hintQueue", "Enter sends when the answer is done")
        : mode === "interject" ? tr("composer.hintInterject", "Enter stops the answer here and sends now") : "";
 }
-// While an answer is written, Send is off ("wait", as always) or parks the message ("queue", "interject": Chat settings)
+// While an answer is written, Send is off ("wait", as always) or parks the message ("queue", "interject": Settings > Chat)
 const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";
 function setBusy(on) {
   $("stop-btn").hidden = !on || !generatingChat();
@@ -3766,10 +3766,10 @@ $("input").addEventListener("paste", (e) => {
   if (files.length) { e.preventDefault(); addFiles(files); }
 });
 
-// ------------------------------------------------------------------ the chat settings drawer
+// ------------------------------------------------------------------ the model settings drawer
 function openDrawer(open) {
   if (open && (!runtimeModelId() || modelSwitching)) {
-    toast("warn", tr("drawer.noModel", "Select a model before opening Chat settings."));
+    toast("warn", tr("drawer.noModel", "Select a model before opening model settings."));
     return;
   }
   if (!open && $("drawer").dataset.open === "true") $("sampling-btn").focus({preventScroll: true});
@@ -4069,7 +4069,7 @@ $("s-apply").onclick = async () => {
   if (sharedSaving || modelSwitching || resourceOperation) return;
   if (!runtimeModelId() || $("drawer").dataset.model !== runtimeModelId()) {
     openDrawer(false);
-    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen Chat settings."));
+    toast("warn", tr("drawer.modelChanged", "The model has changed. Reopen model settings."));
     return;
   }
   const budgetInput = $("s-thinking-budget");
@@ -4087,14 +4087,14 @@ $("s-apply").onclick = async () => {
   if (!$("s-share").disabled && (share || sharedOn)) {
     try {
       await saveShared(share, settings);
-      if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), share ? tr("drawer.savedShared", "Other apps use these settings from their next request.")
+      if (saved) toast("success", tr("drawer.saved", "Model settings saved"), share ? tr("drawer.savedShared", "Other apps use these settings from their next request.")
                                                                             : tr("drawer.savedOwn", "Other apps use their own settings again."));
     } catch (e) {
       toast("error", tr("drawer.savedHere", "Saved here, but not for other apps"), e.message, 6000);
     }
     return;
   }
-  if (saved) toast("success", tr("drawer.saved", "Chat settings saved"), settings.temperature === 0 ? tr("drawer.savedGreedy", "Greedy: the same question gives the same answer.") : "");
+  if (saved) toast("success", tr("drawer.saved", "Model settings saved"), settings.temperature === 0 ? tr("drawer.savedGreedy", "Greedy: the same question gives the same answer.") : "");
 };
 $("sampling-btn").onclick = () => openDrawer(true);
 $("drawer-close").onclick = () => openDrawer(false);

@@ -264,7 +264,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-code__preview iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 
 /* ---------------------------------------------------------------- chat history (chats-ui.js)
-   The saved-chats list (PR #1787 by Scotty-Hudson), edit / regenerate / rewind (PR #2615 by uppet) and the Chat settings button. */
+   The saved-chats list (PR #1787 by Scotty-Hudson), edit / regenerate / rewind (PR #2615 by uppet) and the model settings button. */
 .view--chat { flex-direction: row; position: relative; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chat-model-gate {
@@ -367,16 +367,14 @@ main { flex: 1; min-height: 0; display: flex; }
 .chat-item__busy { display: flex; flex: none; align-items: center; padding: 0 4px; color: var(--st-ink-soft); }
 .chat-item__busy .st-icon { width: 14px; height: 14px; }
 
-/* Chat settings: the button says what it is, and the drawer groups the chat switches */
+/* Model settings button and drawer */
 .chat-settings-button { height: 36px; padding: 0 10px; gap: 6px; white-space: nowrap; font-size: var(--st-fs-sm); }
-.chat-settings-short { display: none; }
 .drawer-group { display: flex; flex-direction: column; gap: var(--st-s-4); padding-top: var(--st-s-4); border-top: 1px solid var(--st-line); }
 .drawer-group__title { margin: 0; font-size: var(--st-fs-base); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .seg--3 { grid-template-columns: repeat(3, 1fr); }
 .seg--3 button { padding: 0 4px; }
 @media (max-width: 640px) {
-  .chat-settings-label, .composer-hint { display: none; }
-  .chat-settings-short { display: inline; }
+  .composer-hint { display: none; }
   .st-btn--send { margin-left: auto; }
 }
 @media (max-width: 760px) {

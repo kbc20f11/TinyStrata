@@ -74,10 +74,6 @@ html[data-theme] .st-code .st-code__run:hover:not(:disabled),html[data-theme] .s
   .composer-tool-check { min-height: 32px; }
   #attach-btn, #new-btn, #export-btn, #sampling-btn, .composer-controls, #stop-btn, #send-btn { grid-row: 2; }
 }
-@container qwen-composer (max-width: 585px) {
-  .chat-settings-label { display: none; }
-  .chat-settings-short { display: inline; }
-}
 @container qwen-composer (max-width: 535px) {
   #sampling-btn { grid-column: 5/-1; justify-self: end; }
   .composer-controls { grid-area: 3/1/4/8; width: 100%; max-width: none; }
