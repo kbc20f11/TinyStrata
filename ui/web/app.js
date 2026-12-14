@@ -2378,6 +2378,44 @@ function toolDisplayName(t) {
   return t.tool || t.name || "ツール";
 }
 
+// Historical local calls used the application name as the server. Use only
+// provider IDs recorded with this call, never today's settings for old replies.
+const webToolDetails = new WeakMap();
+function toolDetails(t) {
+  if (!t.local && t.server !== "TinyStrata") return {server: t.server || "", state: t.state};
+  const details = {server: "", state: t.state};
+  if (t.name !== "web_search" && t.name !== "read_webpage") return details;
+  const cached = webToolDetails.get(t);
+  if (cached && cached.result === t.result && cached.state === t.state) return cached.details;
+  let data;
+  if (t.result && (!t.ok || t.name === "web_search")) {
+    try { data = JSON.parse(t.result); } catch (_) { /* Old plain-text output. */ }
+  }
+  if (t.name === "web_search") {
+    switch (data?.provider || (t.state === "running" ? t.provider : undefined)) {
+      case "brave": details.server = "Brave LLM Context"; break;
+      case "tavily": details.server = "Tavily Search"; break;
+      case "ddgs": details.server = "DDGS"; break;
+    }
+  }
+  if (!t.ok && (data?.code === "web_lookup_limit" ||
+      (data?.code === "tool_error" && ["Web lookup limit reached for this reply", "Search limit reached for this reply"].includes(data.error)))) {
+    details.state = "skipped";
+    details.server = "";
+    details.reason = tr("localTools.webLimit", "Web lookup limit reached", {n: StrataLocalTools.MAX_SEARCHES});
+  } else if (!t.ok && (data?.code === "duplicate_lookup" ||
+      (data?.code === "tool_error" && ["This query was already searched in this reply; use its existing result",
+        "This page was already requested in this reply; use its existing result"].includes(data.error)))) {
+    details.state = "skipped";
+    details.server = "";
+    details.reason = tr("localTools.duplicateLookup", "Duplicate lookup");
+  } else if (!t.ok && t.name === "read_webpage" && typeof data?.error === "string") {
+    details.reason = data.code === "fetch_error" ? tr("localTools.readFailed", "Unable to read the page") : data.error;
+  }
+  if (t.result != null) webToolDetails.set(t, {result: t.result, state: t.state, details});
+  return details;
+}
+
 function toolPreview(t, args) {
   let preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
   if (t.local && t.name === "web_search") preview = t.arguments?.query || "";
@@ -2422,21 +2460,22 @@ function toolSourcesHtml(t, kind = toolSourceKind(t)) {
   return links && kind ? `<span class="tool-sources__label">${esc(toolSourceLabel(kind))}</span>${links}` : links;
 }
 function toolHtml(t, k) {
-  const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state];
+  const {state, server, reason} = toolDetails(t);
+  const [cls, labelOf] = TOOL_STATE[state] || ["", () => state];
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
   let body = "";
   if (t.open) {
     body = `<div class="tool-call__label" data-tool-arguments-label>${esc(tr("tool.arguments", "Arguments"))}</div><pre class="tool-call__pre" data-tool-arguments tabindex="0">${esc(args || tr("tool.beingWritten", "(being written)"))}</pre>`;
     if (t.result != null) {
-      body += `<div class="tool-call__label" data-tool-result-label></div><pre class="tool-call__pre" data-tool-result tabindex="0">${esc(t.result)}</pre>`;
+      body += `<div class="tool-call__label" data-tool-result-label></div><pre class="tool-call__pre" data-tool-result tabindex="0">${esc(reason ?? t.result)}</pre>`;
     }
   }
   const sourceKind = toolSourceKind(t), sources = toolSourcesHtml(t, sourceKind);
-  return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${t.open ? " open" : ""}>` +
+  return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(state)}"${t.open ? " open" : ""}>` +
     `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(toolDisplayName(t))}</span>` +
-    `<span class="tool-call__server muted small"${t.server ? "" : " hidden"}>${esc(t.server || "")}</span>` +
+    `<span class="tool-call__server muted small"${server ? "" : " hidden"}>${esc(server)}</span>` +
     `<span class="tool-call__preview muted">${esc(toolPreview(t, args))}</span>` +
-    `<span class="st-badge st-badge--icon ${cls}" data-tool-badge>${statusIcon(t.state)}${esc(labelOf())}</span><span class="tool-call__time muted small" hidden></span>` +
+    `<span class="st-badge st-badge--icon ${cls}" data-tool-badge>${statusIcon(state)}${esc(labelOf())}</span><span class="tool-call__time muted small" hidden></span>` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body">${body}</div></details>` +
     `<div class="tool-sources" data-source-kind="${sourceKind}" aria-label="${esc(toolSourceLabel(sourceKind))}"${sources ? "" : " hidden"}>${sources}</div>`;
 }
@@ -2458,20 +2497,21 @@ function writeToolText(pre, value) {
   pre.scrollTop = top; pre.scrollLeft = left;
 }
 function patchToolPart(part, t, k) {
+  const {state, server: provider, reason} = toolDetails(t);
   const details = part.querySelector(".tool-call"), wasOpen = details.open, find = (selector) => part.querySelector(selector);
   if (wasOpen && !t.open) part._toolScroll = [...part.querySelectorAll(".tool-call__pre")].map((pre) => [pre.scrollTop, pre.scrollLeft]);
-  details.dataset.tool = String(k); details.dataset.state = t.state;
+  details.dataset.tool = String(k); details.dataset.state = state;
   if (details.open !== !!t.open) details.open = !!t.open;
   const name = find(".tool-call__name"); name.textContent = toolDisplayName(t); name.title = t.name || "";
-  const server = find(".tool-call__server"); server.hidden = !t.server; server.textContent = t.server || "";
+  const server = find(".tool-call__server"); server.hidden = !provider; server.textContent = provider;
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
   const preview = toolPreview(t, args), previewNode = find(".tool-call__preview");
   if (previewNode.textContent !== preview) previewNode.textContent = preview;
-  const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state], badge = find("[data-tool-badge]");
-  const badgeMarkup = statusIcon(t.state) + esc(labelOf());
+  const [cls, labelOf] = TOOL_STATE[state] || ["", () => state], badge = find("[data-tool-badge]");
+  const badgeMarkup = statusIcon(state) + esc(labelOf());
   badge.className = `st-badge st-badge--icon ${cls}`;
   if (badge._statusMarkup !== badgeMarkup) {badge.innerHTML = badgeMarkup; badge._statusMarkup = badgeMarkup;}
-  const time = find(".tool-call__time"); time.hidden = t.ms == null || t.state === "skipped";
+  const time = find(".tool-call__time"); time.hidden = t.ms == null || state === "skipped";
   time.textContent = time.hidden ? "" : `${fmt(t.ms / 1000, 1)} s`;
   if (t.open) {
     const body = details.querySelector(".st-collapse__body");
@@ -2488,10 +2528,11 @@ function patchToolPart(part, t, k) {
     if (resultPre) {
       resultPre.hidden = resultLabel.hidden = t.result == null;
       if (t.result != null) {
-        resultLabel.textContent = (t.ok ? tr("tool.result", "Result") : tr("tool.error", "Error")) +
-          (t.chars ? ` · ${tr("tool.chars", "{n} characters", {n: fmt(t.chars)})}` : "") + (t.truncated ? tr("tool.cut", ", cut for the model") : "");
-        resultPre.setAttribute("aria-label", t.ok ? tr("tool.result", "Result") : tr("tool.error", "Error"));
-        writeToolText(resultPre, t.result);
+        const label = reason ? tr("tool.reason", "Reason") : t.ok ? tr("tool.result", "Result") : tr("tool.error", "Error");
+        resultLabel.textContent = label +
+          (!reason && t.chars ? ` · ${tr("tool.chars", "{n} characters", {n: fmt(t.chars)})}` : "") + (t.truncated ? tr("tool.cut", ", cut for the model") : "");
+        resultPre.setAttribute("aria-label", label);
+        writeToolText(resultPre, reason ?? t.result);
       }
     }
     if (!wasOpen && part._toolScroll) part.querySelectorAll(".tool-call__pre").forEach((pre, index) => {
@@ -2711,7 +2752,9 @@ function onTool(m, x) {
   if (!t) { t = {id: x.id, name: x.name, at: m.text.length, rat: m.reasoning.length, state: "writing"}; m.tools.push(t); }
   if (x.event === "call") {
     Object.assign(t, {name: x.name, server: x.server, tool: x.tool, arguments: x.arguments, round: x.round, state: "running"});
+    if (x.local) { t.local = true; t.provider = x.provider; }
   } else if (x.event === "result") {
+    if (t.local) delete t.provider;
     Object.assign(t, {result: x.text, ok: x.ok, chars: x.chars, truncated: x.truncated, ms: x.ms, images: x.images || [], vision: x.vision === true,
                       state: x.skipped ? "skipped" : x.ok ? "done" : "error"});
   }
@@ -3434,7 +3477,8 @@ async function generateReply(targetChat = chat) {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
     const finalRound = finishWithoutTools || round === StrataLocalTools.MAX_ROUNDS;
-    const offered = finalRound ? [] : StrataLocalTools.definitions(enabledTools);
+    const offered = finalRound ? [] : StrataLocalTools.definitions(
+      localSession.webExhausted ? {...enabledTools, webSearch: false} : enabledTools);
     if (offered.length) body.tools = offered; else delete body.tools;
     if (finalRound) {
       body.tool_choice = "none";
@@ -3545,7 +3589,7 @@ async function generateReply(targetChat = chat) {
       let args = {};
       try { args = StrataLocalTools.parseCall(call); } catch (_) { /* The bounded executor returns the argument error. */ }
       onTool(m, {event: "call", id: call.id, name: call.name, tool: toolDisplayName({local: true, name: call.name}),
-        server: "TinyStrata", arguments: args, round: localRound});
+        local: true, provider: call.name === "web_search" ? globalTools?.provider : undefined, arguments: args, round: localRound});
     }
     paint();
     await StrataLocalTools.mapLimit(requested, toolConcurrency, async (call) => {
@@ -3553,7 +3597,7 @@ async function generateReply(targetChat = chat) {
       if (controller.signal.aborted) return;
       const result = raw.ok && call.name === "read_webpage" && typeof StrataCitations !== "undefined"
         ? StrataCitations.annotate(call.name, raw, citationCatalog ??= StrataCitations.forReply(owner.messages, m).catalog) : raw;
-      onTool(m, {event: "result", id: call.id, ok: result.ok, text: result.text,
+      onTool(m, {event: "result", id: call.id, ok: result.ok, skipped: result.skipped, text: result.text,
         chars: result.text.length, truncated: !!result.truncated, ms: performance.now() - started,
         images: result.images || [], vision: !!health.images});
       const view = m.tools.find((item) => item.id === call.id);
@@ -3620,9 +3664,11 @@ $("input").addEventListener("input", autosize);
 $("new-btn").onclick = startChat;
 $("export-btn").onclick = () => {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
-  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
-    `<details><summary>ツール ${t.server ? `${t.server} / ` : ""}${toolDisplayName(t)}${t.ok ? "" : "（エラー）"}</summary>\n\n` +
-    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
+  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) => {
+    const {server, state, reason} = toolDetails(t);
+    return `<details><summary>ツール ${server ? `${server} / ` : ""}${toolDisplayName(t)}${state === "skipped" ? "（未実行）" : t.ok ? "" : "（エラー）"}</summary>\n\n` +
+    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${reason ?? t.result}\n\`\`\`\n\n</details>\n\n`;
+  }).join("");
   const md = messages.map((m) => m.role === "user" ? `## あなた\n\n${m.text}\n` :
     `## ${health.model}\n\n${m.reasoning ? `<details><summary>思考</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
   const a = document.createElement("a");

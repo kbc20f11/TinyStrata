@@ -488,6 +488,7 @@ class SearchTests(unittest.TestCase):
                 with self.assertRaises(search.SearchError) as caught:
                     s.search(query)
                 self.assertEqual(caught.exception.code, 'rate_limited')
+                self.assertEqual(caught.exception.to_dict().get('provider'), 'ddgs' if query == 'first' else None)
             self.assertEqual(runner.call_count, 1)
         finally:
             s.close()

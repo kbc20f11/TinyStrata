@@ -65,6 +65,24 @@ class PageTests(unittest.TestCase):
         self.assertIn('| 26台 | 136万円', value['text'])
         self.assertFalse(value['truncated'])
 
+    def test_search_form_keeps_visible_results_without_filters_controls_or_hidden_content(self):
+        raw = '''<main><form action="/search">
+        <label>検索欄<input name="q" value="非公開の入力"></label>
+        <fieldset><legend>絞り込み</legend><select><option>並び順</option></select>
+        <button>検索実行</button><textarea>下書き</textarea>
+        <datalist><option>入力候補</option></datalist></fieldset>
+        <section><h2>公開一覧</h2><article><a href="/model-a">モデル甲</a><p>文脈長 64K</p></article>
+        <article><h3>モデル乙</h3><p>画像に対応</p></article></section>
+        <div hidden>未公開</div><div aria-hidden="true">見本</div>
+        <p style="display: none">広告</p><script>fetch('/other')</script>
+        </form><form hidden><p>非表示フォーム</p></form></main>'''.encode()
+        value, requests = self.fetch([Response(raw)], 'https://example.com/search?q=cloud')
+        self.assertEqual(value['text'].splitlines(), ['公開一覧', 'モデル甲', '文脈長 64K', 'モデル乙', '画像に対応'])
+        self.assertEqual(len(requests), 1)
+        self.assertFalse(value['javascript_executed'])
+        self.assert_code('empty_text', lambda: page.extract_text(
+            b'<title>Search</title><form><input value="private"><button>Find</button></form>', 'text/html'))
+
     def test_plain_text_long_content_flags_truncation(self):
         value = page.extract_text(('資料\n' + '甲' * 30000).encode(), 'text/plain')
         self.assertTrue(value['truncated'])
@@ -83,8 +101,8 @@ class PageTests(unittest.TestCase):
         self.assertIn(expected, page.extract_text(body.encode(), 'text/html;charset=utf-8')['text'])
         self.assertEqual(page.extract_text(b'\xef\xbb\xbf' + '駅の案内'.encode(), 'text/plain')['text'], '駅の案内')
         self.assertIn(expected, page.extract_text(body.replace('<meta charset="shift_jis">', '<meta http-equiv="Content-Type" content="text/html; charset=shift_jis">').encode('shift_jis'), 'text/html')['text'])
-        self.assert_code('fetch_error', lambda: page.extract_text(b'\xff\xff', 'text/plain'))
-        self.assert_code('fetch_error', lambda: page.extract_text(b'text', 'text/plain;charset=not-an-encoding'))
+        self.assert_code('decode_error', lambda: page.extract_text(b'\xff\xff', 'text/plain'))
+        self.assert_code('decode_error', lambda: page.extract_text(b'text', 'text/plain;charset=not-an-encoding'))
 
     def test_malformed_html_hidden_tags_and_plain_charset(self):
         value = page.extract_text(b'<title>Title</title><p aria-hidden>Shown</p><div hidden><b>Secret</div><p>Next', 'text/html')
@@ -92,7 +110,7 @@ class PageTests(unittest.TestCase):
         self.assertIn('Next', value['text'])
         self.assertNotIn('Secret', value['text'])
         self.assertEqual(page.extract_text('Résumé'.encode('latin-1'), 'text/plain;charset=iso-8859-1')['text'], 'Résumé')
-        self.assert_code('fetch_error', lambda: page.extract_text(b'<script>document.write("only js")</script>', 'text/html'))
+        self.assert_code('empty_text', lambda: page.extract_text(b'<script>document.write("only js")</script>', 'text/html'))
 
     def test_omitted_head_close_and_hidden_css_whitespace_comments(self):
         for html in (b'<html><head><title>Example</title><body><p>Visible body</p></body></html>',
@@ -155,6 +173,13 @@ class PageTests(unittest.TestCase):
             self.assertNotIn('X-Subscription-Token', headers)
         self.assertFalse(value['javascript_executed'])
 
+    def test_request_escapes_japanese_once_and_preserves_encoded_segments_and_query(self):
+        url = 'https://example.com/東京/%E9%A7%85?q=料金%2B2026&tag=a+b#section'
+        value, requests = self.fetch([Response()], url)
+        self.assertEqual(requests[0][2], '/%E6%9D%B1%E4%BA%AC/%E9%A7%85?q=%E6%96%99%E9%87%91%2B2026&tag=a+b')
+        self.assertEqual(value['url'], url.split('#')[0])
+        self.assertEqual(value['requested_url'], value['url'])
+
     def test_redirect_private_downgrade_loop_and_fourth_hop_are_rejected(self):
         for target in ('http://127.0.0.1/private', 'https://user:secret@example.com/', 'http://example.com/downgrade'):
             self.assert_code('invalid_url', lambda: self.fetch([Response(status=302, headers={'Location':target})]))
@@ -167,6 +192,25 @@ class PageTests(unittest.TestCase):
         self.assert_code('too_large', lambda: self.fetch([Response(b'x' * (page.MAX_BYTES + 1))]))
         self.assert_code('unsupported_type', lambda: self.fetch([Response(headers={'Content-Encoding':'gzip'})]))
         self.assert_code('unsupported_type', lambda: self.fetch([Response(headers={'Content-Type':'application/pdf'})]))
+
+    def test_http_status_survives_worker_serialization_without_site_body_or_reason(self):
+        def worker(command, *, stdin, stdout, **kwargs):
+            request = json.dumps({'url': 'https://example.com/', 'timeout': 1}).encode()
+            with mock.patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(request))), \
+                 mock.patch.object(sys, 'stdout', SimpleNamespace(buffer=stdout)), \
+                 mock.patch.object(page._PublicHTTPS, 'request'), \
+                 mock.patch.object(page._PublicHTTPS, 'getresponse', return_value=Response(b'not evidence', status=404)):
+                page._worker_main()
+            return SimpleNamespace(stdin=io.BytesIO(), returncode=0, poll=lambda: 0, wait=lambda **kw: 0)
+        with mock.patch.object(page, 'start_contained', side_effect=worker), self.assertRaises(page.PageError) as caught:
+            page._isolated_read('https://example.com/', threading.Event(), 1)
+        error = caught.exception.to_dict()
+        self.assertEqual(error['code'], 'http_error')
+        self.assertEqual(error['http_status'], 404)
+        self.assertIn('HTTP 404', error['message'])
+        self.assertNotIn('not evidence', error['message'])
+        self.assertNotIn('http_status', page.PageError('http_error', http_status='404').to_dict())
+        self.assertNotIn('http_status', page.PageError('fetch_error').to_dict())
 
     def test_service_cache_error_retry_and_web_settings_no_key_forward(self):
         calls = []

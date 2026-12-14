@@ -205,6 +205,44 @@ async function main(){
  ok(!(await pages.run(call('read_webpage',{url:'https://example.org/#section'}))).ok,'same-page anchor cannot repeat lookup');
  ok((await pages.run(call('web_search',{query:'page context'}))).ok,'search shares page lookup budget');
  ok(!(await pages.run(call('web_search',{query:'fourth lookup'}))).ok,'combined web budget includes repeats');
+ const readsBeforeLimit=f.calls.length;
+ const skipped=await pages.run(call('read_webpage',{url:'https://example.org/more'}));
+ ok(!skipped.ok && skipped.skipped && JSON.parse(skipped.text).code==='web_lookup_limit' &&
+    f.calls.length===readsBeforeLimit,'calls over the shared budget are skipped without network access');
+ const afterBudget=await chatWithToolRounds([
+   toolRound(call('web_search',{query:'catalogue'},'search')),
+   toolRound(call('read_webpage',{url:'https://example.org/a'},'read_a')),
+   toolRound(call('read_webpage',{url:'https://example.org/b'},'read_b')),
+   [chunk({content:'Done.'}),chunk({},'stop'),'[DONE]']
+ ]);
+ const remaining=afterBudget.requests[3].tools.map(t=>t.function.name);
+ ok(afterBudget.requests[2].tools.some(t=>t.function.name==='read_webpage') &&
+    remaining.includes('calculate') && !remaining.includes('read_webpage') && !remaining.includes('web_search'),
+    'only the exhausted web tools are withdrawn in the following round');
+ const parallel=await chatWithToolRounds([
+   toolRound(...['a','b','c','d'].map(id=>call('read_webpage',{url:'https://example.org/'+id},id))),
+   [chunk({content:'Answer based on available pages.'}),chunk({},'stop'),'[DONE]']
+ ]);
+ ok(parallel.message.tools[3].state==='skipped' && parallel.calls.length===3 &&
+    parallel.requests[1].messages.filter(m=>m.role==='tool').length===3,'over-budget parallel call has no fake tool result');
+ const show=fixture().ctx;
+ show.tr=(key,fallback,params)=>params ? key+' '+params.n : key;
+ vm.runInContext(app.slice(app.indexOf('const webToolDetails'),app.indexOf('function toolPreview(')),show);
+ const past={name:'web_search',local:true,server:'TinyStrata',state:'done',ok:true};
+ for(const [provider,caption] of Object.entries({brave:'Brave LLM Context',ddgs:'DDGS',tavily:'Tavily Search'})){
+   const tool={...past,provider:'old',result:JSON.stringify({provider})};
+   ok(show.toolDetails(tool).server===caption,'result provider takes precedence over the current settings: '+provider);
+ }
+ ok(show.toolDetails({...past,provider:'tavily',state:'running'}).server==='Tavily Search' &&
+    !show.toolDetails({...past,result:'{}'}).server && !show.toolDetails({...past,name:'read_webpage'}).server &&
+    !show.toolDetails({...past,name:'calculate'}).server,'local tools do not invent a provider');
+ ok(show.toolDetails({server:'adapter',name:'web_search',state:'done'}).server==='adapter','external tool labels stay intact');
+ const legacy={...past,name:'read_webpage',state:'error',ok:false,
+   result:JSON.stringify({error:'Web lookup limit reached for this reply',code:'tool_error'})};
+ ok(show.toolDetails(legacy).state==='skipped' && show.toolDetails(legacy).reason.endsWith(' 3') &&
+    legacy.state==='error','saved lookup limits are displayed as skipped without rewriting history');
+ const missingPage={...legacy,result:JSON.stringify({error:'HTTP 404',code:'http_error'})};
+ ok(show.toolDetails(missingPage).state==='error' && show.toolDetails(missingPage).reason==='HTTP 404','actual page errors retain the site status');
  const cancelled=new AbortController();cancelled.abort();
  await assert.rejects(a.session({}).run(call('get_current_time',{}),cancelled.signal),e=>e.name==='AbortError');checks++;
  f.calls.length=0;
@@ -219,7 +257,14 @@ async function main(){
  let r=await session.run(call('web_search',{query:'Official docs'}));
  ok(r.ok&&r.sources.length===1&&f.calls.length===1,'search result and citations returned');
  r=await session.run(call('web_search',{query:'  official   DOCS '}));
- ok(!r.ok&&f.calls.length===1,'duplicate search does not issue another provider request');
+ const duplicate=show.toolDetails({...past,provider:'brave',state:'skipped',ok:false,result:r.text});
+ ok(!r.ok&&r.skipped&&!duplicate.server&&duplicate.reason==='localTools.duplicateLookup'&&f.calls.length===1,'duplicate search is skipped without a provider request');
+ const providerError=fixture();
+ providerError.ctx.fetch=async()=>({ok:false,status:503,json:async()=>({error:{code:'authentication',message:'Rejected',provider:'tavily'}})});
+ const failedSearch=await providerError.api.session({webSearch:true}).run(call('web_search',{query:'Catalogue'}));
+ const failedTool={...past,state:'error',ok:false,provider:'ddgs',result:failedSearch.text};
+ ok(show.toolDetails(failedTool).server==='Tavily Search' && !show.toolDetails({...failedTool,result:'{}'}).server,
+    'failed searches use only a confirmed provider from the response');
  await session.run(call('web_search',{query:'second'}));
  r=await session.run(call('web_search',{query:'third'}));
  ok(!r.ok&&f.calls.length===2,'search budget includes failed/repeated attempts');

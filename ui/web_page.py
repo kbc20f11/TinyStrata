@@ -23,35 +23,44 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 512 * 1024
 MAX_TEXT = 20000
 MAX_WORKER_BYTES = 128 * 1024
 TIMEOUT = 10
 _MESSAGES = {
-    'invalid_url': 'Use a public HTTP or HTTPS URL on its default port, without credentials.',
-    'blocked_address': 'This URL resolves to a private or unsupported network address.',
-    'unsupported_type': 'Only static HTML and plain-text web pages are supported; JavaScript and document files are not executed.',
-    'too_large': 'The page exceeds the512 KiB download limit.',
-    'redirect_limit': 'The page redirected too many times.',
-    'timeout': 'The page could not be read within10 seconds.',
-    'cancelled': 'The page read was cancelled.',
-    'busy': 'The page-reading queue is full. Try again shortly.',
-    'http_error': 'The website did not return a successful page response.',
-    'fetch_error': 'The page could not be read. It may require JavaScript, authentication or allow browser access only.',
-    'runtime_unavailable': 'The page reader requires process containment. Update the TinyStrata core and restart the UI.',
+    'invalid_url': '認証情報を含まない公開ページの HTTP または HTTPS の URL を標準ポートで指定してください。',
+    'blocked_address': 'この URL の接続先は非公開または未対応のネットワークです。',
+    'unsupported_type': 'この形式または圧縮方式には対応していません。閲覧できるのは非圧縮の HTML とプレーンテキストです。',
+    'too_large': 'ページのデータが取得上限の 512 KiB を超えています。',
+    'redirect_limit': 'ページの転送先をたどれませんでした。',
+    'timeout': 'ページの取得が 10 秒以内に完了しませんでした。',
+    'cancelled': 'ページの取得を中止しました。',
+    'busy': 'ページの取得待ちが上限に達しました。少し待ってからお試しください。',
+    'http_error': 'サイトからページを取得できませんでした。',
+    'empty_text': 'ページを取得しましたが、読み取れる本文がありません。表示に JavaScript が必要な場合があります。',
+    'decode_error': 'ページの文字コードを判別できないか、文字を正しく読み取れませんでした。',
+    'fetch_error': 'ページを取得できませんでした。',
+    'runtime_unavailable': 'ページ閲覧に必要な実行環境がありません。TinyStrata を更新して再起動してください。',
 }
 
 
 class PageError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, *, http_status=None):
         self.code = code if code in _MESSAGES else 'fetch_error'
         self.message = _MESSAGES[self.code]
+        self.http_status = None
+        if self.code == 'http_error' and type(http_status) is int and 100 <= http_status <= 999:
+            self.http_status = http_status
+            self.message = f'サイトが HTTP {http_status} を返したため、ページを取得できませんでした。'
         super().__init__(self.message)
 
     def to_dict(self):
-        return {'code': self.code, 'message': self.message}
+        result = {'code': self.code, 'message': self.message}
+        if self.http_status is not None:
+            result['http_status'] = self.http_status
+        return result
 
 
 def start_contained(command, **kwargs):
@@ -146,7 +155,10 @@ class _PublicHTTPS(_PublicHTTP):
 
 class _Text(HTMLParser):
     """Extract static readable body text, preserving paragraph/table boundaries."""
-    _skip = {'script', 'style', 'template', 'noscript', 'svg', 'head', 'nav', 'footer', 'aside', 'form'}
+    # Search pages may wrap the entire results list in the filter form.
+    # Ignore the controls themselves, keeping visible headings and results.
+    _skip = {'script', 'style', 'template', 'noscript', 'svg', 'head', 'title', 'nav', 'footer', 'aside',
+             'button', 'label', 'legend', 'select', 'textarea', 'datalist', 'option'}
     _blocks = {'p', 'div', 'section', 'article', 'main', 'li', 'ul', 'ol', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'pre', 'blockquote'}
     _void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
 
@@ -230,7 +242,7 @@ def extract_text(raw, content_type):
     except (LookupError, UnicodeError):
         # Replacing a station name/number with mojibake creates misleading
         # evidence. An unreadable page must be an explicit failed tool result.
-        raise PageError('fetch_error') from None
+        raise PageError('decode_error') from None
     title = ''
     if mime != 'text/plain':
         parser = _Text()
@@ -243,7 +255,7 @@ def extract_text(raw, content_type):
     lines = [' '.join(line.split()) for line in text.splitlines()]
     text = '\n'.join(line for line in lines if line).strip()
     if not text:
-        raise PageError('fetch_error')
+        raise PageError('empty_text')
     return {'title': title, 'text': text[:MAX_TEXT], 'truncated': len(text) > MAX_TEXT,
             'content_type': mime, 'extracted_characters': min(len(text), MAX_TEXT)}
 
@@ -262,7 +274,10 @@ def _fetch(url, timeout):
             raise PageError('timeout')
         conn = (_PublicHTTPS if parts.scheme == 'https' else _PublicHTTP)(parts.hostname, timeout=remaining)
         try:
-            conn.request('GET', parts.path + ('?' + parts.query if parts.query else ''), headers={
+            # http.client requires an ASCII request target. Preserve existing
+            # escapes and query delimiters when encoding Japanese URLs.
+            target = parts.path + ('?' + parts.query if parts.query else '')
+            conn.request('GET', quote(target, safe="/?:@!$&'()*+,;=%[]"), headers={
                 'Accept': 'text/html,application/xhtml+xml,text/plain',
                 'Accept-Encoding': 'identity', 'User-Agent': 'TinyStrata/1', 'Connection': 'close'})
             response = conn.getresponse()
@@ -276,7 +291,7 @@ def _fetch(url, timeout):
                     raise PageError('invalid_url')
                 continue
             if response.status != 200:
-                raise PageError('http_error')
+                raise PageError('http_error', http_status=response.status)
             encodings = response.getheader('Content-Encoding', '').lower().split(',')
             if any(item.strip() not in ('', 'identity') for item in encodings):
                 raise PageError('unsupported_type')
@@ -351,7 +366,8 @@ def _isolated_read(url, cancel, timeout):
                 raise PageError('fetch_error')
             value = json.loads(data)
             if not value.get('ok'):
-                raise PageError(value.get('error', {}).get('code'))
+                error = value.get('error', {})
+                raise PageError(error.get('code'), http_status=error.get('http_status'))
             return value['page']
         finally:
             if process.stdin and not process.stdin.closed:

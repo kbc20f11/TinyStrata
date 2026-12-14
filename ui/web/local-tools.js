@@ -35,6 +35,7 @@
       const error = new Error(value.error?.message || (typeof value.error === "string" ? value.error : `HTTP ${response.status}`));
       error.code = value.error?.code; error.retryAfter = value.error?.retry_after;
       error.status = response.status;
+      error.provider = value.error?.provider;
       throw error;
     }
     return value;
@@ -93,6 +94,14 @@
       limitReached = true;
       return new Error(message);
     }
+    function reserveLookup() {
+      if (searches >= MAX_SEARCHES) {
+        const error = overLimit("Search and page reading share a limit of " + MAX_SEARCHES + " lookups per reply. This call was not run.");
+        error.code = "web_lookup_limit";
+        throw error;
+      }
+      searches++;
+    }
     function recordFailure(key) {
       if (failed.has(key)) repeatedFailure = true;
       failed.add(key);
@@ -108,20 +117,20 @@
           key = JSON.stringify([call.name, fields.map((field) => [field, args[field]])]);
         if (++total > MAX_CALLS) throw overLimit("Tool-call limit reached");
         if (call.name === "web_search" && settings.webSearch) {
-          if (++searches > MAX_SEARCHES) throw overLimit("Search limit reached for this reply");
+          reserveLookup();
           if (Object.keys(args).some((key) => key !== "query") || typeof args.query !== "string") throw badCall("Expected a search query");
           const query = args.query.trim().replace(/\s+/g, " ");
           key = "query:" + query.toLowerCase();
-          if (seen.has(key)) throw badCall("This query was already searched in this reply; use its existing result");
+          if (seen.has(key)) throw Object.assign(badCall("This query was already searched in this reply; use its existing result"), {code: "duplicate_lookup"});
           seen.add(key);
           const value = await json("local-ui/search", {method: "POST", body: {query}, signal, headers: options.headers});
           return {ok: true, text: JSON.stringify(value), sources: value.results || [], cached: !!value.cached};
         }
         if (call.name === "read_webpage" && settings.webSearch) {
-          if (++searches > MAX_SEARCHES) throw overLimit("Web lookup limit reached for this reply");
+          reserveLookup();
           if (Object.keys(args).some((key) => key !== "url") || typeof args.url !== "string" || args.url.length > 2048) throw badCall("Expected a public webpage URL");
           key = "url:" + args.url.trim().split("#", 1)[0];
-          if (seen.has(key)) throw badCall("This page was already requested in this reply; use its existing result");
+          if (seen.has(key)) throw Object.assign(badCall("This page was already requested in this reply; use its existing result"), {code: "duplicate_lookup"});
           seen.add(key);
           const value = await json("local-ui/webpage", {method: "POST", body: {url: args.url}, signal, headers: options.headers});
           return {ok: true, text: JSON.stringify(value), sources: [{title: value.title, url: value.url}], cached: !!value.cached, truncated: !!value.truncated};
@@ -157,11 +166,13 @@
         } else if (error.badCall || invalidInput.has(error.code) || (call.name === "calculate" && error.status === 400)) {
           recordFailure(key);
         }
-        return {ok: false, text: JSON.stringify({error: error.message || "Tool failed", code: error.code || "tool_error",
-          ...(error.retryAfter == null ? {} : {retry_after: error.retryAfter})}), images: [], files: []};
+        return {ok: false, skipped: error.code === "web_lookup_limit" || error.code === "duplicate_lookup",
+          text: JSON.stringify({error: error.message || "Tool failed", code: error.code || "tool_error",
+            ...(call.name === "web_search" && error.provider ? {provider: error.provider} : {}),
+            ...(error.retryAfter == null ? {} : {retry_after: error.retryAfter})}), images: [], files: []};
       }
     }
-    return {run, get wrapUpReason() {
+    return {run, get webExhausted() { return searches >= MAX_SEARCHES; }, get wrapUpReason() {
       if (limitReached || total >= MAX_CALLS) return "limit";
       return repeatedFailure ? "repeated_failure" : null;
     }};
@@ -235,7 +246,7 @@
     data.model_text_truncated = true;
     return JSON.stringify(data);
   }
-  const api = {MAX_ROUNDS, MAX_CALLS, guidance, wrapUpMessage, definitions, json, executePython, mergeCalls, parseCall, session, combined, mapLimit,
+  const api = {MAX_ROUNDS, MAX_CALLS, MAX_SEARCHES, guidance, wrapUpMessage, definitions, json, executePython, mergeCalls, parseCall, session, combined, mapLimit,
     safeURL, safeImage, modelToolResult};
   root.StrataLocalTools = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

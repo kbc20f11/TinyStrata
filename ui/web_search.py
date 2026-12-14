@@ -67,10 +67,13 @@ class SearchError(Exception):
         self.message = _MESSAGES[self.code]
         self.retry_after = max(0, int(math.ceil(retry_after))) if retry_after is not None else None
         self.retryable = retryable
+        self.provider = None
         super().__init__(self.message)
 
     def to_dict(self):
         out = {'code': self.code, 'message': self.message}
+        if self.provider is not None:
+            out['provider'] = self.provider
         if self.retry_after is not None:
             out['retry_after'] = self.retry_after
         return out
@@ -636,6 +639,9 @@ class SearchService:
         except Exception:
             flight.error = SearchError('provider_error')
         finally:
+            # Only attribute a failure to a provider after starting its worker.
+            if flight.error and run_until is not None:
+                flight.error.provider = flight.settings['provider']
             with self._condition:
                 self._flights.pop(key, None)
                 flight.done.set()
