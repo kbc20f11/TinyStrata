@@ -250,15 +250,24 @@ async function main(){
     parallel.requests[1].messages.filter(m=>m.role==='tool').length===3,'over-budget parallel call has no fake tool result');
  const show=fixture().ctx;
  show.tr=(key,fallback,params)=>params ? key+' '+params.n : key;
- vm.runInContext(app.slice(app.indexOf('const webToolDetails'),app.indexOf('function toolPreview(')),show);
+ vm.runInContext(app.split('\n').find(line=>line.startsWith('const esc = ')),show);
+ vm.runInContext(app.slice(app.indexOf('function toolDisplayName('),app.indexOf('function toolSourceLabel(')),show);
  const past={name:'web_search',local:true,server:'TinyStrata',state:'done',ok:true};
- for(const [provider,caption] of Object.entries({brave:'Brave LLM Context',ddgs:'DDGS',tavily:'Tavily Search'})){
+ for(const [provider,caption] of Object.entries({brave:'Brave検索',ddgs:'DuckDuckGo検索',tavily:'Tavily検索'})){
    const tool={...past,provider:'old',result:JSON.stringify({provider})};
-   ok(show.toolDetails(tool).server===caption,'result provider takes precedence over the current settings: '+provider);
+   const details=show.toolDetails(tool);
+   ok(!details.server && show.toolDisplayName(tool,details.searchName)===caption,'result provider takes precedence over the current settings: '+provider);
  }
- ok(show.toolDetails({...past,provider:'tavily',state:'running'}).server==='Tavily Search' &&
-    !show.toolDetails({...past,result:'{}'}).server && !show.toolDetails({...past,name:'read_webpage'}).server &&
-    !show.toolDetails({...past,name:'calculate'}).server,'local tools do not invent a provider');
+ const query='aaa   bbb <tag> & "指定"', saved={...past,arguments:{query}};
+ ok(show.toolPreviewHtml(saved,'')==='「<bdi>aaa bbb &lt;tag&gt; &amp; &quot;指定&quot;</bdi>」' && saved.arguments.query===query,'only the search preview is quoted and escaped');
+ ok(show.toolPreviewHtml({...saved,local:false},'')===show.toolPreviewHtml(saved,'') &&
+    show.toolPreviewHtml(past,'')==='' && show.toolPreviewHtml({...saved,server:'external',local:false},'external')==='external',
+    'old local queries use the same brackets while empty and external previews are unchanged');
+ ok(show.toolPreviewHtml({...past,name:'read_webpage',arguments:{url:'https://example.org'}},'')==='https://example.org','page URLs do not get search brackets');
+ ok(show.toolDetails({...past,provider:'ddgs',state:'running'}).hint.includes('Yahoo!'),'DDGS discloses other search engines');
+ ok(show.toolDetails({...past,provider:'tavily',state:'running'}).searchName==='Tavily検索' &&
+    !show.toolDetails({...past,result:'{}'}).searchName && !show.toolDetails({...past,name:'read_webpage'}).searchName &&
+    !show.toolDetails({...past,name:'calculate'}).searchName,'local tools do not invent a provider');
  ok(show.toolDetails({server:'adapter',name:'web_search',state:'done'}).server==='adapter','external tool labels stay intact');
  const legacy={...past,name:'read_webpage',state:'error',ok:false,
    result:JSON.stringify({error:'Web lookup limit reached for this reply',code:'tool_error'})};
@@ -281,12 +290,12 @@ async function main(){
  ok(r.ok&&r.sources.length===1&&f.calls.length===1,'search result and citations returned');
  r=await session.run(call('web_search',{query:'  official   DOCS '}));
  const duplicate=show.toolDetails({...past,provider:'brave',state:'skipped',ok:false,result:r.text});
- ok(!r.ok&&r.skipped&&!duplicate.server&&duplicate.reason==='localTools.duplicateLookup'&&f.calls.length===1,'duplicate search is skipped without a provider request');
+ ok(!r.ok&&r.skipped&&!duplicate.server&&!duplicate.searchName&&duplicate.reason==='localTools.duplicateLookup'&&f.calls.length===1,'duplicate search is skipped without a provider request');
  const providerError=fixture();
  providerError.ctx.fetch=async()=>({ok:false,status:503,json:async()=>({error:{code:'authentication',message:'Rejected',provider:'tavily'}})});
  const failedSearch=await providerError.api.session({webSearch:true}).run(call('web_search',{query:'Catalogue'}));
  const failedTool={...past,state:'error',ok:false,provider:'ddgs',result:failedSearch.text};
- ok(show.toolDetails(failedTool).server==='Tavily Search' && !show.toolDetails({...failedTool,result:'{}'}).server,
+ ok(show.toolDetails(failedTool).searchName==='Tavily検索' && !show.toolDetails({...failedTool,result:'{}'}).searchName,
     'failed searches use only a confirmed provider from the response');
  await session.run(call('web_search',{query:'second'}));
  r=await session.run(call('web_search',{query:'third'}));

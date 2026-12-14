@@ -2369,10 +2369,10 @@ const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Wri
                     done: ["st-badge--success", () => tr("tool.done", "Done")], error: ["st-badge--error", () => tr("tool.error", "Error")],
                     skipped: ["st-badge--queued", () => tr("tool.skipped", "Not run")]};
 // Stored chats may still contain the display name from an older UI language.
-function toolDisplayName(t) {
+function toolDisplayName(t, searchName) {
   if (t.local || t.server === "TinyStrata") {
     switch (t.name) {
-      case "web_search": return tr("localTools.search", "Web search");
+      case "web_search": return searchName || tr("localTools.search", "Web search");
       case "run_python": return tr("localTools.python", "Python");
       case "read_webpage": return tr("localTools.webpage", "Read webpage");
       case "get_current_time": return tr("localTools.clock", "Current time");
@@ -2397,13 +2397,6 @@ function toolDetails(t) {
   if (t.result && (!t.ok || t.name === "web_search")) {
     try { data = JSON.parse(t.result); } catch (_) { /* Old plain-text output. */ }
   }
-  if (t.name === "web_search") {
-    switch (data?.provider || (t.state === "running" ? t.provider : undefined)) {
-      case "brave": details.server = "Brave LLM Context"; break;
-      case "tavily": details.server = "Tavily Search"; break;
-      case "ddgs": details.server = "DDGS"; break;
-    }
-  }
   if (!t.ok && (data?.code === "web_lookup_limit" ||
       (data?.code === "tool_error" && ["Web lookup limit reached for this reply", "Search limit reached for this reply"].includes(data.error)))) {
     details.state = "skipped";
@@ -2418,6 +2411,16 @@ function toolDetails(t) {
   } else if (!t.ok && t.name === "read_webpage" && typeof data?.error === "string") {
     details.reason = data.code === "fetch_error" ? tr("localTools.readFailed", "Unable to read the page") : data.error;
   }
+  if (t.name === "web_search" && details.state !== "skipped") {
+    switch (data?.provider || (t.state === "running" ? t.provider : undefined)) {
+      case "brave": details.searchName = "Brave検索"; details.hint = "Brave LLM Context"; break;
+      case "tavily": details.searchName = "Tavily検索"; details.hint = "Tavily Search"; break;
+      case "ddgs":
+        details.searchName = "DuckDuckGo検索";
+        details.hint = "DDGSはYahoo!を先に試し、必要に応じてDuckDuckGo、Startpage、Mojeekも使います。";
+        break;
+    }
+  }
   if (t.result != null) webToolDetails.set(t, {result: t.result, state: t.state, details});
   return details;
 }
@@ -2426,7 +2429,6 @@ function toolPreview(t, args) {
   let preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
   if (t.local && t.name === "ask_user") preview = t.arguments?.questions?.[0]?.question || "";
   if (t.local && t.name === "render_visualization") preview = t.arguments?.title || "";
-  if (t.local && t.name === "web_search") preview = t.arguments?.query || "";
   if (t.local && t.name === "read_webpage") preview = t.arguments?.url || "";
   if (t.local && ["get_current_time", "calculate"].includes(t.name)) {
     preview = t.arguments?.expression || t.arguments?.timezone || "";
@@ -2449,6 +2451,14 @@ function toolPreview(t, args) {
   }
   return String(preview).replace(/\s+/g, " ").slice(0, 200);
 }
+function toolPreviewHtml(t, args) {
+  if (t.name === "web_search" && (t.local || t.server === "TinyStrata")) {
+    const query = String(t.arguments?.query ?? "").trim().replace(/\s+/g, " ");
+    // Let only the text between the brackets shrink on narrow screens.
+    return query ? "「<bdi>" + esc(query) + "</bdi>」" : "";
+  }
+  return esc(toolPreview(t, args));
+}
 function toolSourceLabel(kind) {
   if (kind === "candidate") return tr("localTools.searchCandidates", "Search results");
   if (kind === "evidence") return tr("localTools.readSources", "Sources read");
@@ -2468,7 +2478,7 @@ function toolSourcesHtml(t, kind = toolSourceKind(t)) {
   return links && kind ? `<span class="tool-sources__label">${esc(toolSourceLabel(kind))}</span>${links}` : links;
 }
 function toolHtml(t, k) {
-  const {state, server, reason} = toolDetails(t);
+  const {state, server, reason, searchName, hint} = toolDetails(t);
   const [cls, labelOf] = TOOL_STATE[state] || ["", () => state];
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
   let body = "";
@@ -2480,9 +2490,9 @@ function toolHtml(t, k) {
   }
   const sourceKind = toolSourceKind(t), sources = toolSourcesHtml(t, sourceKind);
   return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(state)}"${t.open ? " open" : ""}>` +
-    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(toolDisplayName(t))}</span>` +
+    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(hint || t.name || "")}">${esc(toolDisplayName(t, searchName))}</span>` +
     `<span class="tool-call__server muted small"${server ? "" : " hidden"}>${esc(server)}</span>` +
-    `<span class="tool-call__preview muted">${esc(toolPreview(t, args))}</span>` +
+    `<span class="tool-call__preview muted">${toolPreviewHtml(t, args)}</span>` +
     `<span class="st-badge st-badge--icon ${cls}" data-tool-badge>${statusIcon(state)}${esc(labelOf())}</span><span class="tool-call__time muted small" hidden></span>` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body">${body}</div></details>` +
     `<div class="tool-sources" data-source-kind="${sourceKind}" aria-label="${esc(toolSourceLabel(sourceKind))}"${sources ? "" : " hidden"}>${sources}</div>`;
@@ -2505,16 +2515,19 @@ function writeToolText(pre, value) {
   pre.scrollTop = top; pre.scrollLeft = left;
 }
 function patchToolPart(part, t, k) {
-  const {state, server: provider, reason} = toolDetails(t);
+  const {state, server: provider, reason, searchName, hint} = toolDetails(t);
   const details = part.querySelector(".tool-call"), wasOpen = details.open, find = (selector) => part.querySelector(selector);
   if (wasOpen && !t.open) part._toolScroll = [...part.querySelectorAll(".tool-call__pre")].map((pre) => [pre.scrollTop, pre.scrollLeft]);
   details.dataset.tool = String(k); details.dataset.state = state;
   if (details.open !== !!t.open) details.open = !!t.open;
-  const name = find(".tool-call__name"); name.textContent = toolDisplayName(t); name.title = t.name || "";
+  const name = find(".tool-call__name"); name.textContent = toolDisplayName(t, searchName); name.title = hint || t.name || "";
   const server = find(".tool-call__server"); server.hidden = !provider; server.textContent = provider;
   const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
-  const preview = toolPreview(t, args), previewNode = find(".tool-call__preview");
-  if (previewNode.textContent !== preview) previewNode.textContent = preview;
+  const preview = toolPreviewHtml(t, args), previewNode = find(".tool-call__preview");
+  if (previewNode._preview !== preview) {
+    previewNode.innerHTML = preview;
+    previewNode._preview = preview;
+  }
   const [cls, labelOf] = TOOL_STATE[state] || ["", () => state], badge = find("[data-tool-badge]");
   const badgeMarkup = statusIcon(state) + esc(labelOf());
   badge.className = `st-badge st-badge--icon ${cls}`;
@@ -3729,8 +3742,8 @@ $("new-btn").onclick = startChat;
 $("export-btn").onclick = () => {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
   const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) => {
-    const {server, state, reason} = toolDetails(t);
-    return `<details><summary>ツール ${server ? `${server} / ` : ""}${toolDisplayName(t)}${state === "skipped" ? "（未実行）" : t.ok ? "" : "（エラー）"}</summary>\n\n` +
+    const {server, state, reason, searchName} = toolDetails(t);
+    return `<details><summary>ツール ${server ? `${server} / ` : ""}${toolDisplayName(t, searchName)}${state === "skipped" ? "（未実行）" : t.ok ? "" : "（エラー）"}</summary>\n\n` +
     `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${reason ?? t.result}\n\`\`\`\n\n</details>\n\n`;
   }).join("");
   const md = messages.map((m) => m.role === "user" ? `## あなた\n\n${m.text}\n` :

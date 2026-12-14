@@ -65,6 +65,8 @@ main { flex: 1; min-height: 0; display: flex; }
 .tool-call__name { font: 500 var(--st-fs-sm)/1.2 var(--st-font-mono); color: var(--st-ink); white-space: nowrap;
                    min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tool-call__preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--st-fs-xs); }
+.tool-call__preview:has(> bdi) { display: flex; }
+.tool-call__preview > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tool-call .st-badge, .tool-call summary .small { flex: none; }
 .tool-call[data-state="error"] { border-color: color-mix(in srgb, var(--st-danger) 35%, var(--st-line)); }
 .tool-call[data-state="running"] .st-badge::before, .tool-call[data-state="writing"] .st-badge::before { animation: blink 1s steps(2) infinite; }
