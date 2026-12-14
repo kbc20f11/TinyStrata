@@ -691,6 +691,8 @@ function render(m) {
     setPill("loading", tr("model.loading", "Loading…"));
   } else if (modelOp === "unload") {
     setPill("unloading", tr("model.unloading", "Unloading…"));
+  } else if (busy?.question && tab === "chat") {
+    setPill("queued", "回答待ち");
   } else if (localLoad) {
     setPill("loading", tr("model.loading", "Loading…"));
   } else if (live.state === "reading") {
@@ -706,7 +708,7 @@ function render(m) {
   modelButton(live);
   renderPlacement(m);
   renderContext(m);
-  if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
+  if (!modelOp && !localLoad && !busy?.question && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "settings" && !$("settings-about").hidden) renderAbout(eng, hw, st);
@@ -1142,7 +1144,7 @@ function markdown(text) {
 // Model defaults omit sampling fields; explicit slider edits always send their
 // values. Recognize the old numeric sentinel only while migrating old settings.
 const DEFAULTS = {thinkingByModel: {}, thinkingBudget: 8192, temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, mcp: true, math: true,
-                  chatList: true, whileBusy: "wait", webSearch: true, autoCompact: true};
+                  chatList: true, whileBusy: "wait", webSearch: true, autoCompact: true, askUser: true, visualization: true};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 const serverSamplingDefaults = new Map();
 let samplingDefaultsEpoch = 0;
@@ -2202,7 +2204,7 @@ function renderTerminalStats(el, m, streaming) {
   const source = terminalWord(s.rateSource || "native");
   const values = [];
   if (terminalNumber(s.firstTokenMs)) values.push(["first", terminalWord("first"), `${fmt(s.firstTokenMs / 1000, 1)} s`, terminalWord("client")]);
-  if (terminalNumber(s.decodeRate)) values.push(["output", terminalWord("output"), `${fmt(s.decodeRate, 1)} tok/s`, source, "speed"]);
+  if (!(active && busy.question) && terminalNumber(s.decodeRate)) values.push(["output", terminalWord("output"), `${fmt(s.decodeRate, 1)} tok/s`, source, "speed"]);
   if (terminalNumber(s.generated)) values.push(["tokens", terminalWord("tokens"), `${fmt(s.generated)}${!active && !s.finalCount ? "+" : ""}`,
     !active && !s.finalCount ? terminalWord("incomplete") : s.finalCount ? terminalWord("native") : terminalWord("live")]);
   const readTokens = terminalNumber(s.readTokens) ? s.readTokens : terminalNumber(s.inputTokens)
@@ -2253,6 +2255,8 @@ function renderTerminalStats(el, m, streaming) {
   phase._clockPrefix = null;
   if (active && m.compacting) {
     status = tr("context.compacting", "Summarizing earlier conversation…");
+  } else if (active && busy.question) {
+    status = "回答を待っています";
   } else if (active && busy.outputPhase === "proofreading") {
     status = terminalWord("proofreading");
   } else if (active && !terminalNumber(s.firstTokenMs) && !s.roundGenerating) {
@@ -2279,13 +2283,13 @@ function terminalMessageElement(m, cached = null) {
 function refreshTerminalStats() {
   if (!busy || !busy.msg.stats) return;
   const m = busy.msg;
-  m.stats.elapsedMs = Math.max(0, performance.now() - busy.startedMono);
+  m.stats.elapsedMs = Math.max(0, (busy.question?.started ?? performance.now()) - busy.startedMono);
   const el = terminalMessageElement(m, busy.element);
   if (el) { busy.element = el; renderTerminalStats(el, m, true); }
 }
 
 function refreshTerminalClock(owner) {
-  if (busy !== owner || !owner.msg.stats) return;
+  if (busy !== owner || owner.question || !owner.msg.stats) return;
   const m = owner.msg;
   m.stats.elapsedMs = Math.max(0, performance.now() - owner.startedMono);
   const el = terminalMessageElement(m, owner.element);
@@ -2373,6 +2377,8 @@ function toolDisplayName(t) {
       case "read_webpage": return tr("localTools.webpage", "Read webpage");
       case "get_current_time": return tr("localTools.clock", "Current time");
       case "calculate": return tr("localTools.calculate", "Calculator");
+      case "ask_user": return "選択肢で確認";
+      case "render_visualization": return "グラフ";
     }
   }
   return t.tool || t.name || "ツール";
@@ -2418,6 +2424,8 @@ function toolDetails(t) {
 
 function toolPreview(t, args) {
   let preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
+  if (t.local && t.name === "ask_user") preview = t.arguments?.questions?.[0]?.question || "";
+  if (t.local && t.name === "render_visualization") preview = t.arguments?.title || "";
   if (t.local && t.name === "web_search") preview = t.arguments?.query || "";
   if (t.local && t.name === "read_webpage") preview = t.arguments?.url || "";
   if (t.local && ["get_current_time", "calculate"].includes(t.name)) {
@@ -2697,6 +2705,25 @@ function renderAnswerBubble(bubble, m, streaming, timeline = null, primaryThough
     }
   };
   const toolPart = (tool, index, key) => {
+    const question = busy?.question?.tool === tool ? busy.question : null;
+    if (tool.local && (question || tool.ok && ["ask_user", "render_visualization"].includes(tool.name))) {
+      const cardKey = key + (question ? ":question" : ":card");
+      // Retain user input, slider position and keyboard focus across token updates.
+      try {
+        add(cardKey, () => {
+          const host = document.createElement("div");
+          if (question) StrataAskUser.render(host, question.spec, question);
+          else if (tool.name === "ask_user") StrataAskUser.render(host, StrataAskUser.validate(tool.arguments), {answer: JSON.parse(tool.result)});
+          else StrataVisualization.render(host, StrataVisualization.validate(tool.arguments));
+          return host;
+        });
+        return;
+      } catch (_) {
+        // An unreadable saved card can still be inspected as a tool result.
+        // A live question must never wait on controls that failed to render.
+        if (question) throw new Error("質問を表示できませんでした。もう一度お試しください。");
+      }
+    }
     const part = add(key, () => {
       const node = document.createElement("div"); node.className = "tool-block";
       node.innerHTML = toolHtml(tool, index) + '<div class="tool-media"></div>'; return node;
@@ -3273,7 +3300,7 @@ function renderBackgroundReply() {
   }
   bar._chatId = target.id;
   bar.querySelector("span").textContent = busy?.chat === target
-    ? tr("chat.backgroundReply", "Replying in another chat")
+    ? busy.question ? "別のチャットで回答を待っています" : tr("chat.backgroundReply", "Replying in another chat")
     : tr("chat.backgroundPending", "An unsent message is waiting in another chat");
   bar.querySelector("button").textContent = tr("chat.openReply", "Open chat");
   bar.querySelector("button").title = titleOf(target);
@@ -3299,7 +3326,7 @@ function park(p, own) {
 }
 function requestCut() {
   if (!busy || busy.cut) return;
-  if ((busy.msg.tools || []).some((t) => t.state === "running")) { busy.cutAfterTool = true; return; }   // let the tool finish
+  if (!busy.question && (busy.msg.tools || []).some((t) => t.state === "running")) { busy.cutAfterTool = true; return; }   // let the tool finish
   busy.cut = true;
   busy.controller.abort();
 }
@@ -3466,7 +3493,36 @@ async function generateReply(targetChat = chat) {
   if (settings.max) body.max_tokens = +settings.max;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
-  const enabledTools = owner.settings, localSession = StrataLocalTools.session(enabledTools, {headers});
+  const enabledTools = owner.settings;
+  const localSession = StrataLocalTools.session(enabledTools, {headers, ask: async (id, spec) => {
+    const started = performance.now(), signal = controller.signal;
+    const tool = m.tools.find(t => t.id === id);
+    try {
+      return await new Promise((resolve, reject) => {
+        const cancel = () => reject(new DOMException("Cancelled", "AbortError"));
+        if (signal.aborted) { cancel(); return; }
+        const question = {tool, spec, started, cancel,
+          onSubmit: answer => { if (owner.question === question) resolve(answer); },
+          onCancel: () => { if (owner.question === question) controller.abort(); }};
+        owner.question = question;
+        paintLive();
+        signal.addEventListener("abort", cancel, {once: true});
+        refreshTerminalStats();
+        paint();
+        renderBackgroundReply();
+      });
+    } finally {
+      if (owner.question) signal.removeEventListener("abort", owner.question.cancel);
+      delete owner.question;
+      paintLive();
+      // Picking an answer takes no inference time.
+      const paused = performance.now() - started;
+      owner.startedMono += paused;
+      if (firstAt != null) firstAt += paused;
+      if (thinkStart != null) thinkStart += paused;
+      renderBackgroundReply();
+    }
+  }});
   const toolConcurrency = globalTools?.max_concurrency || 1;
   let citationCatalog = null;
   const completedRounds = [];
@@ -3477,8 +3533,10 @@ async function generateReply(targetChat = chat) {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
     const finalRound = finishWithoutTools || round === StrataLocalTools.MAX_ROUNDS;
-    const offered = finalRound ? [] : StrataLocalTools.definitions(
-      localSession.webExhausted ? {...enabledTools, webSearch: false} : enabledTools);
+    const offered = finalRound ? [] : StrataLocalTools.definitions({...enabledTools,
+      webSearch: enabledTools.webSearch && !localSession.webExhausted,
+      askUser: enabledTools.askUser !== false && !localSession.asked,
+      visualization: enabledTools.visualization !== false && !localSession.visualized});
     if (offered.length) body.tools = offered; else delete body.tools;
     if (finalRound) {
       body.tool_choice = "none";
@@ -3577,6 +3635,7 @@ async function generateReply(targetChat = chat) {
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
     completedAnswer = streamComplete && streamValid && finishReason === "stop" && !calls.size;
     if (!streamComplete || finalRound) break;
+    if (!streamValid && calls.size) throw new Error("ツール呼び出しを最後まで読み取れませんでした。もう一度お試しください。");
     if (m.limit) {
       saveChat(owner.chat);
       finishWithoutTools = true;
@@ -3584,6 +3643,7 @@ async function generateReply(targetChat = chat) {
     }
     const requested = [...calls.values()].sort((a, b) => a.index - b.index);
     if (!requested.length || finishReason !== "tool_calls") break;
+    const conflictingQuestion = requested.length > 1 && requested.some(call => call.name === "ask_user");
     const localRound = Math.max(0, ...(m.tools || []).map((tool) => tool.round || 0)) + 1;
     for (const call of requested) {
       let args = {};
@@ -3593,12 +3653,16 @@ async function generateReply(targetChat = chat) {
     }
     paint();
     await StrataLocalTools.mapLimit(requested, toolConcurrency, async (call) => {
-      const started = performance.now(), raw = await localSession.run(call, controller.signal);
+      const started = performance.now();
+      // Do not start other tools alongside a request for user input.
+      const raw = conflictingQuestion
+        ? {ok: false, text: JSON.stringify({error: "質問は ask_user だけを単独で呼び出してください。ほかの操作はまだ実行されていません。", code: "ask_user_alone"})}
+        : await localSession.run(call, controller.signal);
       if (controller.signal.aborted) return;
       const result = raw.ok && call.name === "read_webpage" && typeof StrataCitations !== "undefined"
         ? StrataCitations.annotate(call.name, raw, citationCatalog ??= StrataCitations.forReply(owner.messages, m).catalog) : raw;
       onTool(m, {event: "result", id: call.id, ok: result.ok, skipped: result.skipped, text: result.text,
-        chars: result.text.length, truncated: !!result.truncated, ms: performance.now() - started,
+        chars: result.text.length, truncated: !!result.truncated, ms: call.name === "ask_user" ? null : performance.now() - started,
         images: result.images || [], vision: !!health.images});
       const view = m.tools.find((item) => item.id === call.id);
       view.sources = result.sources || []; view.files = result.files || []; view.local = true;
@@ -4149,7 +4213,7 @@ for (const button of settingsTabs) {
   };
 }
 
-const commonSwitches = {"s-math": "math", "s-show": "show", "s-mcp": "mcp", "s-list": "chatList", "s-compact": "autoCompact"};
+const commonSwitches = {"s-ask-user": "askUser", "s-visualization": "visualization", "s-math": "math", "s-show": "show", "s-mcp": "mcp", "s-list": "chatList", "s-compact": "autoCompact"};
 function enterSettings(section = "general") {
   for (const [id, key] of Object.entries(commonSwitches)) {
     const value = key === "mcp" || key === "autoCompact" ? settings[key] !== false : !!settings[key];
@@ -4172,7 +4236,7 @@ async function saveCommonSetting(key, value) {
   if (settings[key] === value) return;
   settings = {...settings, [key]: value};
   const saved = store.set("sampling", preferences.saveCommon(settings));
-  const section = key === "chatList" ? "general" : key === "mcp" ? "tools" : "chat";
+  const section = key === "chatList" ? "general" : ["mcp", "askUser", "visualization"].includes(key) ? "tools" : "chat";
   settingsSaved(section, saved);
   if (key === "chatList") await setChatList(value, true);
   if (key === "whileBusy" && value === "wait" && pending) releasePending();

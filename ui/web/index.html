@@ -15,6 +15,8 @@
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261214.1">
 <link rel="stylesheet" href="web/model-library.css?v=20261213.3">
 <link rel="stylesheet" href="web/settings.css?v=20261213.10">
+<link rel="stylesheet" href="web/ask-user.css">
+<link rel="stylesheet" href="web/visualization.css">
 <script>
   // Resolve the saved display choice before first paint; inaccessible or
   // malformed storage falls back to the operating system.
@@ -342,6 +344,11 @@
           <button type="button" class="st-btn st-btn--secondary" id="search-retry" hidden>再読み込み</button>
         </section>
         <section id="settings-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
+          <h3>チャット内のツール</h3>
+          <div class="toggle-row"><span><span>選択肢で確認</span><br><span class="muted small" id="ask-user-note">希望を確認する必要があるときに、モデルが選択肢を表示します。自由に入力して答えることもできます。</span></span>
+            <button class="st-toggle" id="s-ask-user" role="switch" aria-checked="true" aria-label="選択肢で確認" aria-describedby="ask-user-note"></button></div>
+          <div class="toggle-row"><span><span>操作できるグラフ</span><br><span class="muted small" id="visualization-note">棒グラフや折れ線グラフを表示します。試算ではスライダーで条件を変えられます。</span></span>
+            <button class="st-toggle" id="s-visualization" role="switch" aria-checked="true" aria-label="操作できるグラフ" aria-describedby="visualization-note"></button></div>
           <h3>MCPサーバー</h3>
           <div class="toggle-row" id="mcp-row" hidden><span><span>MCPサーバーのツールを使う</span><br><span class="muted small"
             id="mcp-row-sub">オンにすると、モデルが回答中に必要に応じてツールを呼び出します。</span></span>
@@ -490,7 +497,9 @@
 <script src="web/latex.js?v=20261101.12"></script>
 <script src="web/sandbox.js?v=20261213.1"></script>
 <script src="web/grounding.js?v=20261118.2"></script>
-<script src="web/local-tools.js?v=20261206.1"></script>
+<script src="web/ask-user.js"></script>
+<script src="web/visualization.js"></script>
+<script src="web/local-tools.js?v=20261214.2"></script>
 <script src="web/citations.js?v=20261206.2"></script>
 <script src="web/code-runner.js?v=20261213.1"></script>
 <script src="web/history.js?v=20261104.4"></script>
@@ -502,6 +511,6 @@
 <script src="web/model-library.js?v=20261214.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261214.1"></script>
+<script src="web/app.js?v=20261214.2"></script>
 </body>
 </html>

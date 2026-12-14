@@ -11,6 +11,13 @@ class GroundingTools(unittest.TestCase):
                                 capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("local-tool protocol checks", result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_interactive_cards(self):
+        for script in ("ui-ask-user.cjs", "ui-visualization.cjs"):
+            with self.subTest(script=script):
+                subprocess.run([shutil.which("node"), str(ROOT / "tests" / script)], check=True, timeout=20)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_runtime_identity_and_tool_context_keep_their_owner(self):
         result = subprocess.run([shutil.which("node"), str(ROOT / "tests/ui-runtime-model.cjs")],

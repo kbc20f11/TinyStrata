@@ -9,6 +9,7 @@ const ok=(value,label)=>{assert(value,label);checks++;};
 function fixture(){
  const calls=[],executed=[];
  const ctx={console,URL,Map,Set,Promise,JSON,Number,Object,Array,Error,DOMException,
+  StrataAskUser:require('../ui/web/ask-user.js'),StrataVisualization:require('../ui/web/visualization.js'),
   StrataSandbox:{execute:async({code,signal})=>{executed.push(code);if(signal?.aborted)throw new DOMException('cancelled','AbortError');return {stdout:'42\n',stderr:'',result:'',exitstatus:0,timeMs:1,images:[{name:'x.png',mime:'image/png',size:3,data_url:'data:image/png;base64,AAAA'}],files:[]};}},
   fetch:async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>url.endsWith('/prepare')?{ready:true}:{result:'42',expression:JSON.parse(options.body).expression,query:JSON.parse(options.body).query,provider:'ddgs',results:[{title:'Source',url:'https://example.org/',snippet:'Result'}]}};}};
  vm.createContext(ctx);vm.runInContext(grounding,ctx);vm.runInContext(source,ctx);return {api:ctx.StrataLocalTools,ctx,calls,executed};
@@ -26,7 +27,7 @@ function toolRound(...calls) {
   return [chunk({tool_calls:calls.map(({id,name,arguments:args},index)=>
     ({id,index,function:{name,arguments:args}}))}),chunk({},'tool_calls'),'[DONE]'];
 }
-async function chatWithToolRounds(streams, {localReply, compactFinal=false}={}) {
+async function chatWithToolRounds(streams, {localReply, onAsk, compactFinal=false}={}) {
   const f=fixture(), ctx=f.ctx, requests=[], counts=[], summaries=[], saved=[];
   const chat={id:'test',messages:[
     {role:'user',text:'Unrelated older question'}, {role:'assistant',text:'Unrelated older answer'},
@@ -38,6 +39,7 @@ async function chatWithToolRounds(streams, {localReply, compactFinal=false}={}) 
     AbortController,TextDecoder,performance,chat,messages:chat.messages,busy:null,
     modelSwitching:false,resourceOperation:null,activeModelNeedsDownload:()=>false,canUseModelImages:()=>true,
     health:{model:'qwen',images:false},settings:{autoCompact:true,webSearch:true},mcpInfo:{tools:1},globalTools:{max_concurrency:1},
+    renderBackgroundReply:()=>{if(ctx.busy?.question)onAsk(ctx.busy.question,requests.length);},
     saveChat:value=>saved.push(JSON.stringify(value)), renderChat:noop,renderSidebar:noop,terminalMessageElement:()=>null,
     startTerminalClock:()=>noop,setBusy:noop,paintLive:noop,thinkingPayload:()=>({}),samplingUntouched:()=>true,
     headers:()=>({}),terminalBeginRound:noop,terminalFinalStats:value=>value,
@@ -184,10 +186,10 @@ async function checkSavedSearchKey() {
 async function main(){
  await checkSavedSearchKey();
  let f=fixture(),a=f.api;
- ok(a.definitions({}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','clock, calculator and Python work with search off');
- ok(a.definitions({codeExecution:false}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','retired saved code-off preference does not disable Python');
+ ok(a.definitions({}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python,ask_user,render_visualization','chat tools work with search off');
+ ok(a.definitions({codeExecution:false,askUser:false,visualization:false}).map(t=>t.function.name).join(',')==='get_current_time,calculate,run_python','retired saved code-off preference does not disable Python');
  ok(f.calls.length===0&&f.executed.length===0,'offering Python does not download or start its runtime');
- ok(a.definitions({webSearch:true,codeExecution:true}).map(t=>t.function.name).join(',')==='web_search,read_webpage,get_current_time,calculate,run_python','tools are model-independent');
+ ok(a.definitions({webSearch:true,codeExecution:true}).map(t=>t.function.name).join(',')==='web_search,read_webpage,get_current_time,calculate,run_python,ask_user,render_visualization','tools are model-independent');
  let lightweight=a.session({webSearch:false});
  let clock=await lightweight.run(call('get_current_time',{}));
  ok(clock.ok&&JSON.parse(clock.text).source==='computer_clock'&&f.calls.length===0,'clock reads browser time without network or Python');
@@ -209,6 +211,27 @@ async function main(){
  const skipped=await pages.run(call('read_webpage',{url:'https://example.org/more'}));
  ok(!skipped.ok && skipped.skipped && JSON.parse(skipped.text).code==='web_lookup_limit' &&
     f.calls.length===readsBeforeLimit,'calls over the shared budget are skipped without network access');
+ const ask=call('ask_user',{questions:[{question:'優先するのは？',options:['速度','品質']}]},'ask1');
+ const viz=call('render_visualization',{type:'bar',title:'件数',labels:['A','B'],values:[30,40]},'viz1');
+ const answer={answers:[{question:'優先するのは？',answer:'品質'}]};
+ const interactive=await chatWithToolRounds([
+   toolRound(ask),toolRound(viz),[chunk({content:'品質を優先します。'},'stop'),'[DONE]']
+ ],{onAsk:(question,n)=>{assert.equal(n,1);question.onSubmit(answer);}});
+ const sent=interactive.requests[1].messages.at(-1);
+ ok(sent.role==='tool' && sent.tool_call_id==='ask1' && JSON.parse(sent.content).answers[0].answer==='品質' &&
+   interactive.message.tools[1].ok && interactive.message.text.includes('品質'),'answers resume the original tool call before a chart');
+ ok(interactive.requests[1].tools.every(t=>t.function.name!=='ask_user') &&
+   interactive.requests[2].tools.every(t=>!['ask_user','render_visualization'].includes(t.function.name)),'completed interactive tools are withdrawn');
+ const cancelledAsk=await chatWithToolRounds([toolRound(ask)],{onAsk:q=>q.onCancel()});
+ ok(cancelledAsk.message.stopped && cancelledAsk.message.tools[0].state==='skipped' &&
+   cancelledAsk.requests.length===1,'cancelling never submits answers or triggers another turn');
+ const mixed=await chatWithToolRounds([toolRound(ask,call('web_search',{query:'unconfirmed'},'search1')),
+   [chunk({content:'確認します。'},'stop'),'[DONE]']]);
+ ok(mixed.calls.length===0 && mixed.message.tools.every(t=>!t.ok),'a question never triggers another simultaneous tool');
+ const damaged=await chatWithToolRounds([['{',...toolRound(ask)]]);
+ ok(damaged.message.error && damaged.requests.length===1 && !damaged.message.tools[0].ok,'corrupt stream cannot open a question');
+ const disabled=a.session({askUser:false,visualization:false},{ask:()=>{throw new Error('unexpected call')}});
+ ok(!(await disabled.run(ask)).ok && !(await disabled.run(viz)).ok,'settings block calls even when a model requests a hidden tool');
  const afterBudget=await chatWithToolRounds([
    toolRound(call('web_search',{query:'catalogue'},'search')),
    toolRound(call('read_webpage',{url:'https://example.org/a'},'read_a')),

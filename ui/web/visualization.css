@@ -1,0 +1,166 @@
+.ts-viz {
+  --ts-viz-height: 168px;
+  container: ts-viz / inline-size;
+  min-width: 0;
+  max-width: 100%;
+  margin: 12px 0 16px;
+  padding: 16px;
+  border: 1px solid var(--st-line);
+  border-radius: var(--st-r-sm);
+  background: var(--st-surface);
+  color: var(--st-ink);
+  font: 400 var(--st-fs-sm)/1.55 var(--st-font);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ts-viz__head, .ts-viz__readout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+.ts-viz__title { font-size: var(--st-fs-base); font-weight: 600; }
+.ts-viz__type, .ts-viz__ends { font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.ts-viz__readout { justify-content: start; padding-top: 6px; }
+.ts-viz__readout strong, .ts-viz__control output {
+  color: var(--st-accent-text);
+  font-size: var(--st-fs-lg);
+  font-weight: 600;
+}
+.ts-viz__grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  margin: 8px 0;
+  font-size: var(--st-fs-xs);
+  color: var(--st-ink-muted);
+}
+.ts-viz__axis {
+  display: grid;
+  height: var(--ts-viz-height);
+  margin-top: 10px;
+  align-items: start;
+  font-size: 11px;
+  text-align: right;
+}
+.ts-viz__axis span {
+  grid-area: 1 / 1;
+  position: relative;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.ts-viz__scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 10px 0 36px;
+}
+.ts-viz__with-amounts .ts-viz__axis { margin-top: 26px; }
+.ts-viz__with-amounts .ts-viz__scroll { padding-top: 26px; }
+.ts-viz__amount {
+  position: absolute;
+  inset-inline: 0;
+  transform: translateY(calc(-100% - 4px));
+  white-space: nowrap;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ts-viz__plot { display: flex; position: relative; height: var(--ts-viz-height); }
+.ts-viz__rule { position: absolute; left: 0; right: 0; border-top: 1px solid var(--st-line); }
+.ts-viz__zero { border-color: var(--st-ink-muted); }
+.ts-viz__plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  stroke: var(--st-accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  fill: none;
+}
+.ts-viz__point {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: var(--st-ink-soft);
+}
+.ts-viz__point[aria-pressed="true"] { color: var(--st-accent-text); }
+.ts-viz__point:focus-visible { outline: 2px solid var(--st-focus); outline-offset: -2px; }
+.ts-viz__bar, .ts-viz__dot {
+  position: absolute;
+  left: 50%;
+  width: min(60%, 80px);
+  transform: translateX(-50%);
+  background: var(--st-accent);
+  border-radius: 2px;
+}
+.ts-viz__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--st-surface);
+}
+.ts-viz__point[aria-pressed="false"] .ts-viz__bar { opacity: .68; }
+.ts-viz__point[aria-pressed="true"] .ts-viz__dot { outline: 2px solid var(--st-accent); }
+.ts-viz__caption {
+  position: absolute;
+  inset: calc(100% + 7px) 3px auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ts-viz__control { padding: 10px 12px; background: var(--st-surface-2); }
+.ts-viz__control input {
+  display: block;
+  width: 100%;
+  height: 24px;
+  margin: 4px 0;
+  accent-color: var(--st-accent);
+  cursor: pointer;
+}
+.ts-viz__ends { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; gap: 4px; }
+.ts-viz__ends > :last-child { text-align: right; }
+.ts-viz__reset {
+  background: transparent;
+  color: var(--st-accent-text);
+  border: 0;
+  padding: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.ts-viz__reset:hover, .ts-viz__data summary:hover { text-decoration: underline; }
+.ts-viz__data summary { color: var(--st-ink-soft); padding-top: 8px; cursor: pointer; }
+.ts-viz__rows { max-height: 20rem; overflow: auto; overscroll-behavior: contain; margin-top: 8px; }
+.ts-viz .ts-viz__rows table {
+  display: table;
+  table-layout: fixed;
+  width: 100%;
+  margin: 0;
+  font-size: inherit;
+  border-collapse: collapse;
+}
+.ts-viz .ts-viz__rows :is(th, td) { padding: 6px 8px; font-weight: 400; text-align: right; }
+.ts-viz .ts-viz__rows :first-child:is(th, td) { text-align: left; }
+.ts-viz .ts-viz__rows thead th { position: sticky; top: 0; background: var(--st-surface-2); }
+.ts-viz .ts-viz__rows tbody th { color: var(--st-ink); background: var(--st-surface); }
+@container ts-viz (max-width: 360px) {
+  .ts-viz__grid { --ts-viz-height: 138px; gap: 6px; }
+  .ts-viz__ends { grid-template-columns: 1fr 1fr; }
+  .ts-viz__reset { grid-area: 2 / 1 / 3 / 3; justify-self: center; }
+  .ts-viz .ts-viz__rows :is(th, td) { padding: 5px 4px; font-size: var(--st-fs-xs); }
+}
+@media (forced-colors: active) {
+  .ts-viz__bar, .ts-viz__dot { forced-color-adjust: none; background: CanvasText; }
+  .ts-viz__plot svg { stroke: CanvasText; }
+}

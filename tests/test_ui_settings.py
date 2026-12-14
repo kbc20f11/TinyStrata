@@ -45,7 +45,7 @@ class SettingsLayout(unittest.TestCase):
             "settings-general": "theme-options s-list",
             "settings-chat": "s-show s-math s-compact s-busy",
             "settings-search": "s-search-provider s-search-key s-search-clear s-search-concurrency",
-            "settings-tools": "s-mcp",
+            "settings-tools": "s-mcp s-ask-user s-visualization",
             "settings-connection": "api-key facts-api",
             "settings-about": "facts-engine facts-hw",
             "drawer": "s-thinking s-thinking-budget s-temp s-topp s-topk s-max s-seed s-share s-reset",

@@ -22,7 +22,7 @@ const tabs = $("settings-tabs").children = sections.map(section => {
 });
 const modes = $("s-busy").children = ["wait","queue","interject"].map(v => Object.assign($(v), {dataset:{v}}));
 const profiles = {qwen:{temperature:0, thinkingBudget:8192}, gemma:{temperature:.8, thinkingBudget:null}};
-const defaults = {show:true, math:true, chatList:true, autoCompact:true, mcp:true, whileBusy:"wait"};
+const defaults = {askUser:true, visualization:true, show:true, math:true, chatList:true, autoCompact:true, mcp:true, whileBusy:"wait"};
 const preferences = create({modelPreferences:profiles}, defaults);
 const location = {hash:""};
 const ctx = {
@@ -58,7 +58,8 @@ tabs.at(-1).onkeydown({key:"ArrowDown", preventDefault(){}});
 selected("general");
 assert.equal(writes.size, 0);
 for (const [section, id, name] of [["general","s-list","chatList"],["chat","s-show","show"],
-  ["chat","s-math","math"],["chat","s-compact","autoCompact"],["tools","s-mcp","mcp"]]) {
+  ["chat","s-math","math"],["chat","s-compact","autoCompact"],["tools","s-mcp","mcp"],
+  ["tools","s-ask-user","askUser"],["tools","s-visualization","visualization"]]) {
   $("settings-tab-" + section).onclick();
   $(id).onclick();
   selected(section);
