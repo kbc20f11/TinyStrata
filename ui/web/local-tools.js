@@ -72,16 +72,45 @@
       if (typeof part.id === "string") call.id = part.id;
       const name = part.function?.name, args = part.function?.arguments;
       if (typeof name === "string" && name !== call.name) call.name += name;
+      if (args !== undefined && typeof args !== "string") throw new Error("Invalid tool argument fragment");
       if (typeof args === "string") call.arguments += args;
       if (call.id.length > 256 || call.name.length > 80 || call.arguments.length > 110000) throw new Error("Tool call is too large");
     }
     return [...calls.values()].sort((a, b) => a.index - b.index);
   }
+  // Only walk declared fields of a finished local call. Never interpret text
+  // such as a query, option, label or Python source as another argument.
+  function normalizeNumbers(value, schema) {
+    if (schema.type === "object" && value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, field] of Object.entries(schema.properties)) {
+        if (Object.hasOwn(value, key)) value[key] = normalizeNumbers(value[key], field);
+      }
+    } else if (schema.type === "array" && Array.isArray(value)) {
+      return value.map(item => normalizeNumbers(item, schema.items));
+    } else if (schema.type === "number" && typeof value === "string") {
+      // The chart uses fixed-point decimals. Reject notation or precision
+      // that would change the intended value on conversion.
+      const text = value.trim(), decimal = /^-?(?:0|[1-9]\d{0,12})(?:\.(\d{1,9}))?$/.exec(text);
+      if (decimal) {
+        const number = Number(text);
+        if (number.toFixed(decimal[1]?.length || 0) === text || number === 0) return number;
+      }
+    }
+    return value; // Original tool validators still reject invalid types, ranges and extra fields.
+  }
   function parseCall(call) {
     if (!call.id || !/^[a-zA-Z0-9_.:-]{1,256}$/.test(call.id)) throw new Error("Invalid tool call ID");
-    const args = JSON.parse(call.arguments || "{}");
+    const tool = definitions({webSearch: true}).find(t => t.function.name === call.name);
+    if (!tool) throw new Error("This tool is not enabled");
+    if (typeof call.arguments !== "string" || call.arguments.length > 110000) throw new Error("Invalid tool arguments");
+    // Accept one complete JSON fence and at most one extra JSON encoding.
+    // Never extract a fragment from explanatory text or repair a truncated call.
+    const text = (call.arguments || "{}").trim();
+    const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(text);
+    let args = JSON.parse(fence ? fence[1] : text);
+    if (typeof args === "string") args = JSON.parse(args);
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Expected tool arguments");
-    return args;
+    return normalizeNumbers(args, tool.function.parameters);
   }
   function badCall(message) {
     return Object.assign(new Error(message), {badCall: true});

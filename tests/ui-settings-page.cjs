@@ -86,6 +86,7 @@ key.oninput();
 assert.match($("settings-status").textContent, /Enter/);
 const enter = {key:"Enter", currentTarget:key, preventDefault(){}};
 key.onkeydown({...enter, isComposing:true});
+key.onkeydown({...enter, keyCode:229});
 assert.ok(!writes.has("apikey"));
 key.onkeydown(enter);
 assert.equal(writes.get("apikey"), "replacement");

@@ -65,6 +65,17 @@ class PageTests(unittest.TestCase):
         self.assertIn('| 26台 | 136万円', value['text'])
         self.assertFalse(value['truncated'])
 
+    def test_compact_definition_lists_details_and_captions_keep_boundaries(self):
+        raw = ('<main><dl><dt>一般</dt><dd>1,200円</dd><dt>学生</dt><dd>600円</dd></dl>'
+               '<details><summary>割引条件</summary>学生証が必要</details>'
+               '<figure>図1<figcaption>平日限定</figcaption></figure>'
+               '<details open><summary>受付</summary>東口</details>'
+               '<details hidden><summary>旧価格</summary>500円</details>'
+               '<table><caption>開場時間</caption><tr><td>午前10時</td></tr></table></main>')
+        text = page.extract_text(raw.encode(), 'text/html')['text']
+        self.assertEqual(text.splitlines(), ['一般', '1,200円', '学生', '600円', '割引条件',
+                         '学生証が必要', '図1', '平日限定', '受付', '東口', '開場時間', '| 午前10時'])
+
     def test_search_form_keeps_visible_results_without_filters_controls_or_hidden_content(self):
         raw = '''<main><form action="/search">
         <label>検索欄<input name="q" value="非公開の入力"></label>

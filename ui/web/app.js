@@ -103,7 +103,7 @@ function toast(kind, title, text = "", ms = 7000, action = null) {
     focused = false; notice.resume();
   });
   el.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
     event.preventDefault(); event.stopPropagation(); dismiss(true);
   });
   if (action) {
@@ -2760,10 +2760,6 @@ function renderAnswerBubble(bubble, m, streaming, timeline = null, primaryThough
         patchReasoningPart(details, m, item.start, item.end, reasoningActive(m, streaming) && item.key === tailKey, true);
       }
     }
-    if (m.error) {
-      const error = add("error", () => { const node = document.createElement("div"); node.className = "msg-error"; return node; });
-      if (error.textContent !== m.error) error.textContent = m.error;
-    }
   } else {
     let pos = 0, textKey = "text:start";
     (m.tools || []).forEach((tool, index) => {
@@ -2772,6 +2768,11 @@ function renderAnswerBubble(bubble, m, streaming, timeline = null, primaryThough
       toolPart(tool, index, `tool:${tool.id ?? ""}:${index}`); textKey = `text:after:${tool.id ?? ""}:${index}`;
     });
     markdownPart(textKey, m.text.slice(pos));
+  }
+  const notice = m.error || m.incomplete;
+  if (notice) {
+    const error = add("error", () => { const node = document.createElement("div"); node.className = "msg-error"; return node; });
+    if (error.textContent !== notice) error.textContent = notice;
   }
   // insertBefore leaves already ordered tool nodes attached. Replacing the
   // bubble, even with those same nodes, would reset focus and native scrolling.
@@ -2928,10 +2929,7 @@ function updateAssistant(el, m, streaming, citationView = null) {
   // may still rebuild a closed fence while later prose streams; keep the
   // reserved button slots hidden so their icons cannot flash as they reload.
   bubble.dataset.streaming = String(!!streaming);
-  if (m.error && !timeline) {
-    bubble.innerHTML = `<div class="msg-error"></div>`;
-    bubble.firstChild.textContent = m.error;
-  } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
+  if (!m.text && !m.error && !m.incomplete && streaming && !(m.tools && m.tools.length)) {
     bubble.replaceChildren();
   } else {
     renderAnswerBubble(bubble, m, !!streaming, timeline, det);
@@ -3585,7 +3583,13 @@ async function generateReply(targetChat = chat) {
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
     for (;;) {
-      const {value, done} = await reader.read();
+      let packet;
+      try { packet = await reader.read(); }
+      catch (error) {
+        if (controller.signal.aborted || error.name === "AbortError") throw error;
+        throw new Error("回答の受信中に接続が切れました。もう一度お試しください。");
+      }
+      const {value, done} = packet;
       if (done) break;
       buf += dec.decode(value, {stream: true});
       let nl;
@@ -3646,16 +3650,26 @@ async function generateReply(targetChat = chat) {
     ({usage, timings} = StrataLocalTools.combined(completedRounds));
     if (usage) m.stats.generated = usage.completion_tokens;
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    // EOF alone is not a successful reply. Preserve partial text and the
+    // request queue, but never execute a partially received tool call.
+    const toolRound = finishReason === "tool_calls" && calls.size > 0 && !finalRound;
     completedAnswer = streamComplete && streamValid && finishReason === "stop" && !calls.size;
-    if (!streamComplete || finalRound) break;
-    if (!streamValid && calls.size) throw new Error("ツール呼び出しを最後まで読み取れませんでした。もう一度お試しください。");
+    if (!streamComplete || !streamValid || !(completedAnswer || toolRound)) {
+      if (finishReason === "length") m.incomplete = "出力上限に達したため、回答が途中で終了しました。";
+      else if (finalRound && calls.size && streamComplete && streamValid) m.incomplete = "ツールの利用上限に達したため、追加の操作は実行しませんでした。";
+      else if (calls.size || finishReason === "tool_calls") m.error = "ツール呼び出しを最後まで読み取れませんでした。もう一度お試しください。";
+      else if (!streamValid) m.incomplete = "回答の一部を読み取れませんでした。もう一度お試しください。";
+      else m.incomplete = "回答の受信が途中で止まりました。もう一度お試しください。";
+      break;
+    }
+    if (finalRound) break;
     if (m.limit) {
       saveChat(owner.chat);
       finishWithoutTools = true;
       continue;
     }
+    if (completedAnswer) break;
     const requested = [...calls.values()].sort((a, b) => a.index - b.index);
-    if (!requested.length || finishReason !== "tool_calls") break;
     const conflictingQuestion = requested.length > 1 && requested.some(call => call.name === "ask_user");
     const localRound = Math.max(0, ...(m.tools || []).map((tool) => tool.round || 0)) + 1;
     for (const call of requested) {
@@ -3726,13 +3740,13 @@ async function generateReply(targetChat = chat) {
   saveChat(owner.chat);
   if (target) scrollDown();
   renderSidebar();
-  settlePending(cut, !m.stopped && !m.error, owner.chat);
+  settlePending(cut, completedAnswer && !m.stopped && !m.error, owner.chat);
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
 $("stop-btn").onclick = () => { if (busy) busy.controller.abort(); };
 $("input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 });
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
 $("input").addEventListener("input", autosize);
@@ -3762,9 +3776,30 @@ function isTextFile(f) {
   return f.type.startsWith("text/") || /json|xml|javascript|yaml|toml|x-sh|x-python/.test(f.type) ||
          TEXT_EXT.test(f.name) || /(^|[\\/])(makefile|dockerfile|readme|license)$/i.test(f.name);
 }
-function addFiles(files) {
+function unknownFileType(file) {
+  return !file.type || file.type === "application/octet-stream";
+}
+// Some drag sources and clipboard apps omit the MIME type. Only infer
+// image types supported by the history store, never from a filename alone.
+async function imageAttachment(file) {
+  if (!unknownFileType(file)) return file;
+  const header = String.fromCharCode(...new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+  let type;
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) type = "image/png";
+  else if (header.startsWith("\xff\xd8\xff")) type = "image/jpeg";
+  else if (/^GIF8[79]a/.test(header)) type = "image/gif";
+  else if (header.startsWith("RIFF") && header.slice(8) === "WEBP") type = "image/webp";
+  else if (/^ftypavi[fs]$/.test(header.slice(4))) type = "image/avif";
+  else if (header.startsWith("BM") && header.slice(6, 10) === "\0\0\0\0") type = "image/bmp";
+  return type ? new File([file], file.name, {type, lastModified: file.lastModified}) : file;
+}
+async function addFiles(files) {
+  // The browser clears a drop's FileList as soon as the event handler returns.
   const owner = saveComposerDraft();
-  for (const f of files) {
+  for (const original of Array.from(files)) {
+    let f;
+    try { f = await imageAttachment(original); }
+    catch (_) { toast("warn", "ファイルを読み込めません", original.name); continue; }
     if (f.type.startsWith("image/")) {
       if (!health.images) {
         toast("warn", tr("file.picturesOff", "Pictures are off"), visionTurnedOff()
@@ -3839,7 +3874,10 @@ for (const id of ["chat", "composer"]) {
 $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
 $("input").addEventListener("paste", (e) => {
   if (!health.images) return;
-  const files = [...(e.clipboardData || {}).files || []].filter((f) => f.type.startsWith("image/"));
+  const data = e.clipboardData;
+  if (!data) return;
+  const files = [...data.files].filter(f => f.type.startsWith("image/") ||
+    (unknownFileType(f) && !data.types.includes("text/plain")));
   if (files.length) { e.preventDefault(); addFiles(files); }
 });
 
@@ -4176,7 +4214,7 @@ $("s-apply").onclick = async () => {
 $("sampling-btn").onclick = () => openDrawer(true);
 $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
+document.addEventListener("keydown", (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
 // The settings page only edits common preferences. The chat drawer owns sampling.
 const settingsTabs = [...$("settings-tabs").children];
@@ -4311,7 +4349,7 @@ for (const id of ["api-key", "s-search-key", "s-search-concurrency"]) {
     $("settings-error").textContent = "";
   };
   $(id).onkeydown = event => {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       event.currentTarget.blur();
     }

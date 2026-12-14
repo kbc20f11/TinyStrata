@@ -76,7 +76,7 @@ async function proofreadChat({query = "担当と期限を日本語でまとめ�
   parts.push(packet({content: text.slice(0, 2)}), packet({content: text.slice(2)}, reason));
   const stream = (malformed ? "data: {broken\n\n" : "") +
     parts.map(body => "data: " + JSON.stringify(body) + "\n\n").join("") + (interrupted ? "" : "data: [DONE]\n\n");
-  let request;
+  let request, finished;
   Object.assign(ctx, {
     AbortSignal, health: {model, backend}, modelCatalog: [{id:model, installed:true, management:{proofread_installed:installed}}],
     settings: {temperature: .73, top_p: .94, top_k: 18, proofread: enabled},
@@ -84,7 +84,7 @@ async function proofreadChat({query = "担当と期限を日本語でまとめ�
     renderChat() {}, startTerminalClock: () => () => {}, paintLive() {}, terminalBeginRound() {}, terminalFinalStats: s => s,
     apiMessageSerializer: () => rows => rows.map(m => ({role:m.role,content:m.text})), thinkingPayload: () => ({}),
     samplingUntouched: () => false, headers: () => ({}), requestAnimationFrame: () => 1, cancelAnimationFrame() {},
-    terminalNumber: Number.isFinite, fmt: String, scrollDown() {}, settlePending() {}, prepareContext: async body => body,
+    terminalNumber: Number.isFinite, fmt: String, scrollDown() {}, settlePending(cut, ok) { finished = ok; }, prepareContext: async body => body,
     StrataLocalTools: {MAX_ROUNDS: 2, session: () => ({}), definitions: () => [], combined: () => ({}), mergeCalls: () => []},
     fetch: async (_url, options) => {
       request = JSON.parse(options.body); let done = false;
@@ -111,7 +111,15 @@ async function proofreadChat({query = "担当と期限を日本語でまとめ�
   const answer = A.messages.at(-1);
   equal(writes.at(-1).messages.at(-1).text, answer.text, "history has the final displayed text");
   equal(answer.reasoning, "private thoughts", "the thought trace is not edited");
-  ok(!answer.error && !answer.stopped, "even a failed proofreader leaves a normal answer");
+  const complete = !interrupted && !malformed && reason === "stop";
+  equal(finished, complete, "only completed replies release the queue");
+  if (complete) ok(!answer.error && !answer.stopped && !answer.incomplete, "even a failed proofreader leaves a normal answer");
+  else {
+    ok(answer.text.endsWith(text), "incomplete replies retain their text");
+    const label = answer.error || answer.incomplete;
+    ok(label && label === (writes.at(-1).messages.at(-1).error || writes.at(-1).messages.at(-1).incomplete), "history retains the reason");
+    if (reason === "length") ok(label.includes("出力上限"), "token exhaustion differs from connection loss");
+  }
   return {request, answer, calls, failed:ctx.proofreadFailed};
 }
 
@@ -131,7 +139,7 @@ async function main() {
       equal(result.calls.length, 0, "disabled or unsupported chat omits proofreading");
       equal(result.request.temperature, .73, "saved temperature restored");
     }
-    for (const scenario of [{interrupted:true}, {malformed:true}, {reason:"length"}, {reason:"tool_calls"}, {query:"日本語を英語に翻訳して"},
+    for (const scenario of [{interrupted:true}, {malformed:true}, {reason:null}, {reason:"length"}, {reason:"tool_calls"}, {query:"日本語を英語に翻訳して"},
                              {query:"英語 で回答して"}, {query:"英語の文章に変換して"},
                              {query:"英語で答えて"}, {query:"JSONでお願い"}, {text:'{"value":"一般的な例です"}'}, {text:"Pure English."}])
       equal((await proofreadChat(scenario)).calls.length, 0, "ineligible answers do not start a cleanup");

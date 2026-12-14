@@ -279,6 +279,7 @@ function renameChat(row, c) {
     renderSidebar(true);
   };
   input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") { e.preventDefault(); finish(true); }
     else if (e.key === "Escape") { e.preventDefault(); finish(false); }
   });
@@ -520,8 +521,9 @@ function editAnswerAt(i) {
   save.onclick = () => saveAnswerEdit(i, input.value);
   box.querySelector("[data-edit-cancel]").onclick = closePanel;
   input.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); }
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); save.click(); }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.click(); }
   };
   el.dataset.editing = "true";
   el.appendChild(box);
@@ -573,7 +575,7 @@ function openRewind(i) {
   const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
   cancel.type = "button"; cancel.onclick = closePanel;
   box.appendChild(cancel);
-  box.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); closePanel(); } };
+  box.onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape") { e.preventDefault(); closePanel(); } };
   el.appendChild(box);
   panel = {kind: "rewind", index: i, el};
   setBusy(!!busy);

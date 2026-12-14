@@ -159,7 +159,8 @@ class _Text(HTMLParser):
     # Ignore the controls themselves, keeping visible headings and results.
     _skip = {'script', 'style', 'template', 'noscript', 'svg', 'head', 'title', 'nav', 'footer', 'aside',
              'button', 'label', 'legend', 'select', 'textarea', 'datalist', 'option'}
-    _blocks = {'p', 'div', 'section', 'article', 'main', 'li', 'ul', 'ol', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'pre', 'blockquote'}
+    _blocks = {'p', 'div', 'section', 'article', 'main', 'li', 'ul', 'ol', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'pre', 'blockquote',
+               'dl', 'dt', 'dd', 'figure', 'figcaption', 'details', 'summary', 'caption'}
     _void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
 
     def __init__(self):

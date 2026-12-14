@@ -51,6 +51,35 @@ function server(initial=[]) {
 async function main() {
   let count=0;
   async function test(name,fn) {await fn();count++;console.log('PASS '+name);}
+  await test('clean startup reads each history page and the browser snapshot once',async()=>{
+    const records=Array.from({length:80},(_,i)=>({...chat('c'+i,'本文'+i),_revision:2}));
+    records[79].messages[0].files=[{name:'資料.txt',text:'あ'.repeat(10000)}];
+    for(const cached of [[],[{...chat('c0','old copy'),_revision:1},{id:'gone',_deleted:true,_pending:false,_revision:3}]]) {
+      const local=browser(cached),read=local.all,urls=[];
+      let reads=0;
+      local.all=async()=>{reads++;return read();};
+      const store=createChatStore({localStore:local,fetch:async url=>{
+        urls.push(url);
+        const page=url.includes('?after=') ? {chats:records.slice(50),next:null} : {chats:records.slice(0,50),next:'c49'};
+        return {ok:true,json:async()=>copy(page)};
+      }});
+      const [,all]=await Promise.all([store.start(),store.all()]);
+      assert.deepEqual(all,records);
+      assert.deepEqual(urls,['/local-ui/chats','/local-ui/chats?after=c49']);
+      assert.equal(reads,1);
+    }
+  });
+  await test('incomplete page sequence keeps the offline copy including attachments',async()=>{
+    const saved={...chat(),_revision:4};
+    saved.messages[0].files=[{name:'資料.txt',text:'保存済み'}];
+    const local=browser([saved]),problems=[];
+    const store=createChatStore({localStore:local,onProblem:x=>problems.push(x),fetch:async url=>{
+      if(url.includes('?after=')) throw Error('connection lost');
+      return {ok:true,json:async()=>({chats:[{...chat('other'),_revision:1}],next:'other'})};
+    }});
+    assert.deepEqual(await store.all(),[saved]);
+    assert.equal(store.storage,'browser');assert.deepEqual(problems,['server']);
+  });
   await test('atomic migration preserves original until confirmed, attachments included',async()=>{
     const value=chat();value.messages[0].images=[{name:'x.png',url:'data:image/png;base64,YQ=='}];value.messages[0].files=[{name:'x.txt',text:'persist'}];
     const local=browser([value]),remote=server();let allow;const blocked=new Promise(resolve=>{allow=resolve;});
@@ -66,6 +95,17 @@ async function main() {
     const first=createChatStore({localStore:local,fetch:remote.fetch});await first.start();assert.deepEqual(local.rows.get('c1'),value);
     remote.failImportAfterCommit=false;const second=createChatStore({localStore:local,fetch:remote.fetch});await second.start();
     assert.equal(remote.rows.size,1);assert.equal((await second.all()).length,1);
+  });
+  await test('migration and pending deletion refresh both snapshots without losing a newer draft',async()=>{
+    const deleted={...chat('c2'),_revision:1};
+    const local=browser([chat(),{id:'c2',_revision:1,_pending:true,_deleted:true}]),remote=server([deleted]);
+    const newer={...chat('c1','edited during import'),_pending:true,_revision:0};
+    remote.beforeImport=()=>local.put(newer);
+    const store=createChatStore({localStore:local,fetch:remote.fetch});
+    assert.deepEqual(await store.all(),[newer]);
+    assert.equal(remote.rows.get('c1').messages[0].text,'hello');
+    assert.equal(remote.rows.get('c2')._deleted,true);
+    assert.equal(local.rows.get('c2')._pending,false);
   });
   await test('queued snapshots serialize optimistic revisions and preserve attachments',async()=>{
     const local=browser(),remote=server(),store=createChatStore({localStore:local,fetch:remote.fetch});await store.start();

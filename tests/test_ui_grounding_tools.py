@@ -13,8 +13,8 @@ class GroundingTools(unittest.TestCase):
         self.assertIn("local-tool protocol checks", result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
-    def test_interactive_cards(self):
-        for script in ("ui-ask-user.cjs", "ui-visualization.cjs"):
+    def test_interactive_cards_and_input(self):
+        for script in ("ui-ask-user.cjs", "ui-visualization.cjs", "ui-math-copy.cjs", "ui-composer-input.cjs"):
             with self.subTest(script=script):
                 subprocess.run([shutil.which("node"), str(ROOT / "tests" / script)], check=True, timeout=20)
 

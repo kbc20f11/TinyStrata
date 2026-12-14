@@ -441,6 +441,8 @@ CMakeFiles/
 !/tests/ui-citations.cjs
 !/tests/ui-ask-user.cjs
 !/tests/ui-visualization.cjs
+!/tests/ui-math-copy.cjs
+!/tests/ui-composer-input.cjs
 !/tests/test_ui_grounding_clock.py
 !/tests/test_ui_calculator.py
 !/tests/test_ui_web_page.py

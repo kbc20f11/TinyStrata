@@ -116,7 +116,11 @@
   }
 
   function place(slot, r, tr) {
-    if (r.ok) slot.replaceChildren(r.element.cloneNode(true));
+    if (r.ok) {
+      // Keep the original delimiters too ($…$, \(…\), $$…$$ or \[…\]).
+      slot.dataset.mathRaw ??= slot.textContent;
+      slot.replaceChildren(r.element.cloneNode(true));
+    }
     else {
       slot.dataset.mathError = r.reason;
       const reason = r.reason === "limit" ? "サイズまたは処理時間の上限を超えました"
@@ -124,6 +128,37 @@
       slot.title = tr ? tr("math.source", null, {reason}) : `数式のソース (${reason})`;
     }
   }
+  // KaTeX exposes both a MathML tree and visual glyphs. A native text copy can
+  // include both, losing powers and fractions in the process. Expand only the
+  // cloned range, never the user's selection or the live, streaming message.
+  function copyMath(event) {
+    if (event.defaultPrevented || !event.clipboardData ||
+        event.target?.closest?.("input, textarea, [contenteditable]")) return;
+    const selection = root.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    const element = node => node.nodeType === 1 ? node : node.parentElement;
+    const bubble = element(range.commonAncestorContainer)?.closest(".st-bubble");
+    const selector = ".chat-math[data-math-raw]";
+    if (!bubble || !Array.from(bubble.querySelectorAll(selector)).some(slot => range.intersectsNode(slot))) return;
+    const first = element(range.startContainer)?.closest(selector);
+    const last = element(range.endContainer)?.closest(selector);
+    if (first) range.setStartBefore(first);
+    if (last) range.setEndAfter(last);
+    const fragment = range.cloneContents();
+    fragment.querySelectorAll("[hidden],button,.st-code__head,details:not([open]) > :not(summary)").forEach(el => el.remove());
+    fragment.querySelectorAll(selector).forEach(slot => slot.replaceWith(slot.dataset.mathRaw));
+    // Detached fragments have no innerText layout. Preserve paragraph breaks,
+    // code indentation and table columns without mounting copied HTML.
+    fragment.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+    fragment.querySelectorAll("td:not(:last-child),th:not(:last-child)").forEach(cell => cell.after("\t"));
+    fragment.querySelectorAll("p,h3,h4,.st-code,li,ul,ol,blockquote,table,thead,tr").forEach(row => {
+      if (row.nextSibling) row.after("\n");
+    });
+    event.clipboardData.setData("text/plain", fragment.textContent);
+    event.preventDefault();
+  }
+  root.document?.addEventListener("copy", copyMath);
   // hydrate(container): draw the placeholders in a container. A formula drawn before is placed at once, so a streaming
   // answer that is rebuilt on every frame does not flicker back to source text.
   function hydrate(container) {

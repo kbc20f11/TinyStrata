@@ -86,6 +86,8 @@
     }
     async function importPending(records) {
       const candidates = records.filter((c) => !c._deleted && (!Number.isInteger(c._revision) || c._pending));
+      const deletions = records.filter((c) => c._deleted && c._pending);
+      if (!candidates.length && !deletions.length) return false;
       if (candidates.length) {
         const receipt = await api("/import", {method: "POST", body: JSON.stringify({source: "indexeddb-strata-v1", chats: candidates.map(clean)})});
         if (receipt.confirmed !== true || typeof receipt.backup_id !== "string" || !Array.isArray(receipt.mappings)) throw new Error("Migration was not confirmed");
@@ -99,12 +101,13 @@
           else await persist(replacement, original);
         }
       }
-      for (const c of records.filter((c) => c._deleted && c._pending)) {
+      for (const c of deletions) {
         try {
           const data = await api("/" + encodeURIComponent(c.id), {method: "DELETE", body: JSON.stringify({expected_revision: c._revision || 0})});
           await persist({...c, _revision: data.revision, _pending: false}, c);
         } catch (e) { if (e.status === 409) await rejectedDelete(c, e); else throw e; }
       }
+      return true;
     }
     async function start() {
       if (started) return started;
@@ -113,9 +116,12 @@
         const records = localReady ? await local.all() : []; accept(records.filter((c) => !c._deleted));
         let remote = [];
         try {
-          remote = await remoteAll(); server = true; await importPending(records);
-          remote = await remoteAll(); accept(remote);
-          const remaining = localReady ? await local.all() : [];
+          remote = await remoteAll(); server = true;
+          // Re-read both stores after a migration or queued write, not on every launch.
+          const replayed = await importPending(records);
+          if (replayed) remote = await remoteAll();
+          accept(remote);
+          const remaining = replayed && localReady ? await local.all() : [];
           for (const c of remaining) if (c._pending || !Number.isInteger(c._revision)) {
             if (c._deleted) memory.delete(c.id); else memory.set(c.id, clone(c));
           }

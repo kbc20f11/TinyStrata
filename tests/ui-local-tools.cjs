@@ -282,6 +282,51 @@ async function main(){
  a.mergeCalls(collected,[{index:0,id:'call_a',function:{name:'web_search',arguments:'{"que'}}]);
  const merged=a.mergeCalls(collected,[{index:0,function:{arguments:'ry":"hello"}'}}]);
  ok(a.parseCall(merged[0]).query==='hello','split streamed arguments reconstruct correctly');
+ const wrapped=fixture(), local=wrapped.api.session({webSearch:true});
+ const encoded=call('web_search',JSON.stringify({query:'00123'}),'double');
+ ok((await local.run(encoded)).ok && JSON.parse(wrapped.calls[0].options.body).query==='00123',
+   'double encoding is unwrapped once and numeric-looking search terms stay text');
+ ok((await local.run(call('web_search',{query:'00123'}))).skipped && wrapped.calls.length===1,
+   'normalized calls share the normal duplicate check');
+ ok(!(await wrapped.api.session({webSearch:false}).run(encoded)).ok && wrapped.calls.length===1,
+   'an extra encoding cannot re-enable a disabled tool');
+ const numericOptions=call('ask_user',JSON.stringify({questions:[{question:'部署コードは？',options:['001','002']}]}));
+ const checked=await wrapped.api.session({},{ask:async(id,spec)=>spec}).run(numericOptions);
+ ok(checked.ok && JSON.parse(checked.text).questions[0].options[0]==='001','choice codes remain text');
+ const fenceArgs=text=>'```json\r\n'+text+'\r\n```';
+ const wrappedChart={...viz,arguments:fenceArgs(JSON.stringify({
+   type:'bar',title:'2026',labels:['001','002'],values:['120','80.5'],base:['100','-20'],
+   slider:{label:'部数',min:'1',max:'20',step:'0.5',value:'3'}
+ }))};
+ const chartReply=await chatWithToolRounds([toolRound(wrappedChart),[chunk({content:'試算結果です。'},'stop'),'[DONE]']]);
+ const normalized={type:'bar',title:'2026',labels:['001','002'],values:[120,80.5],base:[100,-20],
+   slider:{label:'部数',min:1,max:20,step:0.5,value:3}};
+ const toolView=chartReply.message.tools[0], history=chartReply.requests[1].messages.at(-2);
+ ok(toolView.ok && JSON.stringify(toolView.arguments)===JSON.stringify(normalized) &&
+   history.tool_calls[0].function.arguments===JSON.stringify(normalized),
+   'chart, saved arguments and next model input use the same typed values');
+ const literal='print("00123")  # ```json';
+ const pythonCall=call('run_python',{code:literal});
+ ok((await local.run({...pythonCall,arguments:fenceArgs(pythonCall.arguments)})).ok &&
+   wrapped.executed.length===1 && wrapped.executed[0]===literal,'the Python string itself is never rewritten');
+ const rejected=fixture();
+ for(const raw of [fenceArgs(pythonCall.arguments).slice(0,-1),'説明 '+fenceArgs(pythonCall.arguments),
+   fenceArgs(pythonCall.arguments)+' 続き',fenceArgs(pythonCall.arguments.slice(0,-1)),
+   JSON.stringify(JSON.stringify(pythonCall.arguments)),pythonCall.arguments+pythonCall.arguments,
+   '```python\n'+pythonCall.arguments+'\n```','null','[]','{"code":123}']){
+   ok(!(await rejected.api.session({}).run({...pythonCall,arguments:raw})).ok,
+     'incomplete, ambiguous or unrelated wrappers are not executed');
+ }
+ ok(!rejected.calls.length && !rejected.executed.length,'rejected calls do not even prepare Python');
+ for(const value of ['','01','1,000','0x10','1e999','1.23円','true','1.0000000001','999999999999.000000001',
+   '1000000000001',true,null,[]]){
+   const invalid=call('render_visualization',{...normalized,values:[value,'1']});
+   ok(!(await wrapped.api.session({}).run(invalid)).ok,'invalid or lossy values cannot become chart numbers');
+ }
+ const cutCall=await chatWithToolRounds([[toolRound(encoded)[0],chunk({},'length'),'[DONE]']]);
+ ok(!cutCall.calls.length && cutCall.requests.length===1,'a complete JSON string does not override a truncated stream');
+ assert.throws(()=>a.parseCall({...encoded,name:'external_mcp'}));checks++;
+ assert.throws(()=>a.mergeCalls(new Map(),[{index:0,function:{name:'get_current_time',arguments:false}}]));checks++;
  assert.throws(()=>a.mergeCalls(new Map(),[{index:999,function:{name:'web_search'}}]));checks++;
  assert.throws(()=>a.mergeCalls(new Map(),[{index:0,function:{arguments:'x'.repeat(110001)}}]));checks++;
  assert.throws(()=>a.parseCall(call('web_search',{},'')));checks++;
