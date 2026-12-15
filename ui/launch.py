@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
@@ -60,7 +60,7 @@ def profile_path(runtime, family, backend=None):
 
 
 UI_BACKEND_FILES = ("server.py", "launch.py", "stdio.py", "chat_history.py", "web_search.py", "tool_settings.py",
-                    "sandbox_runtime.py", "calculator.py", "web_page.py", "startup.py")
+                    "sandbox_runtime.py", "calculator.py", "web_page.py", "startup.py", "desktop_update.py")
 
 
 def backend_revision(source):
@@ -410,9 +410,12 @@ class Launcher:
             errors.write((f"\n[{datetime.now(timezone.utc).isoformat()}] Starting {label}; "
                           f"source={self.source}\n").encode("utf-8"))
             errors.flush()
-            process = subprocess.Popen(command, cwd=self.source, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=errors, creationflags=flags,
-                                       env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+            env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+            env.pop("TINYSTRATA_UPDATE_PIPE", None)
+            channel = getattr(self, "update_channel", None) if label == "ui" else None
+            with (channel(env) if channel else nullcontext({})) as options:
+                process = subprocess.Popen(command, cwd=self.source, stdin=subprocess.DEVNULL,
+                                           stdout=output, stderr=errors, creationflags=flags, env=env, **options)
         try:
             self.log(f"Started {label}: PID {process.pid}")
             state = {"pid": process.pid, "command": command}

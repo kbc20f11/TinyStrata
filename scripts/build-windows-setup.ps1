@@ -135,7 +135,8 @@ function Get-UiPackageDefines {
             throw 'The desktop UI package source and the setup source must be from the same revision.'
         }
         foreach ($file in @('TinyStrataNative.exe', 'TinyStrata/ui/native/desktop.py',
-                             'TinyStrata/portable_ui.py', 'TinyStrata/ui/server.py', 'TinyStrata/ui/web/index.html',
+                             'TinyStrata/portable_ui.py', 'TinyStrata/ui/server.py', 'TinyStrata/ui/desktop_update.py',
+                             'TinyStrata/ui/web/index.html',
                              'TinyStrata/ui-packages/ddgs/__init__.py')) {
             if (-not $archive.GetEntry($file)) { throw "The desktop UI ZIP is missing $file." }
         }

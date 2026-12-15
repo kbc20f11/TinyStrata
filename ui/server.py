@@ -41,6 +41,25 @@ def port_number(value):
     return port
 
 
+def _setup_running(path):
+    """Only a definitive absence lets the user retry. Never act on a process."""
+    import psutil
+
+    try:
+        for proc in psutil.process_iter(["name"]):
+            if (proc.info["name"] or "").casefold() != path.name.casefold():
+                continue
+            try:
+                exe = proc.exe()
+                if not exe or Path(exe) == path:
+                    return True
+            except psutil.NoSuchProcess:
+                continue
+    except (OSError, psutil.Error):
+        return True
+    return False
+
+
 class UIServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -58,12 +77,67 @@ class UIServer(ThreadingHTTPServer):
         self.pages = PageService()
         self.web_gate = WebRequestGate()
         self.sandbox_runtime = RuntimeCache(self.data_dir / "python-runtime")
+        self.updater = self.update_pipe = None
+        self.update_lock = threading.Lock()
+        self.update_exe = None
+        self.next_update_probe = 0
         super().__init__(("127.0.0.1", port), Handler)
         self.startup = StartupStatus(ROOT, self.data_dir, self.server_port, api_port,
                                      retry_api_key=retry_api_key)
 
+    def enable_updates(self, handle):
+        import msvcrt
+        from portable_ui import WORK, installed_backend
+        from serve import PRODUCT_VERSION
+        from ui.desktop_update import DesktopUpdate
+
+        self.update_pipe = os.fdopen(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY), "wb", buffering=0)
+        self.updater = DesktopUpdate(WORK / "runtime" / "ui" / "updates", installed_backend(), PRODUCT_VERSION)
+        self.updater.start()
+
+    def update_status(self):
+        with self.update_lock:
+            if not self.updater:
+                return {"state": "unsupported"}
+            # Setup's ready event closes this UI on success. If the exact EXE
+            # disappeared first, the launch failed or the user cancelled it.
+            if self.update_exe and time.monotonic() >= self.next_update_probe:
+                self.next_update_probe = time.monotonic() + 2
+                if not _setup_running(self.update_exe):
+                    self.update_exe = None
+                    self.updater.install_failed()
+            return self.updater.public()
+
+    def update_action(self, body):
+        with self.update_lock:
+            if self.update_exe:
+                raise RuntimeError("更新を実行しています。")
+            if body == {"action": "check"}:
+                return self.updater.check()
+            if (set(body) == {"action", "enabled"} and body["action"] == "auto"
+                    and type(body["enabled"]) is bool):
+                return self.updater.set_auto(body["enabled"])
+            if body != {"action": "install"}:
+                raise ValueError("更新操作が正しくありません。")
+            item = self.updater.prepare_install()
+            # No caller-supplied URL, path, command, hash or version reaches the host.
+            request = f"{item['version']} {item['sha256']}\n".encode("ascii")
+            try:
+                if self.update_pipe.write(request) != len(request):
+                    raise OSError("Incomplete update request")
+            except (OSError, ValueError):
+                self.updater.install_failed()
+                raise OSError("Setup unavailable") from None
+            self.update_exe = self.updater.directory / item["version"] / "TinyStrataUISetup.exe"
+            self.next_update_probe = time.monotonic() + 10
+            return self.updater.public()
+
     def server_close(self):
         try:
+            if self.updater:
+                self.updater.close()
+            if self.update_pipe:
+                self.update_pipe.close()
             self.web_gate.close()
             self.search.close()
         finally:
@@ -226,6 +300,29 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             cancel.set()
 
+    def desktop_update(self):
+        if self.command in {"GET", "HEAD"}:
+            self.json_response(200, self.server.update_status())
+            return
+        if self.command != "POST" or not self.server.updater:
+            self.close_connection = True
+            self.send_error(405)
+            return
+        if (self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}"
+                or self.headers.get("Sec-Fetch-Site") != "same-origin"):
+            self.close_connection = True
+            self.send_error(403)
+            return
+        body = self.json_body(256)
+        try:
+            result = self.server.update_action(body)
+        except RuntimeError as error:
+            self.json_response(409, {"error": {"message": str(error)}})
+        except OSError:
+            self.json_response(503, {"error": {"message": "更新の準備に失敗しました。"}})
+        else:
+            self.json_response(200, result)
+
     def local_tools(self, path):
         def web_request(service, value, cancel, *, page=False):
             settings = self.server.tool_settings.read()
@@ -234,7 +331,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return service(value, settings=settings, cancel=cancel, **({"deadline": deadline} if page else {}))
 
         try:
-            if path == "/local-ui/settings":
+            if path == "/local-ui/update":
+                self.desktop_update()
+            elif path == "/local-ui/settings":
                 if self.command in {"GET", "HEAD"}:
                     self.json_response(200, self.server.tool_settings.public())
                 elif self.command == "PUT":
@@ -407,7 +506,10 @@ def main():
     # launcher can need the TinyStrata key again, on a browser startup retry.
     os.environ.pop("STRATA_API_KEY", None)
     retry_api_key = os.environ.pop("TINYSTRATA_API_KEY", None)
+    update_pipe = os.environ.pop("TINYSTRATA_UPDATE_PIPE", None)
     with UIServer(args.port, args.api_port, args.data_dir, retry_api_key=retry_api_key) as server:
+        if update_pipe and os.name == "nt":
+            server.enable_updates(int(update_pipe))
         print(f"TinyStrata: http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 

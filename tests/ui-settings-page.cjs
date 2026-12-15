@@ -31,7 +31,7 @@ const ctx = {
   history:{replaceState(a,b,hash) { location.hash = hash; }}, matchMedia:()=>({matches:false, addEventListener(){}}),
   store:{set(key,value) { if (!denied) writes.set(key,value); return !denied; }},
   renderMcp(){}, loadMcp(){}, loadGlobalTools(){}, renderLocalToolStatus(){}, renderConnection(){}, renderAbout(){},
-  loadHealth:async()=>{}, refreshModelCatalog(){}, outputs(){}, setBusy(){}, setChatList(){}, StrataMath:{reset(){}},
+  loadHealth:async()=>{}, refreshModelCatalog(){}, refreshDesktopUpdate(){}, outputs(){}, setBusy(){}, setChatList(){}, StrataMath:{reset(){}},
   tr:(_,text)=>text,
 };
 vm.runInNewContext(app.slice(app.indexOf("const checked = (id)"), app.indexOf("function loadDrawer(")) +
@@ -132,3 +132,97 @@ assert.equal(key.value, "");
 assert.equal($("s-search-key").value, "");
 ctx.enterSettings("unknown");
 selected("general");
+
+// Use the actual update controls, with a fake local status endpoint and clock.
+(async function testDesktopUpdate() {
+  const dialog = $("update-dialog"), button = $("update-action"), auto = $("update-auto");
+  const status = $("update-status"), badge = $("tab-btn-settings");
+  for (const element of [badge, $("settings-tab-about"), status]) {
+    element.toggleAttribute = function (name, value) { this[name] = value; };
+    element.removeAttribute = function (name) { delete this[name]; };
+  }
+  button.classList = { toggle() {} };
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  $("settings-about").hidden = false;
+  $("input").value = "";
+  const calls = [];
+  let response, delay;
+  Object.assign(ctx, {
+    document: {addEventListener() {}}, setTimeout(fn, ms) { delay = ms; }, clearTimeout() { delay = null; },
+    modelOperationBusy: () => !!ctx.busy, modelDeleting: null, modelDownloads: new Map(), downloadIsActive() {},
+    attachments: [], composerDrafts: new Map(), composerDraft: {}, downloadSize: n => n + " B",
+    StrataLocalTools: {async json(path, options) {
+      assert.equal(path, "local-ui/update");
+      if (options.method) {
+        assert.equal(options.method, "POST");
+        assert.deepEqual(Object.keys(options.headers()), ["Content-Type"]);
+        calls.push(options.body);
+      }
+      if (response instanceof Error) throw response;
+      return response;
+    }},
+  });
+  vm.runInNewContext(app.slice(app.indexOf("function initDesktopUpdate()"), app.indexOf("const refreshDesktopUpdate =")), ctx);
+  const refresh = ctx.initDesktopUpdate();
+  response = {state:"unsupported"};
+  await refresh();
+  assert.equal($("app-update").hidden, true);
+  assert.equal(delay, null);
+  response = {state:"current", auto:true, current:"v1.0.0.0"};
+  await refresh();
+  assert.equal($("app-update").hidden, false);
+  assert.equal($("update-version").textContent, response.current);
+  assert.equal(auto["aria-checked"], "true");
+  assert.ok(delay >= 60000);
+  response = {...response, auto:false};
+  await auto.onclick();
+  assert.equal(calls.at(-1).enabled, false);
+  assert.equal(auto["aria-checked"], "false");
+  response = {...response, state:"checking"};
+  await Promise.all([button.onclick(), button.onclick()]);
+  assert.deepEqual(calls.map(c => c.action), ["auto", "check"]);
+  assert.equal(button.disabled, true);
+  response = {...response, state:"downloading", version:"v1.0.0.1", total:1024, received:512};
+  await refresh();
+  assert.match(status.textContent, /50%/);
+  assert.equal($("update-progress").value, 512);
+  response = {...response, state:"ready"};
+  ctx.busy = {};
+  await refresh();
+  assert.equal(badge["data-update-ready"], true);
+  assert.equal(button.disabled, true);
+  ctx.busy = null;
+  ctx.composerDrafts.set("other", {text:"ほかのチャットの入力", attachments:[]});
+  await refresh();
+  assert.match(status.textContent, /未送信/);
+  assert.equal(button.disabled, true);
+  ctx.composerDrafts.clear();
+  await refresh();
+  $("input").value = "クリック直前の下書き";
+  await button.onclick();
+  assert.equal(calls.length, 2);
+  $("input").value = "";
+  await refresh();
+  const ready = response;
+  for (const code of [409, 503]) {
+    response = Object.assign(new Error("準備できません"), {status:code});
+    await button.onclick();
+    assert.equal(dialog.open, false);
+    assert.equal(button.textContent, "再試行");
+    assert.equal(status.textContent, "準備できません");
+    response = ready;
+    await button.onclick();
+    assert.equal(calls.at(-1).action, "check");
+  }
+  response = {...ready, state:"installing"};
+  const count = calls.length;
+  await Promise.all([button.onclick(), button.onclick()]);
+  assert.equal(calls.length, count + 1);
+  assert.equal(calls.at(-1).action, "install");
+  assert.equal(dialog.open, true);
+  response = {...ready, state:"error", error:"更新が中断されました。"};
+  await refresh();
+  assert.equal(dialog.open, false);
+  assert.equal(status.textContent, response.error);
+})().catch(error => { console.error(error); process.exitCode = 1; });

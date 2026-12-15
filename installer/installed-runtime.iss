@@ -1,3 +1,9 @@
+type
+  TRuntimeMatches = record
+    First: String;
+    Ambiguous: Boolean;
+  end;
+
 function ApiGroupName(const Backend: String): String;
 begin
   if Backend = 'hip' then
@@ -33,6 +39,7 @@ end;
 function IsInstalledRuntime(const Root, Backend: String; Desktop: Boolean): Boolean;
 var
   Base, Work: String;
+  HasManifest: Boolean;
 begin
   Result := False;
   if (Root = '') or IsBundledRuntimePath(Root) then
@@ -47,12 +54,14 @@ begin
   end else if not FileExists(Base + 'start-api.cmd') or FileExists(Base + 'TinyStrata\portable_ui.py') then
     Exit;
   Work := Base + 'TinyStrata-work\';
+  { Other GPU build directories can survive a hardware change. }
+  HasManifest := FileExists(Base + 'TinyStrata\package-runtime.json');
   if Backend = 'cuda' then
-    Result := FileExists(Work + 'build\tinystrata-gemma4.exe')
+    Result := not HasManifest and FileExists(Work + 'build\tinystrata-gemma4.exe')
   else if Backend = 'hip' then
-    Result := DirExists(Work + 'build-hip') and FileExists(Base + 'TinyStrata\package-runtime.json')
+    Result := HasManifest and DirExists(Work + 'build-hip') and FileExists(Base + 'TinyStrata\portable_hip.py')
   else if Backend = 'sycl' then
-    Result := DirExists(Work + 'intel-stages') and FileExists(Base + 'TinyStrata\package-runtime.json');
+    Result := HasManifest and DirExists(Work + 'intel-stages') and FileExists(Base + 'TinyStrata\portable_intel.py');
 end;
 
 function ShortcutInstallRoot(const Path, PowerShell, Backend: String; Desktop: Boolean): String;
@@ -87,88 +96,95 @@ begin
   end;
 end;
 
-function FindApiShortcut(const Folder, Name, Backend: String): String;
+{ Keep the original suggestion order, but only skip setup for a unique root. }
+procedure AddRuntimeMatch(var Matches: TRuntimeMatches; const Root: String);
+begin
+  if Root = '' then
+    Exit;
+  if Matches.First = '' then
+    Matches.First := Root
+  else if CompareText(Matches.First, Root) <> 0 then
+    Matches.Ambiguous := True;
+end;
+
+procedure ScanApiShortcuts(var Matches: TRuntimeMatches; const Folder, Name, Backend: String);
 var
   Base: String;
 begin
   Base := AddBackslash(Folder);
-  Result := ShortcutInstallRoot(Base + Name + 'を起動.lnk', '', Backend, False);
-  if Result = '' then
-    Result := ShortcutInstallRoot(Base + 'Start ' + Name + '.lnk', '', Backend, False);
-  if Result = '' then
-    Result := ShortcutInstallRoot(Base + 'Start ' + Name + ' (Beta).lnk', '', Backend, False);
-  if Result = '' then
-    Result := ShortcutInstallRoot(Base + Name + '（ベータ）を起動.lnk', '', Backend, False);
+  AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + Name + 'を起動.lnk', '', Backend, False));
+  AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'Start ' + Name + '.lnk', '', Backend, False));
+  AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'Start ' + Name + ' (Beta).lnk', '', Backend, False));
+  AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + Name + '（ベータ）を起動.lnk', '', Backend, False));
 end;
 
-function FindShortcutInstall(const Folder, PowerShell, Backend: String; Desktop: Boolean): String;
+procedure ScanShortcuts(var Matches: TRuntimeMatches; const Folder, PowerShell, Backend: String; Desktop: Boolean);
 var
   Base: String;
 begin
   if Desktop then begin
     Base := AddBackslash(Folder);
-    Result := ShortcutInstallRoot(Base + 'TinyStrata.lnk', PowerShell, Backend, True);
-    if Result = '' then
-      Result := ShortcutInstallRoot(Base + 'TinyStrata チャット.lnk', PowerShell, Backend, True);
-    if Result = '' then
-      Result := ShortcutInstallRoot(Base + 'TinyStrata Chat.lnk', PowerShell, Backend, True);
-    if Result = '' then
-      Result := ShortcutInstallRoot(Base + 'TinyStrata UI (Beta).lnk', PowerShell, Backend, True);
+    AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'TinyStrata.lnk', PowerShell, Backend, True));
+    AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'TinyStrata チャット.lnk', PowerShell, Backend, True));
+    AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'TinyStrata Chat.lnk', PowerShell, Backend, True));
+    AddRuntimeMatch(Matches, ShortcutInstallRoot(Base + 'TinyStrata UI (Beta).lnk', PowerShell, Backend, True));
   end else begin
-    Result := FindApiShortcut(Folder, ApiGroupName(Backend), Backend);
-    if (Result = '') and (ApiGroupName(Backend) <> 'TinyStrata API') then
-      Result := FindApiShortcut(Folder, 'TinyStrata API', Backend);
+    ScanApiShortcuts(Matches, Folder, ApiGroupName(Backend), Backend);
+    if ApiGroupName(Backend) <> 'TinyStrata API' then
+      ScanApiShortcuts(Matches, Folder, 'TinyStrata API', Backend);
   end;
 end;
 
-function LocateRuntime(const LocalData, DesktopFolder, Programs, PowerShell, Backend: String;
-  Desktop: Boolean): String;
+function FindShortcutInstall(const Folder, PowerShell, Backend: String; Desktop: Boolean): String;
 var
-  Base, Group, Fresh, Existing: String;
+  Matches: TRuntimeMatches;
+begin
+  ScanShortcuts(Matches, Folder, PowerShell, Backend, Desktop);
+  Result := Matches.First;
+end;
+
+procedure ScanInstallFolder(var Matches: TRuntimeMatches; const Root, Backend: String; Desktop: Boolean);
+begin
+  if IsInstalledRuntime(Root, Backend, Desktop) then
+    AddRuntimeMatch(Matches, Root);
+end;
+
+function LocateRuntimeChecked(const LocalData, DesktopFolder, Programs, PowerShell, Backend: String;
+  Desktop: Boolean; var UniqueInstall: Boolean): String;
+var
+  Base, Group, Fresh: String;
+  Matches: TRuntimeMatches;
 begin
   Base := AddBackslash(LocalData);
   if Desktop then begin
     Group := 'TinyStrata';
     Fresh := Base + 'TinyStrata Desktop';
-    Existing := ShortcutInstallRoot(AddBackslash(DesktopFolder) + 'TinyStrata.lnk', PowerShell, Backend, True);
+    AddRuntimeMatch(Matches, ShortcutInstallRoot(AddBackslash(DesktopFolder) + 'TinyStrata.lnk', PowerShell, Backend, True));
   end else begin
     Group := ApiGroupName(Backend);
     Fresh := Base + Group;
-    Existing := '';
   end;
 
-  if Existing = '' then
-    Existing := FindShortcutInstall(AddBackslash(Programs) + Group, PowerShell, Backend, Desktop);
-  if Existing = '' then
-    Existing := FindShortcutInstall(DesktopFolder, PowerShell, Backend, Desktop);
-  if Existing = '' then begin
-    if Desktop then
-      Existing := FindShortcutInstall(AddBackslash(Programs) + 'TinyStrata UI (Beta)', PowerShell, Backend, True)
-    else begin
-      Existing := FindShortcutInstall(AddBackslash(Programs) + Group + ' (Beta)', PowerShell, Backend, False);
-      if (Existing = '') and (Group <> 'TinyStrata API') then
-        Existing := FindShortcutInstall(AddBackslash(Programs) + 'TinyStrata API (Beta)', PowerShell, Backend, False);
-    end;
+  ScanShortcuts(Matches, AddBackslash(Programs) + Group, PowerShell, Backend, Desktop);
+  ScanShortcuts(Matches, DesktopFolder, PowerShell, Backend, Desktop);
+  if Desktop then
+    ScanShortcuts(Matches, AddBackslash(Programs) + 'TinyStrata UI (Beta)', PowerShell, Backend, True)
+  else begin
+    ScanShortcuts(Matches, AddBackslash(Programs) + Group + ' (Beta)', PowerShell, Backend, False);
+    if Group <> 'TinyStrata API' then
+      ScanShortcuts(Matches, AddBackslash(Programs) + 'TinyStrata API (Beta)', PowerShell, Backend, False);
   end;
-
-  if (Existing = '') and IsInstalledRuntime(Fresh, Backend, Desktop) then
-    Existing := Fresh;
-  if Existing = '' then begin
-    if Desktop then begin
-      if IsInstalledRuntime(Base + 'TinyStrata UI Beta', Backend, True) then
-        Existing := Base + 'TinyStrata UI Beta'
-      else if IsInstalledRuntime(Base + 'TinyStrata\TinyStrata', Backend, True) then
-        Existing := Base + 'TinyStrata\TinyStrata';
-    end else begin
-      if IsInstalledRuntime(Fresh + ' Beta', Backend, False) then
-        Existing := Fresh + ' Beta'
-      else if IsInstalledRuntime(Base + 'TinyStrata API Beta', Backend, False) then
-        Existing := Base + 'TinyStrata API Beta';
-    end;
+  ScanInstallFolder(Matches, Fresh, Backend, Desktop);
+  if Desktop then begin
+    ScanInstallFolder(Matches, Base + 'TinyStrata UI Beta', Backend, True);
+    ScanInstallFolder(Matches, Base + 'TinyStrata\TinyStrata', Backend, True);
+  end else begin
+    ScanInstallFolder(Matches, Fresh + ' Beta', Backend, False);
+    ScanInstallFolder(Matches, Base + 'TinyStrata API Beta', Backend, False);
   end;
-  if Existing <> '' then
-    Result := Existing
-  else
+  Result := Matches.First;
+  UniqueInstall := (Result <> '') and not Matches.Ambiguous;
+  if Result = '' then
     Result := Fresh;
 end;
 

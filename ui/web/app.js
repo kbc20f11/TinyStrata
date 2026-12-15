@@ -4219,6 +4219,103 @@ $("drawer-close").onclick = () => openDrawer(false);
 $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
+// Reads only the local updater's snapshot. The desktop process owns network checks and downloads.
+function initDesktopUpdate() {
+  const card = $("app-update"), action = $("update-action"), auto = $("update-auto");
+  const status = $("update-status"), progress = $("update-progress"), dialog = $("update-dialog");
+  const visible = () => tab === "settings" && !$("settings-about").hidden;
+  let info = {state: "idle", auto: true}, sending = "", timer, serial = 0;
+
+  function installBlock() {
+    if (modelOperationBusy() || modelDeleting || toolSettingsSaving || [...modelDownloads.values()].some(downloadIsActive))
+      return "生成やモデルの操作が終わってから更新できます。";
+    if ($("input").value || attachments.length ||
+        [...composerDrafts.values()].some(d => d !== composerDraft && (d.text || d.attachments.length)))
+      return "未送信のメッセージや添付があります。チャットで送信するか、入力を消してから更新してください。";
+    return "";
+  }
+  function paint() {
+    const {state, current, version, received, total, error} = info;
+    const ready = state === "ready", downloading = state === "downloading";
+    const installing = sending === "install" || state === "installing";
+    if (installing && !dialog.open) dialog.showModal();
+    if (!installing && dialog.open) dialog.close();
+    card.hidden = state === "unsupported";
+    for (const id of ["tab-btn-settings", "settings-tab-about"]) {
+      const button = $(id);
+      button.toggleAttribute("data-update-ready", ready && !installing);
+      if (ready && !installing) button.title = "更新の準備ができました";
+      else button.removeAttribute("title");
+    }
+    if (card.hidden) return;
+    const block = ready ? installBlock() : "";
+    $("update-version").textContent = current || "";
+    auto.setAttribute("aria-checked", String(info.auto));
+    auto.disabled = !!sending || installing;
+    action.disabled = !!sending || !!block || installing || downloading || state === "checking";
+    action.classList.toggle("st-btn--primary", ready);
+    action.classList.toggle("st-btn--secondary", !ready);
+    action.textContent = ready ? "再起動して更新" : state === "error" ? "再試行" : "更新を確認";
+    progress.hidden = !downloading;
+    let message = "";
+    if (state === "current") message = "最新バージョンです。";
+    if (state === "checking") message = "更新を確認しています…";
+    if (state === "error") message = error || "更新を確認できませんでした。";
+    if (ready) message = block || version + " の準備ができました。";
+    if (downloading) {
+      message = version + " をダウンロード中";
+      if (total > 0) {
+        progress.max = total;
+        progress.value = received;
+        message += "　" + Math.floor(received * 100 / total) + "%（" + downloadSize(received) + " / " + downloadSize(total) + "）";
+      } else progress.removeAttribute("value");
+    }
+    status.toggleAttribute("data-error", state === "error");
+    if (status.textContent !== message) status.textContent = message;
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (document.hidden || info.state === "unsupported") return;
+    if (info.state === "ready") {
+      // Only local conditions change while a verified update waits for the user.
+      if (visible() && action.disabled) timer = setTimeout(() => { paint(); schedule(); }, 1500);
+      return;
+    }
+    const active = ["checking", "downloading", "installing"].includes(info.state);
+    timer = setTimeout(() => request(), active ? (visible() ? 1000 : 15000) : 60000);
+  }
+  async function request(body) {
+    if (sending || (body && info.state === "installing")) return;
+    const epoch = ++serial;
+    clearTimeout(timer);
+    if (body) { sending = body.action; paint(); }
+    try {
+      const result = await StrataLocalTools.json("local-ui/update", body ? {
+        method: "POST", headers: () => ({"Content-Type": "application/json"}), body,
+      } : {});
+      if (serial !== epoch) return;
+      info = result;
+    } catch (e) {
+      if (serial !== epoch) return;
+      info = {...info, state: "error", error: e.status && /[ぁ-んァ-ン一-龠]/.test(e.message)
+        ? e.message : "更新サービスに接続できませんでした。"};
+    }
+    sending = "";
+    paint();
+    schedule();
+  }
+  dialog.oncancel = event => event.preventDefault();
+  auto.onclick = () => request({action: "auto", enabled: !info.auto});
+  action.onclick = () => {
+    if (action.disabled) return;
+    if (info.state === "ready" && installBlock()) { paint(); schedule(); return; }
+    return request({action: info.state === "ready" ? "install" : "check"});
+  };
+  document.addEventListener("visibilitychange", () => document.hidden ? clearTimeout(timer) : request());
+  return request;
+}
+
+const refreshDesktopUpdate = initDesktopUpdate();
 // The settings page only edits common preferences. The chat drawer owns sampling.
 const settingsTabs = [...$("settings-tabs").children];
 const narrowSettings = matchMedia("(max-width: 660px)");
@@ -4251,7 +4348,10 @@ function selectSettingsTab(button) {
   $("api-key-clear").hidden = !apiKey;
   if (section === "search") renderLocalToolStatus();
   if (section === "connection") renderConnection(lastMetrics?.engine);
-  if (section === "about") renderAbout(lastMetrics?.engine || {}, lastMetrics?.hardware || {}, lastMetrics?.hardware_static || {});
+  if (section === "about") {
+    renderAbout(lastMetrics?.engine || {}, lastMetrics?.hardware || {}, lastMetrics?.hardware_static || {});
+    refreshDesktopUpdate();
+  }
   $("settings-body").scrollTop = 0;
   button.focus({preventScroll: true});
   button.scrollIntoView({block: "nearest", inline: "nearest"});
@@ -4392,6 +4492,7 @@ async function start() {
   syncComposerControls();
   loadHealth().then(refreshModelCatalog).then(loadMcp).then(() => { if (startQuestion) { $("input").value = startQuestion; send(); } });
   showTab(location.hash.slice(1) || "chat");
+  if (tab !== "settings" || $("settings-about").hidden) refreshDesktopUpdate();
   poll();
   requestAnimationFrame(fitHeader);
 }

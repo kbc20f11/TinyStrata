@@ -74,6 +74,7 @@ DefaultDirName={code:GetDefaultRuntimeFolder}
 DefaultGroupName={code:GetDefaultGroupName}
 ShowLanguageDialog=no
 DisableWelcomePage=no
+DisableStartupPrompt=yes
 DisableDirPage=no
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
@@ -141,6 +142,21 @@ japanese.DownloadError=ダウンロードできませんでした。インター
 japanese.PreparingTitle=ランタイムをインストール中
 japanese.InstallDestination=インストール先
 japanese.PreparingDescription=ZIPを検証・展開し、APIの起動を確認しています。
+japanese.UpdatingTitle={#KitName} を更新しています
+japanese.UpdatingDescription=モデル、設定、チャット履歴はそのまま引き継ぎます。
+japanese.UpdateExpand=更新ファイルを確認して展開しています
+japanese.UpdateRuntime=GPU用のファイルを準備しています
+japanese.UpdateProbe=新しいバージョンの起動を確認しています
+#ifdef DesktopUi
+japanese.UpdateWait=TinyStrataのウィンドウを閉じると、自動で更新を続けます。
+#else
+japanese.UpdateWait=このフォルダーのAPIを終了すると、自動で更新を続けます。
+#endif
+japanese.UpdateStop=更新を中止
+japanese.UpdateCancelled=更新を中止しました。現在のバージョンを引き続き使用できます。
+japanese.UpdateSwitch=新しいバージョンに切り替えています
+japanese.UpdateRestart=TinyStrataを再起動しています
+japanese.UpdateInvalid=更新ファイルまたはインストール先を確認できません。アプリから更新をやり直してください。
 japanese.MissingZip=選んだファイルが見つかりません。ファイルを選び直してください。
 japanese.BadZip=選んだファイルはこのセットアップと一致しません。%1 を選んでください。
 japanese.InstallError=ランタイムをインストールできませんでした。詳細はセットアップのログを確認してください。%n%1
@@ -185,11 +201,20 @@ Name: "{group}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir
 Name: "{userdesktop}\{code:GetStartName}"; Filename: "{app}\start-api.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\tinystrata-api.ico"; Check: CanWriteApiDesktopLink
 #endif
 
+#ifdef DesktopUi
+[Run]
+Filename: "{app}\TinyStrataNative.exe"; WorkingDir: "{app}"; Flags: nowait; Check: RestartAfterUpdate
+#endif
+
 [Code]
 var
   LocalPackageLinks: TNewLinkLabel;
   DownloadPage: TDownloadWizardPage;
   InstallProgress: TOutputMarqueeProgressWizardPage;
+  UpdateProgress: TOutputProgressWizardPage;
+  StopUpdate: TNewButton;
+  QuickUpdate, UpdateStarted, KeepDesktopIcon, AppUpdate: Boolean;
+  UpdateTarget, CancelFile: String;
   SelectedZip, GpuName: String;
   Backend, BackendName, BackendError, PackageZip, PackageUrl, PackageSha256: String;
   PackageBytes, PackageUnpackedBytes: Int64;
@@ -287,17 +312,24 @@ begin
   Log('Selected runtime: ' + Backend + ' (display adapter: ' + GpuName + ')');
 end;
 
-function GetDefaultRuntimeFolder(Param: String): String;
+function DetectRuntimeFolder(var UniqueInstall: Boolean): String;
 begin
   ConfigureBackend;
   { Uninstallable=no leaves no Inno installation directory in the registry. }
-  Result := LocateRuntime(ExpandConstant('{localappdata}'), ExpandConstant('{userdesktop}'),
+  Result := LocateRuntimeChecked(ExpandConstant('{localappdata}'), ExpandConstant('{userdesktop}'),
     ExpandConstant('{userprograms}'), ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Backend,
 #ifdef DesktopUi
-    True);
+    True, UniqueInstall);
 #else
-    False);
+    False, UniqueInstall);
 #endif
+end;
+
+function GetDefaultRuntimeFolder(Param: String): String;
+var
+  UniqueInstall: Boolean;
+begin
+  Result := DetectRuntimeFolder(UniqueInstall);
 end;
 
 function GetDefaultGroupName(Param: String): String;
@@ -361,7 +393,8 @@ end;
 
 function CanWriteUiDesktopLink: Boolean;
 begin
-  Result := CanWriteUiLink(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}'), '');
+  Result := (not QuickUpdate or KeepDesktopIcon) and
+    CanWriteUiLink(ExpandConstant('{userdesktop}\{code:GetUiDesktopName}'), '');
 end;
 
 function CanWriteUiStartLink: Boolean;
@@ -540,6 +573,131 @@ begin
 end;
 
 
+procedure StopUpdateClick(Sender: TObject);
+begin
+  if SaveStringToFile(CancelFile, 'cancel', False) then
+    StopUpdate.Enabled := False;
+end;
+
+#ifdef DesktopUi
+function RestartAfterUpdate: Boolean;
+begin
+  Result := AppUpdate and QuickUpdate;
+end;
+
+function OpenReadyEvent(Access: DWORD; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SignalReadyEvent(EventHandle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseReadyEvent(EventHandle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function NotifyReady: Boolean;
+var
+  Name, Prefix: String;
+  I: Integer;
+  EventHandle: THandle;
+begin
+  Result := False;
+  Name := ExpandConstant('{param:READYEVENT|}');
+  Prefix := 'Local\TinyStrataUpdate-';
+  if (Pos(Prefix, Name) <> 1) or (Length(Name) > 60) then Exit;
+  for I := Length(Prefix) + 1 to Length(Name) do
+    if Pos(Name[I], '0123456789-') = 0 then Exit;
+  EventHandle := OpenReadyEvent($0002, False, Name);
+  if EventHandle = 0 then Exit;
+  Result := SignalReadyEvent(EventHandle);
+  CloseReadyEvent(EventHandle);
+end;
+#endif
+
+procedure ConfigureUpdate;
+var
+  UniqueInstall: Boolean;
+begin
+  { The host pins its own installation and the cache for this exact release. }
+#ifdef DesktopUi
+  AppUpdate := ExpandConstant('{param:APPUPDATE|0}') = '1';
+#endif
+  if WizardSilent or (BackendError <> '') or (PackageUrl = '') or (SelectedZip <> '') or
+     (ExpandConstant('{param:LOADINF|}') <> '') or
+     (ExpandConstant('{param:BUNDLED|0}') <> '0') or (ExpandConstant('{param:TASKS|}') <> '') or
+     (ExpandConstant('{param:MERGETASKS|}') <> '') then
+    Exit;
+  if AppUpdate then begin
+    UpdateTarget := RemoveBackslashUnlessRoot(WizardDirValue);
+    if (ExpandConstant('{param:DIR|}') = '') or not IsStandaloneInstall or
+       (CompareText(ExpandConstant('{srcexe}'), AddBackslash(UpdateTarget) +
+         'TinyStrata-work\runtime\ui\updates\v{#SetupVersion}\TinyStrataUISetup.exe') <> 0) then
+      Exit;
+    UniqueInstall := IsInstalledRuntime(UpdateTarget, Backend, True);
+  end else begin
+    if ExpandConstant('{param:DIR|}') <> '' then Exit;
+    UpdateTarget := DetectRuntimeFolder(UniqueInstall);
+  end;
+  if not UniqueInstall or IsHostAppFolder(UpdateTarget) or
+     (CompareText(RemoveBackslashUnlessRoot(WizardDirValue), UpdateTarget) <> 0) then
+    Exit;
+  QuickUpdate := True;
+  Log('Updating existing installation: ' + UpdateTarget);
+#ifdef DesktopUi
+  { Do not restore a desktop shortcut the user removed. }
+  KeepDesktopIcon := CompareText(FindShortcutInstall(ExpandConstant('{userdesktop}'),
+    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Backend, True), UpdateTarget) = 0;
+#endif
+  CancelFile := ExpandConstant('{tmp}\cancel-update');
+  UpdateProgress := CreateOutputProgressPage(CustomMessage('UpdatingTitle'), CustomMessage('UpdatingDescription'));
+  StopUpdate := TNewButton.Create(UpdateProgress);
+  StopUpdate.Parent := UpdateProgress.Surface;
+  StopUpdate.Caption := CustomMessage('UpdateStop');
+  StopUpdate.Top := UpdateProgress.ProgressBar.Top + UpdateProgress.ProgressBar.Height + ScaleY(20);
+  StopUpdate.Width := ScaleX(110);
+  StopUpdate.Height := WizardForm.CancelButton.Height;
+  StopUpdate.Visible := False;
+  StopUpdate.OnClick := @StopUpdateClick;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := QuickUpdate and ((PageID = wpWelcome) or (PageID = wpSelectDir) or
+    (PageID = wpSelectTasks) or (PageID = wpFinished));
+end;
+
+function EnableWindow(Wnd: HWND; Enable: Boolean): Boolean;
+  external 'EnableWindow@user32.dll stdcall';
+
+procedure UpdateStep(const Name: String; Step: Integer);
+begin
+  { ExecAndLogOutput disables the parent window. Allow cancellation only
+    while waiting for the old process, never during the actual switch. }
+  if Name = 'UpdateWait' then
+    EnableWindow(WizardForm.Handle, True)
+  else if StopUpdate.Visible then
+    EnableWindow(WizardForm.Handle, False);
+  StopUpdate.Visible := Name = 'UpdateWait';
+  UpdateProgress.SetText(CustomMessage(Name), '');
+  UpdateProgress.SetProgress(Step, 5);
+  Log('Update stage: ' + Name);
+end;
+
+procedure OnSetupOutput(const S: String; const Error, FirstLine: Boolean);
+begin
+  if not QuickUpdate or Error then
+    Exit;
+  if S = 'update:runtime' then UpdateStep('UpdateRuntime', 2)
+  else if S = 'update:probe' then UpdateStep('UpdateProbe', 3)
+  else if S = 'update:wait' then begin
+#ifdef DesktopUi
+    if AppUpdate and NotifyReady then
+      UpdateStep('UpdateRestart', 4)
+    else
+#endif
+      UpdateStep('UpdateWait', 4);
+  end
+  else if S = 'update:switch' then UpdateStep('UpdateSwitch', 4)
+  else if S = 'update:done' then UpdateProgress.SetProgress(5, 5);
+end;
+
 procedure InitializeWizard;
 var
   NeededBytes: Int64;
@@ -547,6 +705,9 @@ var
 begin
   ConfigureBackend;
   SelectedZip := ExpandConstant('{param:ZIP|}');
+  ConfigureUpdate;
+  if AppUpdate and not QuickUpdate then
+    RaiseException(CustomMessage('UpdateInvalid'));
   NeededBytes := PackageUnpackedBytes;
 #ifdef DesktopUi
   NeededBytes := NeededBytes + {#UiPackageUnpackedBytes};
@@ -570,8 +731,10 @@ begin
     LocalPackageLinks.OnLinkClick := @LocalPackageLinkClick;
     UpdateLocalPackageLinks;
   end;
-  DownloadPage := CreateDownloadPage(CustomMessage('DownloadTitle'),
-    CustomMessage('DownloadDescription'), nil);
+  if QuickUpdate then
+    DownloadPage := CreateDownloadPage(CustomMessage('UpdatingTitle'), CustomMessage('DownloadDescription'), nil)
+  else
+    DownloadPage := CreateDownloadPage(CustomMessage('DownloadTitle'), CustomMessage('DownloadDescription'), nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
   InstallProgress := CreateOutputMarqueeProgressPage(CustomMessage('PreparingTitle'),
     CustomMessage('PreparingDescription'));
@@ -589,7 +752,17 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpReady then
+  if QuickUpdate and (CurPageID = wpReady) and not UpdateStarted then begin
+    { Inno always visits Ready when all preceding pages are skipped. Advance
+      after the window is shown, once only, so errors cannot trigger a retry. }
+    UpdateStarted := True;
+    WizardForm.PageNameLabel.Caption := CustomMessage('UpdatingTitle');
+    WizardForm.PageDescriptionLabel.Caption := CustomMessage('UpdatingDescription');
+    WizardForm.ReadyLabel.Visible := False;
+    WizardForm.ReadyMemo.Visible := False;
+    WizardForm.NextButton.Caption := '更新';
+    PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+  end else if CurPageID = wpReady then
     UpdateReadyAction;
 end;
 
@@ -644,6 +817,10 @@ begin
   if Result <> '' then
     Exit;
   Target := RemoveBackslashUnlessRoot(WizardDirValue);
+  if QuickUpdate and (CompareText(Target, UpdateTarget) <> 0) then begin
+    Result := CustomMessage('SeparateFolder');
+    Exit;
+  end;
 #ifdef DesktopUi
   if not IsStandaloneInstall or IsHostAppFolder(Target) then begin
     Result := CustomMessage('UiDestinationRequired');
@@ -669,10 +846,12 @@ begin
     Exit;
   end;
   InstallDrive := ExtractFileDrive(Target);
+  if AppUpdate then
+    SelectedZip := AddBackslash(ExtractFileDir(ExpandConstant('{srcexe}'))) + PackageZip;
   NeededBytes := PackageUnpackedBytes;
 #ifdef DesktopUi
   NeededBytes := NeededBytes + {#UiPackageUnpackedBytes};
-  if CompareText(InstallDrive, ExtractFileDrive(ExpandConstant('{tmp}'))) = 0 then
+  if not AppUpdate and (CompareText(InstallDrive, ExtractFileDrive(ExpandConstant('{tmp}'))) = 0) then
     NeededBytes := NeededBytes + {#UiPackageBytes};
 #endif
   if Backend = 'hip' then
@@ -698,9 +877,17 @@ begin
     DownloadPage.Add(PackageUrl, PackageZip, PackageSha256);
   end;
 #ifdef DesktopUi
-  UiArchive := ExpandConstant('{tmp}\') + '{#UiPackageZip}';
-  DownloadPage.Add('{#UiPackageUrl}', '{#UiPackageZip}', '{#UiPackageSha256}');
-  DownloadRequired := True;
+  if AppUpdate then begin
+    UiArchive := AddBackslash(ExtractFileDir(Archive)) + '{#UiPackageZip}';
+    if not FileExists(UiArchive) then begin
+      Result := CustomMessage('MissingZip');
+      Exit;
+    end;
+  end else begin
+    UiArchive := ExpandConstant('{tmp}\') + '{#UiPackageZip}';
+    DownloadPage.Add('{#UiPackageUrl}', '{#UiPackageZip}', '{#UiPackageSha256}');
+    DownloadRequired := True;
+  end;
 #endif
   if DownloadRequired then begin
     DownloadPage.Show;
@@ -720,10 +907,15 @@ begin
     end;
   end;
 
-  InstallProgress.SetText(CustomMessage('InstallDestination'), Target);
-  InstallProgress.Show;
-  try
+  if QuickUpdate then begin
+    UpdateProgress.Show;
+    UpdateStep('UpdateExpand', 1);
+  end else begin
+    InstallProgress.SetText(CustomMessage('InstallDestination'), Target);
+    InstallProgress.Show;
     InstallProgress.Animate;
+  end;
+  try
     if (SelectedZip <> '') and WizardSilent then begin
       Result := CheckLocalPackage(Archive);
       if Result <> '' then
@@ -738,9 +930,13 @@ begin
       ' -Backend ' + Backend + ' -ExpectedSha256 ' + PackageSha256 + ' -StatusFile ' + AddQuotes(StatusPath);
 #ifdef DesktopUi
     Params := Params + ' -UiArchive ' + AddQuotes(UiArchive) + ' -UiSha256 {#UiPackageSha256}';
+    if AppUpdate then
+      Params := Params + ' -UpdateSetup ' + AddQuotes(ExpandConstant('{srcexe}'));
 #endif
-    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
-      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
+    if QuickUpdate then
+      Params := Params + ' -UpdateCancelFile ' + AddQuotes(CancelFile);
+    if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @OnSetupOutput) then begin
       Log(SysErrorMessage(ExitCode));
       Result := FmtMessage(CustomMessage('InstallError'), [ExpandConstant('{log}')]);
     end else if ExitCode <> 0 then begin
@@ -749,7 +945,9 @@ begin
         { Keep the helper's diagnostic details in the setup log. }
         for Line := 0 to GetArrayLength(StatusLines) - 1 do
           Log(StatusLines[Line]);
-        if Pos('An application is using this folder', StatusLines[0]) = 1 then
+        if StatusLines[0] = 'Update cancelled.' then
+          Result := CustomMessage('UpdateCancelled')
+        else if Pos('An application is using this folder', StatusLines[0]) = 1 then
           Result := CustomMessage('RuntimeBusy')
         else if Pos('Update this desktop installation', StatusLines[0]) = 1 then
           Result := CustomMessage('UseUiSetup')
@@ -762,6 +960,9 @@ begin
     if Result <> '' then
       Log(Result);
   finally
-    InstallProgress.Hide;
+    if QuickUpdate then
+      UpdateProgress.Hide
+    else
+      InstallProgress.Hide;
   end;
 end;

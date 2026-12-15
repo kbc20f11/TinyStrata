@@ -1,13 +1,16 @@
 #include "worker.h"
 
 #include <wincrypt.h>
+#include <bcrypt.h>
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace native {
 namespace {
@@ -18,8 +21,52 @@ struct Handle {
     Handle() = default;
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
-    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    void reset() {
+        if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        value = nullptr;
+    }
+    ~Handle() { reset(); }
 };
+
+// Only a version, a digest and a backend can cross the worker pipe.
+bool updateVersion(std::wstring_view version) {
+    if (version.size() < 8 || version.size() > 24 || version.front() != L'v') return false;
+    size_t pos = 1;
+    for (int part = 0; part < 4; ++part) {
+        if (part && (pos == version.size() || version[pos++] != L'.')) return false;
+        const size_t start = pos;
+        unsigned value = 0;
+        while (pos < version.size() && version[pos] >= L'0' && version[pos] <= L'9') {
+            value = value * 10 + (version[pos++] - L'0');
+            if (value > 65535) return false;
+        }
+        if (pos == start || (pos > start + 1 && version[start] == L'0')) return false;
+    }
+    return pos == version.size();
+}
+
+bool matchesDigest(HANDLE file, std::wstring_view expected) {
+    BCRYPT_HASH_HANDLE hash{};
+    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0) < 0) return false;
+    BYTE bytes[65536], digest[32];
+    DWORD count{};
+    bool ok = false;
+    while (ReadFile(file, bytes, sizeof(bytes), &count, nullptr)) {
+        if (!count) {
+            ok = BCryptFinishHash(hash, digest, sizeof(digest), 0) >= 0;
+            break;
+        }
+        if (BCryptHashData(hash, bytes, count, 0) < 0) break;
+    }
+    BCryptDestroyHash(hash);
+    if (!ok) return false;
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    size_t index = 0;
+    for (BYTE byte : digest) {
+        if (expected[index++] != hex[byte >> 4] || expected[index++] != hex[byte & 15]) return false;
+    }
+    return true;
+}
 
 std::wstring systemMessage(DWORD code) {
     wchar_t detail[512]{};
@@ -77,7 +124,9 @@ bool decode(const std::string& line, Event& event) {
 struct Worker::Session {
     HWND window;
     UINT msg;
+    std::wstring installRoot;
     Handle job, process, input, output, pending;
+    Handle updater, updateReady;
     std::thread writer, reader;
     std::atomic<bool> stopping{false};
     std::mutex mutex;
@@ -99,6 +148,7 @@ struct Worker::Session {
     }
 
     DWORD launch(const std::wstring& root) {
+        installRoot = root;
         job.value = CreateJobObjectW(nullptr, nullptr);
         if (!job.value) return GetLastError();
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -265,6 +315,69 @@ bool Worker::send(const std::string& tag, const std::wstring& data) {
         session_->commands.emplace_back(std::move(line));
     }
     return SetEvent(session_->pending.value) != 0;
+}
+
+bool Worker::launchUpdate(const std::wstring& data) {
+    if (!session_ || session_->updater.value || WaitForSingleObject(session_->process.value, 0) != WAIT_TIMEOUT ||
+        data.size() > 94)
+        return false;
+    const auto split = data.find(L' ');
+    if (split == std::wstring::npos || data.size() <= split + 66 || data[split + 65] != L' ') return false;
+    const auto version = data.substr(0, split);
+    const auto digest = data.substr(split + 1, 64);
+    const auto backend = data.substr(split + 66);
+    if (!updateVersion(version) || digest.find_first_not_of(L"0123456789abcdef") != std::wstring::npos ||
+        (backend != L"cuda" && backend != L"hip" && backend != L"sycl")) return false;
+
+    const auto& root = session_->installRoot;
+    if (root.size() <= 3 || root.compare(1, 2, L":\\") != 0) return false;
+    const auto folder = root + L"\\TinyStrata-work\\runtime\\ui\\updates\\" + version;
+    const auto path = folder + L"\\TinyStrataUISetup.exe";
+    // Pin every directory and the executable through CreateProcessW. Do not
+    // follow junctions or permit replacing the file after verification.
+    std::deque<Handle> locks;
+    for (size_t end = 3; ; ++end) {
+        end = path.find(L'\\', end);
+        const bool file = end == std::wstring::npos;
+        auto& handle = locks.emplace_back();
+        handle.value = CreateFileW(path.substr(0, end).c_str(), file ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (handle.value == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle.value, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == file) return false;
+        if (file) break;
+    }
+    if (!matchesDigest(locks.back().value, digest)) return false;
+    const auto name = L"Local\\TinyStrataUpdate-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                      std::to_wstring(GetTickCount64());
+    Handle ready;
+    ready.value = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    if (!ready.value || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+    auto command = L"\"" + path + L"\" /APPUPDATE=1 /BACKEND=" + backend +
+                   L" /DIR=\"" + root + L"\" /READYEVENT=\"" + name + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION pi{};
+    // Launch from the host, outside the job that ends with the old desktop.
+    if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, folder.c_str(), &startup, &pi)) return false;
+    CloseHandle(pi.hThread);
+    session_->updater.value = pi.hProcess;
+    std::swap(ready.value, session_->updateReady.value);
+    return true;
+}
+
+UpdateState Worker::pollUpdate() {
+    if (!session_ || !session_->updater.value) return UpdateState::Failed;
+    // Setup signals only after staging and verifying the new payload. A
+    // cancelled or failed installer exits without asking the desktop to quit.
+    HANDLE handles[]{session_->updateReady.value, session_->updater.value};
+    const DWORD state = WaitForMultipleObjects(2, handles, FALSE, 0);
+    if (state == WAIT_TIMEOUT) return UpdateState::Waiting;
+    session_->updater.reset();
+    session_->updateReady.reset();
+    return state == WAIT_OBJECT_0 ? UpdateState::Ready : UpdateState::Failed;
 }
 
 void Worker::close() {

@@ -17,6 +17,7 @@ using std::wstring_view;
 constexpr wchar_t windowClass[] = L"TinyStrata.Win32.Chat";
 constexpr UINT workerMessage = WM_APP + 11;
 constexpr UINT_PTR shutdownTimer = 1;
+constexpr UINT_PTR updateTimer = 2;
 constexpr DWORD graceMs = 6000;
 
 // Trust the port only on the private pipe's first OPEN. Include the slash in
@@ -47,7 +48,7 @@ struct Window {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
     wstring base, pending, error;
-    bool running = false, closing = false;
+    bool running = false, closing = false, updating = false;
 
     void fail(const wstring& reason) {
         if (closing || !error.empty()) return;
@@ -200,6 +201,13 @@ struct Window {
         if (!running) fail(detail);
     }
 
+    void updateFailed() {
+        KillTimer(hwnd, updateTimer);
+        updating = false;
+        MessageBoxW(hwnd, L"更新を開始できなかったか、途中で中止されました。設定からもう一度お試しください。",
+                    L"TinyStrata", MB_OK | MB_ICONERROR);
+    }
+
     void receive(const native::Event& event) {
         if (event.tag == "EXIT") {
             running = false;
@@ -214,6 +222,9 @@ struct Window {
                 base = urlBase;
                 pending = event.data;
                 navigate();
+            } else if (event.tag == "UPDATE" && running && !base.empty() && !updating) {
+                updating = SetTimer(hwnd, updateTimer, 200, nullptr) && worker.launchUpdate(event.data);
+                if (!updating) updateFailed();
             } else if (event.tag == "BUSY") {
                 fail(L"TinyStrataは既に起動しています。スタートメニューの「TinyStrataを終了」を実行してから再試行してください。");
             } else if (event.tag == "ERROR" || event.tag == "FATAL") {
@@ -225,6 +236,7 @@ struct Window {
     void close() {
         if (closing) return;
         closing = true;
+        KillTimer(hwnd, updateTimer);
         ShowWindow(hwnd, SW_HIDE);
         if (running) worker.send("QUIT");
         if (controller) controller->Close();
@@ -270,6 +282,11 @@ struct Window {
             return 0;
         case WM_TIMER:
             if (w == shutdownTimer && self->closing) DestroyWindow(window);
+            if (w == updateTimer && self->updating && !self->closing) {
+                const auto state = self->worker.pollUpdate();
+                if (state == native::UpdateState::Ready) self->close();
+                else if (state == native::UpdateState::Failed) self->updateFailed();
+            }
             return 0;
         case WM_CLOSE: self->close(); return 0;
         case WM_DESTROY:

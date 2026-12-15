@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="web/local-tools.css?v=20261213.3">
 <link rel="stylesheet" href="web/resource-dialogs.css?v=20261214.1">
 <link rel="stylesheet" href="web/model-library.css?v=20261213.3">
-<link rel="stylesheet" href="web/settings.css?v=20261213.10">
+<link rel="stylesheet" href="web/settings.css?v=20261215.4">
 <link rel="stylesheet" href="web/ask-user.css">
 <link rel="stylesheet" href="web/visualization.css">
 <script>
@@ -386,6 +386,20 @@
           <p class="muted small">チャット履歴はこのPCに保存されます。表示設定、モデル設定、API接続用キーはお使いのアプリまたはブラウザーに保存されます。検索用キーはこのPCのUIサーバーで保護されます。</p>
         </section>
         <section id="settings-about" role="tabpanel" aria-labelledby="settings-tab-about" hidden>
+          <div class="st-card" id="app-update" hidden>
+            <div class="update-summary">
+              <div>
+                <h3>TinyStrata <span id="update-version"></span></h3>
+                <p class="muted" id="update-status" role="status"></p>
+              </div>
+              <button class="st-btn st-btn--secondary" id="update-action" type="button">更新を確認</button>
+            </div>
+            <progress id="update-progress" aria-label="更新ファイルのダウンロード" hidden></progress>
+            <div class="toggle-row">
+              <span><span>更新を自動でダウンロード</span><br><span class="muted small" id="update-note">通信量や空き容量が気になる場合はオフにすると、「更新を確認」を押したときだけダウンロードします。適用にはアプリの再起動が必要です。</span></span>
+              <button class="st-toggle" id="update-auto" type="button" role="switch" aria-checked="true" aria-label="更新を自動でダウンロード" aria-describedby="update-note"></button>
+            </div>
+          </div>
           <div class="st-card">
             <h3>モデルとエンジン</h3>
             <dl class="facts" id="facts-engine"></dl>
@@ -495,6 +509,12 @@
     <button class="st-btn st-btn--danger" id="chat-delete-confirm" type="button">削除</button>
   </div>
 </dialog>
+<dialog class="model-download-dialog" id="update-dialog" aria-labelledby="update-title" aria-describedby="update-restart">
+  <div class="model-download-dialog__body">
+    <h2 id="update-title">更新を準備しています。</h2>
+    <p class="muted" id="update-restart">準備ができたら自動で再起動します。</p>
+  </div>
+</dialog>
 <div class="st-toasts" id="toasts" aria-live="polite" aria-relevant="additions" aria-atomic="false"></div>
 <script src="web/i18n.js?v=20261213.8"></script>
 <script src="web/preview.js"></script>
@@ -520,6 +540,6 @@
 <script src="web/model-library.js?v=20261214.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261215.2"></script>
+<script src="web/app.js?v=20261215.4"></script>
 </body>
 </html>

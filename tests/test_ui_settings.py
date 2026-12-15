@@ -61,6 +61,11 @@ class SettingsLayout(unittest.TestCase):
         self.assertIsNotNone(self.nodes["settings-about"].find(".//a[@href='https://github.com/kbc20f11/TinyStrata']"))
         for node in self.nodes["settings-about"].iter():
             self.assertNotIn(node.tag, {"input", "select", "textarea"})
+            if node.get("id") == "update-auto":
+                self.assertEqual(node.get("role"), "switch")
+                self.assertEqual(node.get("aria-checked"), "true")
+                self.assertIn(node, self.nodes["app-update"].iter())
+                continue
             self.assertNotIn(node.get("role"), {"switch", "radio", "radiogroup"})
 
     def test_model_settings_name_matches_its_scope(self):

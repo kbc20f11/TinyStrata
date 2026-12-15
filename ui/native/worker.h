@@ -10,6 +10,8 @@ struct Event {
     std::wstring data;
 };
 
+enum class UpdateState { Waiting, Ready, Failed };
+
 // All public calls belong to the window thread. Use a dedicated WM_APP message.
 // The message handler takes ownership of the Event* in LPARAM. After sending
 // QUIT, wait for EXIT before close() unless the grace period expires.
@@ -19,6 +21,8 @@ public:
     ~Worker();
     bool start(HWND window, UINT msg, const std::wstring& root, std::wstring& error);
     bool send(const std::string& tag, const std::wstring& data = {});
+    bool launchUpdate(const std::wstring& data);
+    UpdateState pollUpdate();
     void close();
 
 private:

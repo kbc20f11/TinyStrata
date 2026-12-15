@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import threading
 import traceback
@@ -17,6 +20,33 @@ from ui.launch import owns_listener
 def write_event(output, tag, text=""):
     output.write(tag.encode("ascii") + b" " + base64.b64encode(text.encode("utf-8")) + b"\n")
     output.flush()
+
+
+@contextmanager
+def update_channel(env, backend, emit, closing):
+    """A private one-way handle for the owned UI. Never read commands from disk."""
+    import msvcrt
+
+    reader, writer = os.pipe()
+    def receive():
+        with os.fdopen(reader, "rb") as pipe:
+            for line in iter(lambda: pipe.readline(112), b""):
+                if closing.is_set() or not re.fullmatch(rb"v\d{1,5}(?:\.\d{1,5}){3} [0-9a-f]{64}\n", line):
+                    return
+                emit("UPDATE", line[:-1].decode("ascii") + " " + backend)
+
+    try:
+        handle = msvcrt.get_osfhandle(writer)
+        os.set_handle_inheritable(handle, True)
+        env["TINYSTRATA_UPDATE_PIPE"] = str(handle)
+        info = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
+        yield {"startupinfo": info}
+    except BaseException:
+        os.close(reader)
+        raise
+    finally:
+        os.close(writer)
+    threading.Thread(target=receive, name="desktop-update", daemon=True).start()
 
 
 def in_use(python):
@@ -73,6 +103,7 @@ def run(closing, emit):
                                model_family=None, no_browser=False, startup_retry=False)
         launcher = PortableLauncher(args)
         launcher.window_closed = closing
+        launcher.update_channel = lambda env: update_channel(env, args.backend, emit, closing)
         if in_use(launcher.python):
             emit("BUSY")
             return

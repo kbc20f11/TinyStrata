@@ -52,6 +52,45 @@ def assert_cpu_files(test, names):
 
 
 class WindowsSetupTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows update handoff")
+    def test_update_waits_only_for_target_and_never_switches_after_cancel(self):
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$source = (Resolve-Path 'installer/install-runtime.ps1').Path
+$ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+foreach ($fn in $ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -in 'Test-InstallBusy', 'Wait-ForUpdateWindow', 'Assert-InstallIdle'
+}, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+$root = 'C:\test\desktop'
+$UpdateSetup = "$root\TinyStrata-work\runtime\ui\updates\v1.0.0.1\TinyStrataUISetup.exe"
+$UpdateCancelFile = Join-Path $env:TEST_STAGE 'cancel'
+function Get-CimInstance {
+    param($ClassName, $Property)
+    foreach ($path in $script:running) { [pscustomobject]@{ExecutablePath=$path} }
+}
+function Start-Sleep { param($Milliseconds) $script:running = @($UpdateSetup) }
+$script:running = @($UpdateSetup, "$root-old\TinyStrataNative.exe")
+Assert-InstallIdle $root
+if ((Wait-ForUpdateWindow $root) -ne 'update:switch') { throw 'Idle did not switch' }
+foreach ($path in 'TinyStrataNative.exe','python\python.exe','other\TinyStrataUISetup.exe') {
+    $script:running += "$root\$path"
+    if (((Wait-ForUpdateWindow $root) -join ',') -ne 'update:wait,update:switch') {
+        throw 'Setup skipped the active target'
+    }
+}
+[IO.File]::WriteAllText($UpdateCancelFile, 'cancel')
+$script:running += "$root\TinyStrataNative.exe"
+try {
+    Wait-ForUpdateWindow $root | ForEach-Object { if ($_ -eq 'update:switch') { throw 'Switched after cancel' } }
+    throw 'Missing cancellation'
+} catch { if ($_.Exception.Message -ne 'Update cancelled.') { throw } }
+exit 0
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                           cwd=SCRIPT.parents[1], env=dict(os.environ, TEST_STAGE=tmp), check=True, timeout=30)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows installer probe")
     def test_probe_uses_no_inherited_api_key_and_restores_parent(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -64,6 +64,8 @@
 # Keep only the public regression tests, not local test artifacts.
 /tests/**
 !/tests/test_native_desktop.py
+!/tests/test_desktop_update.py
+!/tests/test_ui_updates.py
 !/tests/native-desktop-worker.cpp
 !/tests/test_model_download_ranges.py
 !/tests/test_thinking_budget_reserve.py
@@ -297,6 +299,7 @@
 !/ui/native/desktop.py
 !/ui/native/README.md
 !/ui/server.py
+!/ui/desktop_update.py
 !/ui/launch.py
 !/ui/startup.py
 !/ui/chat_history.py

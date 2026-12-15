@@ -9,6 +9,8 @@ param(
     [string]$UiArchive,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$UiSha256,
     [string]$StatusFile,
+    [string]$UpdateCancelFile,
+    [string]$UpdateSetup,
     [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -195,7 +197,7 @@ function Start-ProbePython {
 function Confirm-UiPayload {
     param([string]$Root, [string]$Log)
     foreach ($relative in @('TinyStrataNative.exe', 'TinyStrata\ui\native\desktop.py',
-            'TinyStrata\portable_ui.py', 'TinyStrata\ui\server.py',
+            'TinyStrata\portable_ui.py', 'TinyStrata\ui\server.py', 'TinyStrata\ui\desktop_update.py',
             'TinyStrata\ui\web\index.html', 'TinyStrata\ui-packages\ddgs\__init__.py')) {
         if (-not [IO.File]::Exists((Join-Path $Root $relative))) {
             throw "The TinyStrata UI ZIP is missing $relative."
@@ -206,7 +208,7 @@ function Confirm-UiPayload {
     $newLine = [Environment]::NewLine
     [IO.File]::AppendAllText($pythonPath, $newLine + '..\TinyStrata\ui-packages' + $newLine, $encoding)
     $python = Join-Path $Root 'python\python.exe'
-    $probe = "from ddgs.ddgs import DDGS; from ddgs.engines.yahoo import Yahoo; import sqlite3, ui.server; print('TinyStrata UI dependencies verified.')"
+    $probe = "from ddgs.ddgs import DDGS; from ddgs.engines.yahoo import Yahoo; import sqlite3, ui.server, ui.desktop_update; print('TinyStrata UI dependencies verified.')"
     $check = Start-ProbePython $python $Root @('-I', '-B', '-c', $probe) $Log
     try {
         if (-not $check.WaitForExit(30000)) { throw 'The TinyStrata UI dependency check timed out.' }
@@ -327,19 +329,44 @@ function Confirm-ModelFreeStartup {
     }
 }
 
-function Assert-InstallIdle {
+function Test-InstallBusy {
     param([string]$Root)
     $hostFolder = $null
     if ($Root -match '^(?<host>.+)\\runtime\\(?:bundled\\)?tinystrata$') {
         $hostFolder = $Matches['host']
     }
     foreach ($process in Get-CimInstance Win32_Process -Property ProcessId, ExecutablePath) {
+        # Only the installer in this release's cache is expected to remain open.
+        if ($UpdateSetup -and $process.ExecutablePath -eq $UpdateSetup) { continue }
         if ($process.ExecutablePath -and
             ($process.ExecutablePath.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase) -or
              ($hostFolder -and [IO.Path]::GetDirectoryName($process.ExecutablePath) -eq $hostFolder))) {
-            throw 'An application is using this folder. Close it and try again.'
+            return $true
         }
     }
+    return $false
+}
+
+function Assert-InstallIdle {
+    param([string]$Root)
+    if (Test-InstallBusy $Root) { throw 'An application is using this folder. Close it and try again.' }
+}
+
+function Wait-ForUpdateWindow {
+    param([string]$Root)
+    # Everything is staged beside the installation, so wait only at the switch.
+    # Never terminate an active chat, an API client, or an unrelated installation.
+    if (Test-InstallBusy $Root) {
+        Write-Output 'update:wait'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 750
+            if ([IO.File]::Exists($UpdateCancelFile)) { throw 'Update cancelled.' }
+            if ($timer.Elapsed.TotalMinutes -ge 10) { throw 'An application is using this folder. Close it and try again.' }
+        } while (Test-InstallBusy $Root)
+    }
+    if ([IO.File]::Exists($UpdateCancelFile)) { throw 'Update cancelled.' }
+    Write-Output 'update:switch'
 }
 
 function Assert-InstallEdition {
@@ -501,6 +528,11 @@ try {
         throw 'The TinyStrata UI archive and its SHA-256 must be provided together.'
     }
     $root = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    if ($UpdateSetup -and (-not $UpdateCancelFile -or -not $UiArchive -or
+        $UpdateSetup -notmatch ('^' + [regex]::Escape("$root\TinyStrata-work\runtime\ui\updates\") +
+            'v\d+(?:\.\d+){3}\\TinyStrataUISetup\.exe$'))) {
+        throw 'Invalid desktop update location.'
+    }
     $parent = [IO.Path]::GetDirectoryName($root)
     if ($root -notmatch '^[a-zA-Z]:\\.+$' -or -not $parent) {
         throw 'Choose a folder on a local Windows drive.'
@@ -508,7 +540,7 @@ try {
     for ($directory = $root; $directory; $directory = [IO.Path]::GetDirectoryName($directory)) {
         Assert-PlainPath $directory
     }
-    Assert-InstallIdle $root
+    if (-not $UpdateCancelFile) { Assert-InstallIdle $root }
     Assert-InstallEdition $root
     $scratch = Join-Path $parent ('.tinystrata-setup-' + [Guid]::NewGuid().ToString('N'))
     $incoming = Join-Path $scratch 'package'
@@ -525,6 +557,7 @@ try {
     if ($ValidateOnly) {
         Write-Output 'TinyStrata package verified.'
     } else {
+        if ($UpdateCancelFile) { Write-Output 'update:runtime' }
         if ($Backend -eq 'hip') {
             $prepare = @('--prepare-runtime', (Join-Path $scratch 'amd-downloads'),
                          '--previous-hip-sdk', (Join-Path $root 'TinyStrata-work\build-hip\hip-sdk'))
@@ -533,8 +566,11 @@ try {
         if ($Backend -ne 'cuda') {
             Invoke-PortableCheck $incoming (Join-Path $scratch 'device-check') @('--check-device') 'TinyStrata GPU verified.'
         }
+        if ($UpdateCancelFile) { Write-Output 'update:probe' }
         Confirm-ModelFreeStartup $incoming $scratch
+        if ($UpdateCancelFile) { Wait-ForUpdateWindow $root }
         Install-VerifiedPayload $root $incoming $scratch
+        if ($UpdateCancelFile) { Write-Output 'update:done' }
         Write-Output 'TinyStrata installed.'
     }
 } catch {
