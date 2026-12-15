@@ -252,6 +252,8 @@ class Contracts(unittest.TestCase):
  def test_probe_never_sends_credentials_and_managed_calls_use_only_the_first_tinystrata_key(self):
   for env,configured,expected in (
       ({},None,None),({},' saved , backup ','saved'),({},[' saved,one ','backup'],'saved,one'),
+      ({},[' \u65e5\u672c,key ','backup'],'\u65e5\u672c,key'),({},' caf\u00e9 , backup ','caf\u00e9'),
+      ({'TINYSTRATA_API_KEY':' \u0639\u0631\u0628\u064a , backup '},'saved','\u0639\u0631\u0628\u064a'),
       ({'TINYSTRATA_API_KEY':' own , second '},'saved','own')):
    with self.subTest(configured=configured),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'foreign',**env},clear=True),mock.patch.dict(n,read=lambda p:{'api_key':configured}),mock.patch.object(n['http'].client,'HTTPConnection') as cls:
     c=cls.return_value
@@ -259,7 +261,50 @@ class Contracts(unittest.TestCase):
     for path,profile in (('/local-ui-health',None),('/health',None),('/health','profile'),('/v1/models','profile'),('/load','profile')):
      n['request'](19191,path,profile,'POST' if path=='/load' else 'GET')
      header=c.request.call_args.args[3].get('Authorization')
-     self.assertEqual(header,'Bearer '+expected if expected and path in ('/v1/models','/load') else None)
+     self.assertEqual(header.encode('latin-1') if header else None,
+                      b'Bearer '+expected.encode() if expected and path in ('/v1/models','/load') else None)
+ def test_download_and_poll_send_utf8_on_the_wire(self):
+  import json,subprocess,threading
+  from http.server import BaseHTTPRequestHandler,HTTPServer
+  received=[]
+  class Capture(BaseHTTPRequestHandler):
+   def log_message(self,*args):pass
+   def do_GET(self):
+    body=self.rfile.read(int(self.headers.get('Content-Length',0)))
+    received.append((self.command,self.path,self.headers.get('Authorization','').encode('latin-1'),body))
+    self.send_response(202 if self.command=='POST' else 200)
+    self.send_header('Content-Type','application/json');self.end_headers()
+    self.wfile.write(b'{"state":"ready"}')
+   do_POST=do_GET
+  script=r"""
+$ErrorActionPreference='Stop'
+$ast=[Management.Automation.Language.Parser]::ParseFile($env:TEST_INSTALLER,[ref]$null,[ref]$null)
+foreach ($name in 'Invoke-TinyStrataApi','Get-TinyStrataConfig') {
+    $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+foreach ($key in (Get-TinyStrataConfig -Path $env:TEST_CONFIG).api_key) {
+    $headers=@{}
+    if ($key) { $headers.Authorization='Bearer '+$key }
+    foreach ($method in 'POST','GET') {
+        $job=Invoke-TinyStrataApi -BaseUrl $env:TEST_URL -Path '/v1/model/download' -Headers $headers -Method $method -Python $env:TEST_PYTHON
+        if ($job.state -ne 'ready') { throw 'Missing download status.' }
+    }
+}
+"""
+  keys=['','ascii','\u65e5\u672c,key','caf\u00e9','\u0639\u0631\u0628\u064a']
+  with tempfile.TemporaryDirectory() as folder,HTTPServer(('127.0.0.1',0),Capture) as server:
+   config=Path(folder)/'config.json'
+   config.write_text(json.dumps({'api_key':keys},ensure_ascii=False),encoding='utf-8')
+   worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+   try:
+    env=dict(os.environ,TEST_INSTALLER=str(Path(sys.argv[2])/'install.ps1'),TEST_CONFIG=str(config),
+             TEST_URL='http://127.0.0.1:'+str(server.server_port),TEST_PYTHON=sys.executable,
+             TINYSTRATA_API_KEY='',STRATA_API_KEY='foreign')
+    subprocess.run([sys.argv[3],'-NoProfile','-NonInteractive','-Command',script],env=env,timeout=30,check=True)
+   finally:server.shutdown();worker.join()
+  self.assertEqual(received,[(method,'/v1/model/download',b'Bearer '+key.encode() if key else b'',body)
+                            for key in keys for method,body in (('POST',b'{}'),('GET',b''))])
  def test_upstream_key_does_not_block_updates_or_silently_disable_old_authentication(self):
   with mock.patch.dict(n,read=lambda p:{}),mock.patch.dict(n['os'].environ,{'STRATA_API_KEY':'foreign'},clear=True):
    owner=mock.Mock(environ=lambda:{'STRATA_API_KEY':'old'})
@@ -285,7 +330,8 @@ unittest.main(argv=[sys.argv[0]])
 try {
     [IO.File]::WriteAllText($modulePath, $embedded[0].Value, (New-Object Text.UTF8Encoding($false)))
     [IO.File]::WriteAllText($testPath, $tests, (New-Object Text.UTF8Encoding($false)))
-    & $Python -I -X utf8 -B $testPath $modulePath $root
+    $shell = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh' }
+    & $Python -I -X utf8 -B $testPath $modulePath $root (Get-Command $shell -CommandType Application | Select-Object -First 1).Source
     if ($LASTEXITCODE -ne 0) { throw 'Service update contract regression failed.' }
     # The Desktop and installer write/read the same receipt. Compare the two
     # actual implementations over a Unicode fixture, including a template and

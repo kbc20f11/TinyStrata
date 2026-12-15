@@ -241,7 +241,9 @@ for (const event of ["dragover", "drop"]) $("chat-model-gate").addEventListener(
 let apiKey = store.get("apikey", "");
 function headers(json = false) {
   const h = {};
-  if (apiKey) h.Authorization = "Bearer " + apiKey;
+  // Fetch expects a ByteString. Send the same UTF-8 bytes as the desktop launcher.
+  if (apiKey) h.Authorization = "Bearer " + Array.from(new TextEncoder().encode(apiKey),
+    byte => String.fromCharCode(byte)).join("");
   if (json) h["Content-Type"] = "application/json";
   return h;
 }

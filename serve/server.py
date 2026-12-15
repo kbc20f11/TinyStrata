@@ -6272,7 +6272,9 @@ def make_handler(svc: Service):
             if not svc.api_key:
                 return True
             auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
+            # Header bytes are mapped to Latin-1. Only HTTP space and tab are padding,
+            # since a UTF-8 key can end in a byte such as 0xA0 or 0x85.
+            given = auth[7:].strip(" \t") if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
             if key_matches(given, svc.api_key):
                 return True
             self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})

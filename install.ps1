@@ -1609,7 +1609,7 @@ function Initialize-TinyStrataRuntime {
 
 function Get-TinyStrataConfig {
     param([string]$Path)
-    if (Test-Path -LiteralPath $Path -PathType Leaf) { return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { return Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
     return $null
 }
 
@@ -1742,7 +1742,34 @@ function Test-TinyStrataPortOwner {
 }
 
 function Invoke-TinyStrataApi {
-    param([string]$BaseUrl, [string]$Path, [string]$Method = 'GET', [hashtable]$Headers = @{})
+    param([string]$BaseUrl, [string]$Path, [string]$Method = 'GET', [hashtable]$Headers = @{}, [string]$Python)
+    # Invoke-RestMethod cannot send UTF-8 header bytes consistently across
+    # Windows PowerShell and pwsh. Pass only the non-ASCII case to the API's
+    # interpreter, with the credential on stdin (ASCII-safe on both shells).
+    if ($Headers['Authorization'] -match '[^\x00-\x7f]') {
+        if (-not $Python -or $BaseUrl -notmatch '^http://127\.0\.0\.1:[0-9]+$') { throw 'Expected a local TinyStrata API.' }
+        $port = ([uri]$BaseUrl).Port
+        $code = @'
+import base64,http.client,json,sys
+port,path,method=sys.argv[1:]
+headers={'Authorization':base64.b64decode(sys.stdin.buffer.readline())}
+body=b'{}' if method=='POST' else None
+if body:headers['Content-Type']='application/json'
+c=http.client.HTTPConnection('127.0.0.1',int(port),timeout=5)
+try:
+    c.request(method,path,body,headers)
+    r=c.getresponse()
+    if not 200<=r.status<300:sys.exit('TinyStrata API returned HTTP '+str(r.status))
+    print(json.dumps(json.loads(r.read())))
+except Exception:
+    sys.exit('TinyStrata API request failed.')
+finally:c.close()
+'@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Headers.Authorization))
+        $raw = $encoded | & $Python -I -X utf8 -B -c $code $port $Path $Method
+        if ($LASTEXITCODE -ne 0) { throw 'TinyStrata API request failed.' }
+        return ($raw | ConvertFrom-Json)
+    }
     $request = @{ Uri = $BaseUrl + $Path; Method = $Method; Headers = $Headers; TimeoutSec = 5; UseBasicParsing = $true; ErrorAction = 'Stop' }
     if ($Method -eq 'POST') { $request.ContentType = 'application/json'; $request.Body = '{}' }
     return Invoke-RestMethod @request
@@ -2280,7 +2307,7 @@ def request(port,path,config=None,method='GET'):
         key=os.environ.get('TINYSTRATA_API_KEY') or read(config).get('api_key')
         keys=key if isinstance(key,list) else str(key or '').split(',')
         first=next((str(k).strip() for k in keys if str(k).strip()),None)
-        if first:headers['Authorization']='Bearer '+first
+        if first:headers['Authorization']='Bearer '+first.encode('utf-8').decode('latin-1')
     body=b'{}' if method=='POST' else None
     if body:headers['Content-Type']='application/json'
     c=http.client.HTTPConnection('127.0.0.1',port,timeout=300 if method=='POST' else 5)
@@ -3446,12 +3473,12 @@ function Invoke-TinyStrataInstaller {
             if ($key) { $headers.Authorization = 'Bearer ' + $key; break }
         }
         Write-Host ("Installing the pinned {0} model artifacts through the API..." -f $selectedFamily.Name)
-        $null = Invoke-TinyStrataApi -BaseUrl $baseUrl -Path '/v1/model/download' -Method POST -Headers $headers
+        $null = Invoke-TinyStrataApi -BaseUrl $baseUrl -Path '/v1/model/download' -Method POST -Headers $headers -Python $python
         $deadline = [DateTime]::UtcNow.AddHours(4)
         $lastUpdate = [DateTime]::MinValue
         while ([DateTime]::UtcNow -lt $deadline) {
             if ($server.HasExited) { throw 'The API stopped during model installation.' }
-            $job = Invoke-TinyStrataApi -BaseUrl $baseUrl -Path '/v1/model/download' -Headers $headers
+            $job = Invoke-TinyStrataApi -BaseUrl $baseUrl -Path '/v1/model/download' -Headers $headers -Python $python
             if ($job.state -eq 'ready') { break }
             if ($job.state -in @('error', 'cancelled')) { throw "Model installation $($job.state): $($job.error). Rerun with -DownloadModel to retry/resume." }
             if (([DateTime]::UtcNow - $lastUpdate).TotalSeconds -ge 15) {

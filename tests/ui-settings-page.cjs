@@ -47,6 +47,9 @@ function selected(section) {
     assert.equal($("settings-" + name).hidden, section !== name);
   }
 }
+// Use Fetch's actual header validation with the production connection settings.
+ctx.TextEncoder = TextEncoder;
+vm.runInNewContext(app.slice(app.indexOf("function headers(json"), app.indexOf("let health =")), ctx);
 ctx.enterSettings();
 selected("general");
 $("settings-body").scrollTop = 320;
@@ -110,6 +113,19 @@ $("api-key-clear").onclick();
 $("api-key-confirm").onclick();
 assert.equal(writes.get("apikey"), "");
 assert.ok($("api-key-clear").hidden && $("api-key-delete").hidden);
+assert.equal(new Headers(ctx.headers()).has("Authorization"), false);
+for (const fixture of ["local-key", "試験用-東京", "開発-α-🔑", "café"]) {
+  key.value = fixture;
+  key.onchange();
+  const request = new Headers(ctx.headers(true));
+  assert.equal(Buffer.from(request.get("Authorization"), "latin1").toString("utf8"), "Bearer " + fixture);
+  assert.equal(request.get("Content-Type"), "application/json");
+  assert.equal(writes.get("apikey"), fixture);
+  assert.equal(key.value, "");
+  assert.equal(key.placeholder, "●".repeat(10));
+}
+$("api-key-clear").onclick();
+$("api-key-confirm").onclick();
 key.value = $("s-search-key").value = "uncommitted";
 ctx.leaveSettings();
 assert.equal(key.value, "");
