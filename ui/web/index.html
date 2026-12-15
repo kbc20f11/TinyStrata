@@ -8,7 +8,7 @@
 <link rel="icon" href="web/terminal-logo.svg?v=20261030.1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
-<link rel="stylesheet" href="web/app.css?v=20261214.3">
+<link rel="stylesheet" href="web/app.css?v=20261215.1">
 <link rel="stylesheet" href="web/terminal-theme.css?v=20261213.10">
 <link rel="stylesheet" href="web/syntax.css?v=20261103.1">
 <link rel="stylesheet" href="web/local-tools.css?v=20261213.3">
@@ -68,8 +68,14 @@
           <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="新しいチャット" aria-label="新しいチャット">
             <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
         </div>
-        <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="チャットを検索"
-               autocomplete="off" aria-label="チャットを検索">
+        <div class="sidebar-search">
+          <svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input class="st-input" id="sidebar-search" type="search" placeholder="質問・回答を検索" maxlength="200"
+                 autocomplete="off" spellcheck="false" aria-label="チャットのタイトル・質問・回答を検索"
+                 aria-controls="sidebar-list" aria-keyshortcuts="Control+k" title="タイトル・質問・回答を検索（Ctrl+K）">
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </div>
+        <p class="search-count" id="search-count" role="status" hidden></p>
         <div class="sidebar-list" id="sidebar-list"></div>
         <p class="muted small sidebar-foot" id="sidebar-foot"></p>
       </aside>
@@ -502,15 +508,15 @@
 <script src="web/local-tools.js?v=20261214.4"></script>
 <script src="web/citations.js?v=20261206.2"></script>
 <script src="web/code-runner.js?v=20261213.1"></script>
-<script src="web/history.js?v=20261104.4"></script>
+<script src="web/history.js?v=20261215.1"></script>
 <script src="web/chatstore.js?v=20261214.4"></script>
-<script src="web/chats-ui.js?v=20261214.4"></script>
+<script src="web/chats-ui.js?v=20261215.1"></script>
 <script src="web/context-compaction.js?v=20261213.1"></script>
 <script src="web/resource-dialogs.js?v=20261214.1"></script>
 <script src="web/resource-actions.js?v=20261213.6"></script>
 <script src="web/model-library.js?v=20261214.1"></script>
 <script src="web/thinking-controls.js?v=20261205.1"></script>
 <script src="web/model-preferences.js?v=20261213.3"></script>
-<script src="web/app.js?v=20261214.4"></script>
+<script src="web/app.js?v=20261215.1"></script>
 </body>
 </html>

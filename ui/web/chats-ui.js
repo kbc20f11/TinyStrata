@@ -140,6 +140,7 @@ async function openChats(fromScreen) {
 }
 async function setChatList(on, fromScreen) {
   listOn = on;
+  if (!on) clearSearchTarget();
   $("sidebar").hidden = !on;
   $("new-btn").hidden = on;                              // the list has its own New chat
   if (!on) {                                             // off writes the single chat, so a reload shows the chat you were in
@@ -170,31 +171,165 @@ function chatItem(c) {
   row.querySelector("[data-delete]").disabled = generatingChat(c) || pending?.chatId === c.id;
   return row;
 }
-function renderSidebar(force = false) {
-  if (!listOn) return;
-  // the search reads every chat's message text, so the whole store is in memory after the first load
-  // Keep old empty records for revision/Undo recovery, outside the visible list.
-  const visible = chats.filter(H.hasConversation);
-  const list = H.filterChats(visible, sidebarQuery, untitled());
-  const box = $("sidebar-list");
-  if (!force && box.querySelector(".chat-item__input")) return; // do not replace an active rename field
-  box.innerHTML = "";
-  if (!list.length) {
-    box.appendChild(node("p", "muted small sidebar-empty", sidebarQuery.trim() ? tr("sidebar.noMatch", "No chat matches") : tr("sidebar.none", "No chats yet")));
-  } else {
-    let group = "";
-    for (const c of list) {
-      const g = H.groupKey(c.time);
-      if (g !== group) { group = g; box.appendChild(node("p", "sidebar-group", groupName(g))); }
-      box.appendChild(chatItem(c));
+// The chat list already has the full local transcript. Only build previews
+// for the visible page, and never render a search string as HTML.
+let searchWords = [], searchLimit = 30, activeHit = null;
+const expandedHits = new Map();
+
+function searchPreview(element, text, context) {
+  const ranges = H.matchRanges(text, searchWords, 12);
+  const at = ranges[0]?.[0] || 0;
+  let pos = Math.max(0, at - context);
+  if (pos && /[\uDC00-\uDFFF]/.test(text[pos])) pos--;
+  if (pos) element.append("…");
+  for (const [start, end] of ranges) {
+    if (start > at + 65) break;
+    element.append(text.slice(pos, start), node("mark", "", text.slice(start, end)));
+    pos = end;
+  }
+  element.append(text.slice(pos, pos + 80));
+}
+
+function searchResult({chat: c, turns}) {
+  const group = node("div", "search-result");
+  group.dataset.id = c.id;
+  const row = chatItem(c), title = row.querySelector("[data-open-chat]");
+  title.replaceChildren();
+  searchPreview(title, titleOf(c), 4);
+  group.append(row);
+  const count = expandedHits.get(c.id) || 2;
+  for (const index of turns.slice(0, count)) {
+    const m = c.messages[index];
+    const hit = node("button", "search-hit");
+    hit.type = "button";
+    hit.dataset.turn = index;
+    if (m === activeHit) hit.setAttribute("aria-current", "true");
+    const label = node("span", "search-hit__label", m.role === "user" ? "質問" : "回答");
+    const snippet = node("span", "search-hit__text");
+    // Keep surrounding emphasis and inline code legible, while still
+    // allowing searches for literal Markdown punctuation.
+    const preview = m.role === "assistant" && !searchWords.some(word => /[~*`]/.test(word))
+      ? m.text.replace(/\*\*|~~|`/g, "") : m.text;
+    searchPreview(snippet, preview, 9);
+    hit.append(label, snippet);
+    group.append(hit);
+  }
+  if (turns.length > count) {
+    const more = node("button", "search-more", "ほか" + Math.min(20, turns.length - count) + "件の発言を表示");
+    more.type = "button";
+    more.onclick = () => {
+      expandedHits.set(c.id, count + 20);
+      const next = searchResult({chat: c, turns});
+      group.replaceWith(next);
+      next.querySelectorAll(".search-hit")[count].focus({preventScroll: true});
+    };
+    group.append(more);
+  }
+  return group;
+}
+
+function clearSearchTarget() {
+  if (!activeHit) return;
+  activeHit = null;
+  CSS.highlights?.delete("chat-match");
+  $("chat").querySelector(".search-target")?.classList.remove("search-target");
+}
+
+// Search rendered answer text across inline markup. CSS highlights leave the
+// Markdown DOM, copy behavior, saved messages and browser selection intact.
+function highlightTurn(el) {
+  if (!CSS.highlights) return;
+  const ranges = [];
+  for (const root of el.querySelectorAll(".answer-part, .st-msg--user > .st-bubble")) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let text = "";
+    for (let n; (n = walk.nextNode());) {
+      if (!n.length || n.parentElement.closest("button, [hidden], [aria-hidden=true], .katex-mathml")) continue;
+      parts.push({start: text.length, n});
+      text += n.data;
+    }
+    let part = 0;
+    for (const [a, b] of H.matchRanges(text, searchWords)) {
+      const range = new Range();
+      while (parts[part].start + parts[part].n.length <= a) part++;
+      range.setStart(parts[part].n, a - parts[part].start);
+      while (parts[part].start + parts[part].n.length < b) part++;
+      range.setEnd(parts[part].n, b - parts[part].start);
+      ranges.push(range);
     }
   }
+  if (ranges.length) CSS.highlights.set("chat-match", new Highlight(...ranges));
+  return ranges.find(range => range.getClientRects().length);
+}
+
+function openSearchResult(group, button) {
+  if (resourceOperation) { stillWriting(); return; }
+  const id = group.dataset.id, hit = button || group.querySelector(".search-hit");
+  const index = hit ? Number(hit.dataset.turn) : -1;
+  clearSearchTarget();
+  if (id !== chatId) openChat(id, {fromSearch: true});
+  if (chatId !== id) return;
+  const narrow = matchMedia("(max-width: 760px)").matches;
+  if (narrow) setSidebar(false, false);
+  const el = $("chat").querySelector('.st-msg[data-i="' + index + '"]');
+  if (!el) return;
+  activeHit = messages[index];
+  const box = $("sidebar-list");
+  box.querySelector(".search-hit[aria-current]")?.removeAttribute("aria-current");
+  const selected = box.querySelector(".search-result:has(.chat-item.on)")
+    ?.querySelector('[data-turn="' + index + '"]');
+  selected?.setAttribute("aria-current", "true");
+  if (!narrow && document.activeElement !== $("sidebar-search")) selected?.focus({preventScroll: true});
+  stickToBottom = false;
+  readingToolOutput = false;
+  const range = highlightTurn(el);
+  if (!range) el.classList.add("search-target");
+  const scroll = $("chat-scroll"), rect = (range || el).getBoundingClientRect();
+  scroll.scrollTop += rect.top - scroll.getBoundingClientRect().top - scroll.clientHeight * (range ? 0.35 : 0.1);
+}
+
+function renderSidebar(force = false) {
+  if (!listOn) return;
+  const box = $("sidebar-list");
+  if (!force && box.querySelector(".chat-item__input")) return;
+  const visible = chats.filter(H.hasConversation);
+  const list = H.searchChats(visible, searchWords, titleOf);
+  const status = $("search-count");
+  status.hidden = !searchWords.length;
+  status.textContent = searchWords.length ? list.length + "件のチャット · " +
+    list.reduce((n, item) => n + item.turns.length, 0) + "件の発言" : "";
+  const fragment = document.createDocumentFragment();
+  if (!list.length) {
+    fragment.append(node("p", "muted small sidebar-empty", searchWords.length ? tr("sidebar.noMatch", "No chat matches") : tr("sidebar.none", "No chats yet")));
+  } else if (searchWords.length) {
+    for (const item of list.slice(0, searchLimit)) fragment.append(searchResult(item));
+    if (list.length > searchLimit) {
+      const more = node("button", "search-more", "さらにチャットを表示");
+      more.type = "button";
+      more.onclick = () => {
+        const next = searchLimit;
+        searchLimit += 30;
+        renderSidebar();
+        box.querySelectorAll("[data-open-chat]")[next]?.focus({preventScroll: true});
+      };
+      fragment.append(more);
+    }
+  } else {
+    let group = "";
+    for (const {chat: c} of list) {
+      const g = H.groupKey(c.time);
+      if (g !== group) { group = g; fragment.append(node("p", "sidebar-group", groupName(g))); }
+      fragment.append(chatItem(c));
+    }
+  }
+  box.replaceChildren(fragment);
   $("sidebar-foot").textContent = chatStore.storage === "sqlite"
     ? tr("sidebar.footSqlite", {one: "{n} chat · saved on this PC", other: "{n} chats · saved on this PC"}, {n: visible.length})
     : tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: visible.length});
 }
 
-function showChat(c) {
+function showChat(c, {fromSearch = false} = {}) {
   if (typeof StrataCodeRunner !== "undefined") StrataCodeRunner.cancelAll();
   if (generatingChat()) saveChat(chat);
   saveComposerDraft();
@@ -203,16 +338,17 @@ function showChat(c) {
   restoreComposerDraft(chatDraft(c));
   store.set("chatId", H.hasConversation(chat) ? chatId : "");
   if (!H.hasConversation(chat) || !listOn) store.set("chat", H.cleanMessages(messages));
-  if (H.hasConversation(chat)) chatStore.put(chat);
+  // Reading an existing search result must not write a new revision.
+  if (!fromSearch && H.hasConversation(chat)) chatStore.put(chat);
   renderChat();
   setBusy(!!busy);
 }
-function openChat(id) {
+function openChat(id, options) {
   if (resourceOperation) { stillWriting(); return; }
   const c = chats.find((x) => x.id === id);
   if (!c || c === chat) return;
   closePanel();
-  showChat(c);
+  showChat(c, options);
 }
 function startChat() {
   if (resourceOperation) { stillWriting(); return false; }
@@ -620,11 +756,69 @@ function initChats() {
   $("sidebar-toggle").onclick = () => setSidebar(!sidebarOpen, true);
   $("sidebar-new").onclick = startChat;
   $("home-btn").onclick = startChat;
-  $("sidebar-search").addEventListener("input", () => { sidebarQuery = $("sidebar-search").value; renderSidebar(); });
+  const search = $("sidebar-search"), list = $("sidebar-list");
+  let timer;
+  const applySearch = () => {
+    clearTimeout(timer);
+    if (sidebarQuery === search.value) return;
+    sidebarQuery = search.value;
+    searchWords = H.searchTerms(sidebarQuery);
+    clearSearchTarget();
+    expandedHits.clear();
+    searchLimit = 30;
+    renderSidebar();
+    list.scrollTop = 0;
+  };
+  search.addEventListener("input", e => {
+    clearTimeout(timer);
+    if (e.isComposing) return;
+    if (search.value.trim()) timer = setTimeout(applySearch, 100);
+    else applySearch();
+  });
+  search.addEventListener("compositionend", applySearch);
+  document.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229 || !listOn || $("sidebar").inert || $("view-chat").hidden ||
+        document.querySelector("dialog[open]") || $("drawer").dataset.open === "true") return;
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      setSidebar(true, false);
+      search.focus();
+      search.select();
+      return;
+    }
+    if (e.target !== search && !e.target.closest?.(".search-hit, .search-result [data-open-chat]")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      search.value = "";
+      applySearch();
+      search.focus();
+      return;
+    }
+    if (e.target === search && (e.key === "Enter" || e.key === "ArrowDown")) {
+      applySearch();
+      if (!searchWords.length) return;
+      e.preventDefault();
+      const first = list.querySelector(".search-result");
+      const item = first?.querySelector(".search-hit") || first?.querySelector("[data-open-chat]");
+      if (e.key === "Enter") item?.click();
+      else item?.focus();
+    } else if (e.target !== search && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const hits = [...list.querySelectorAll(".search-hit, .search-result:not(:has(.search-hit)) [data-open-chat]")];
+      const next = hits.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1);
+      (next < 0 ? search : hits[next])?.focus();
+    }
+  });
   $("sidebar-list").addEventListener("click", (e) => {
     // a click inside the rename field is caret placement, not a click on the row: the row's handler would open the chat,
     // which re-renders the list and takes the field away mid-click
-    if (e.target.closest(".chat-item__input")) return;
+    if (e.target.closest(".chat-item__input, .search-more")) return;
+    const result = e.target.closest(".search-result");
+    if (result && e.target.closest(".search-hit, [data-open-chat]")) {
+      if (sidebarQuery !== search.value) { applySearch(); return; }
+      openSearchResult(result, e.target.closest(".search-hit"));
+      return;
+    }
     const row = e.target.closest(".chat-item");
     if (!row) return;
     const c = chats.find((x) => x.id === row.dataset.id);

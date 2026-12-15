@@ -228,7 +228,7 @@
   "sidebar.none": "チャットはまだありません",
   "sidebar.rename": "このチャットの名前を変更",
   "sidebar.renameShort": "名前を変更",
-  "sidebar.search": "チャットを検索",
+  "sidebar.search": "質問・回答を検索",
   "sidebar.title": "チャット",
   "store.failed": "履歴の一部の変更を保存できませんでした。可能な場合はブラウザーに復旧用コピーを保持します。画面上のチャットはそのまま利用できます。",
   "store.memory": "履歴をこのPCにもブラウザーにも保存できませんでした。ページを閉じるまで、メモリー内に保持します。",

@@ -60,12 +60,75 @@
     if (days <= 30) return "month";
     return "older";
   }
-  // the list for a search box: titles and message text, newest first
-  function filterChats(chats, query, untitled) {
-    const q = String(query || "").trim().toLowerCase();
-    return chats.filter((c) => !q || chatTitle(c, untitled).toLowerCase().includes(q) ||
-                               c.messages.some((m) => (m.text || "").toLowerCase().includes(q)))
-                .sort((a, b) => b.time - a.time);
+  // Keep offsets in the original text, including half-width kana where
+  // a voiced sound mark and the preceding character can become one.
+  function fold(text, joins) {
+    if (/[｡-ﾟ]/.test(text)) text = text.replace(/[｡-ﾟ][ﾞﾟ]?/g, (part, start) => {
+      const kana = part.normalize("NFKC");
+      if (joins && kana.length < part.length) joins.push(start);
+      return kana;
+    });
+    return text.replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+               .replace(/İ/g, "i").toLowerCase();
+  }
+  function searchTerms(query) {
+    return [...new Set(fold(query).split(/\s+/).filter(Boolean))];
+  }
+  // All terms must occur in this chat, possibly in different turns. Never
+  // index the contents of attachments, model reasoning, or tool responses.
+  function searchChats(chats, terms, titleOf) {
+    const results = [];
+    for (const chat of chats) {
+      const turns = [];
+      if (terms.length) {
+        const title = fold(titleOf(chat));
+        const missing = new Set(terms.filter(term => !title.includes(term)));
+        for (let i = chat.messages.length - 1; i >= 0; --i) {
+          const m = chat.messages[i];
+          if (!m || (m.role !== "user" && m.role !== "assistant") || !nonemptyText(m.text)) continue;
+          const text = fold(m.text);
+          let hit = false;
+          for (const term of terms) {
+            if (!text.includes(term)) continue;
+            hit = true;
+            missing.delete(term);
+          }
+          if (hit) turns.push(i);
+        }
+        if (missing.size) continue;
+      }
+      results.push({chat, turns});
+    }
+    return results.sort((a, b) => b.chat.time - a.chat.time);
+  }
+
+  // Highlight literal matches only. Bound the number of ranges even for a
+  // very common character in a long answer.
+  function matchRanges(value, terms, limit = 100) {
+    const joins = [], text = fold(value, joins), ranges = [];
+    for (const term of terms) {
+      let count = 0;
+      for (let start = text.indexOf(term); start !== -1 && count < limit; start = text.indexOf(term, start + term.length)) {
+        ranges.push([start, start + term.length]);
+        count++;
+      }
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const range of ranges) {
+      const last = merged.at(-1);
+      if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+      else if (merged.length < limit) merged.push(range);
+      else break;
+    }
+    let skip = 0;
+    for (const pair of merged) {
+      for (let i = 0; i < 2; i++) {
+        while (skip < joins.length && joins[skip] < pair[i] + skip) skip++;
+        pair[i] += skip;
+      }
+    }
+    return merged;
   }
 
   // Can a user turn be sent again as it was? A picture or file that came back from the browser's store has only its name.
@@ -106,7 +169,7 @@
     return {...newChat(now, rnd), title, parent: {id: chat.id, title: chatTitle(chat)}, messages: copy};
   }
 
-  const api = {TITLE_MAX, newChat, hasConversation, chatTitle, cleanMessages, cleanChat, groupKey, filterChats, lostAttachments, draftOf, rewind,
+  const api = {TITLE_MAX, newChat, hasConversation, chatTitle, cleanMessages, cleanChat, groupKey, searchTerms, searchChats, matchRanges, lostAttachments, draftOf, rewind,
                regenerate, editAnswer, branch};
   root.StrataHistory = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

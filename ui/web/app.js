@@ -2965,6 +2965,7 @@ function updateAssistant(el, m, streaming, citationView = null) {
   if (readingScroll != null) $("chat-scroll").scrollTop = readingScroll;
 }
 function renderChat() {
+  clearSearchTarget();
   const chat = $("chat");
   const catalog = typeof StrataCitations === "undefined" ? null : StrataCitations.create();
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());

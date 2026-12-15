@@ -49,7 +49,44 @@ const before = copy(existing);
 const visible = existing.filter(H.hasConversation);
 equal(visible.map((c) => c.id), ["csaved"]);
 equal(existing, before); // Filtering must not delete old rows or change attachment data/revisions.
-equal(H.filterChats(existing, "", "New").length, 2); // The caller alone owns homepage filtering.
+equal(H.searchChats(existing, [], H.chatTitle).length, 2); // The caller alone owns homepage filtering.
+
+const history = [
+  make([
+    {role: "user", text: "Ｑ４の納品先は？", files: [{name: "明細.txt", text: "資料限定"}]},
+    {role: "assistant", text: "納品先は東口です。", reasoning: "思考限定", tools: [{result: "検索限定"}]},
+    {role: "user", text: "締切と担当は？"},
+    {role: "assistant", text: "締切は３月３１日。担当は山田です。山田宛にご連絡ください。"},
+    {role: "system", text: "指示限定"}, {role: "tool", text: "結果限定"},
+    {role: "assistant", text: "", error: "エラー限定"}, null, {role: "user", text: " \n"}
+  ], {id: "older", time: 10, title: "西館設備", _revision: 8}),
+  make([{role: "user", text: "納品先は？"}, {role: "assistant", text: "南口です。"}],
+    {id: "newer", time: 20, title: "東館設備"})
+];
+const savedHistory = copy(history);
+const results = query => H.searchChats(history, H.searchTerms(query), H.chatTitle)
+  .map(({chat, turns}) => [chat.id, turns]);
+equal(H.searchTerms(" Ｑ４　Q4 \nq4\t３月 "), ["q4", "3月"]);
+equal(results(" \t　"), [["newer", []], ["older", []]]);
+equal(results("西館"), [["older", []]]); // A title alone does not identify a matching turn.
+equal(results("納品先"), [["newer", [0]], ["older", [1, 0]]]);
+equal(results("締切 山田"), [["older", [3, 2]]]); // One turn even when several occurrences match.
+equal(results("西館　q4 3月31日"), [["older", [3, 0]]]);
+equal(results("南口 山田"), []); // All terms must occur in the same chat.
+for (const hidden of ["資料限定", "思考限定", "検索限定", "指示限定", "結果限定", "エラー限定"]) {
+  equal(results(hidden), []);
+}
+equal(history, savedHistory);
+
+const ranges = (text, query, limit) => H.matchRanges(text, H.searchTerms(query), limit);
+const sample = "🙂İ記録 Ｑ４…<b>.*[a]+?</b>";
+equal(ranges(sample, "<b>.*[a]+?</b> q4").map(([a, b]) => sample.slice(a, b)), ["Ｑ４", "<b>.*[a]+?</b>"]);
+equal(ranges("abcd", "ab bc d"), [[0, 4]]); // Overlapping and adjacent highlights are merged.
+equal(ranges("abc", " 　"), []);
+equal(ranges("ｶﾞﾗｽとﾊﾟﾝの数", "ガラス パン 数"), [[0, 4], [5, 8], [9, 10]]);
+equal(ranges("パン", "ﾊﾟﾝ"), [[0, 2]]);
+equal(ranges("a b a b a", "b a", 3), [[0, 1], [2, 3], [4, 5]]);
+equal(ranges("本文 ".repeat(10000), "本").length, 100);
 
 const current = existing[1];
 const originalMessages = current.messages;
