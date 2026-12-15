@@ -318,6 +318,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .sidebar-head .card-title { flex: 1; }
 #sidebar-toggle .st-icon { transform: rotate(90deg); transition: transform var(--st-dur) var(--st-ease); }
 .sidebar-rail:not(:has(.chat-sidebar[data-open="true"]:not([hidden]))) { width: 60px; }
+.chat-sidebar[data-open="true"] #sidebar-search-button { display: none; }
 .chat-sidebar[data-open="false"] .sidebar-head { flex-direction: column; }
 .chat-sidebar[data-open="false"] #sidebar-toggle .st-icon { transform: rotate(-90deg); }
 .chat-sidebar[data-open="false"] .sidebar-title, .chat-sidebar[data-open="false"] .sidebar-search,

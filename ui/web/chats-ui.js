@@ -757,6 +757,12 @@ function initChats() {
   $("sidebar-new").onclick = startChat;
   $("home-btn").onclick = startChat;
   const search = $("sidebar-search"), list = $("sidebar-list");
+  const focusSearch = () => {
+    setSidebar(true, false);
+    search.focus();
+    search.select();
+  };
+  $("sidebar-search-button").onclick = focusSearch;
   let timer;
   const applySearch = () => {
     clearTimeout(timer);
@@ -781,9 +787,7 @@ function initChats() {
         document.querySelector("dialog[open]") || $("drawer").dataset.open === "true") return;
     if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      setSidebar(true, false);
-      search.focus();
-      search.select();
+      focusSearch();
       return;
     }
     if (e.target !== search && !e.target.closest?.(".search-hit, .search-result [data-open-chat]")) return;
