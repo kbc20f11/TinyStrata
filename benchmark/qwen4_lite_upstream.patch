@@ -2802,7 +2802,70 @@ diff --git a/engine/include/strata/core/conversation_cache.hpp b/engine/include/
 diff --git a/engine/src/ngram/ple_reader.cpp b/engine/src/ngram/ple_reader.cpp
 --- a/engine/src/ngram/ple_reader.cpp
 +++ b/engine/src/ngram/ple_reader.cpp
-@@ -358,12 +358,13 @@
+@@ -9,7 +9,9 @@
+ #include <cstring>
+ #include <deque>
+ #include <exception>
++#include <memory>
+ #include <mutex>
++#include <new>
+ #include <thread>
+ #include <unordered_map>
+
+@@ -38,7 +40,10 @@
+     uint64_t sets = 0;
+     uint32_t rb = ROW_BYTES;        // bytes per row
+     std::vector<uint32_t> keys;     // sets * WAYS
+-    std::vector<uint8_t> data;      // sets * WAYS * rb
++    // Cold sets fill way zero first. Keep those rows adjacent, so a few
++    // scattered lookups do not allocate storage for all eight ways.
++    static constexpr uint64_t block_rows = 1024;
++    std::vector<std::unique_ptr<uint8_t[]>> blocks;
+     std::vector<uint8_t> next;      // per-set replacement pointer
+     uint64_t used = 0;
+
+@@ -46,7 +51,8 @@
+         sets = rows / WAYS;
+         rb = row_bytes;
+         keys.assign(sets * WAYS, EMPTY);
+-        data.assign(sets * WAYS * rb, 0);
++        blocks.clear();
++        blocks.resize((sets * WAYS + block_rows - 1) / block_rows);
+         next.assign(sets, 0);
+         used = 0;
+     }
+@@ -58,17 +64,28 @@
+         if (sets == 0) return nullptr;
+         const uint64_t s = mix(row) % sets;
+         for (uint32_t w = 0; w < WAYS; ++w)
+-            if (keys[s * WAYS + w] == row) return &data[(s * WAYS + w) * rb];
++            if (keys[s * WAYS + w] == row) {
++                const uint64_t i = w * sets + s;
++                return blocks[i / block_rows].get() + (i % block_rows) * rb;
++            }
+         return nullptr;
+     }
+     void insert(uint32_t row, const uint8_t* bytes) {
+         if (sets == 0 || find(row) != nullptr) return;
+         const uint64_t s = mix(row) % sets;
+         uint32_t w = next[s];
++        const uint64_t i = w * sets + s;
++        auto& block = blocks[i / block_rows];
++        if (!block) {
++            const uint64_t start = (i / block_rows) * block_rows;
++            const uint64_t n = (std::min)(block_rows, sets * WAYS - start);
++            block.reset(new (std::nothrow) uint8_t[n * rb]);
++            if (!block) return;  // The read already succeeded. Only skip caching.
++        }
++        std::memcpy(block.get() + (i % block_rows) * rb, bytes, rb);
+         next[s] = (uint8_t) ((w + 1) % WAYS);
+         if (keys[s * WAYS + w] == EMPTY) ++used;
+         keys[s * WAYS + w] = row;
+-        std::memcpy(&data[(s * WAYS + w) * rb], bytes, rb);
+     }
+ };
+
+@@ -358,12 +375,13 @@
      }
      impl_->table_offset = table_offset;
      impl_->n_rows = n_rows;
@@ -2817,7 +2880,7 @@ diff --git a/engine/src/ngram/ple_reader.cpp b/engine/src/ngram/ple_reader.cpp
      impl_->cache.init(cache_rows, row_bytes);
      impl_->error.clear();
      impl_->keep_us = 0;
-@@ -420,6 +421,7 @@
+@@ -420,6 +438,7 @@
      m.delayed.clear();
      m.inflight.clear();
      m.free_slots.clear();
@@ -2825,3 +2888,88 @@ diff --git a/engine/src/ngram/ple_reader.cpp b/engine/src/ngram/ple_reader.cpp
      m.cache.init(0);
      m.threaded = false;
      m.stop = false;
+diff --git a/engine/src/ngram/ple_reader_test.cpp b/engine/src/ngram/ple_reader_test.cpp
+--- a/engine/src/ngram/ple_reader_test.cpp
++++ b/engine/src/ngram/ple_reader_test.cpp
+@@ -648,6 +648,21 @@
+             CHECK(rd.cache_size() <= rd.cache_capacity(), "row cache exceeded its bound");
+         }
+     }
++    // A single set, and a cache ending in a partial allocation block.
++    // Fill past capacity, then request the same row twice to force a cache hit.
++    for (uint64_t capacity : {8ull, 1032ull}) {
++        ng::PleReader rd;
++        std::string err;
++        CHECK(rd.open(path, HEADER, N, 8, capacity, err, true, rb), "open: %s", err.c_str());
++        std::vector<uint32_t> rows(8192);
++        for (uint32_t i = 0; i < rows.size(); ++i) rows[i] = i;
++        check_rows(rd, rows, N, rb, "block boundaries");
++        CHECK(rd.cache_size() == capacity, "expected all cache ways to be filled");
++        check_rows(rd, {N - 1}, N, rb, "eviction");
++        const auto hits = rd.stats().cache_hits;
++        check_rows(rd, {N - 1}, N, rb, "repeat");
++        CHECK(rd.stats().cache_hits == hits + 1 && rd.cache_size() == capacity, "cache hit after eviction");
++    }
+     // #4682: every row read that completes is a beat for the serve watchdog (a slow drive that still answers is not a stopped engine)
+     for (bool thr : {false, true}) {
+         ng::PleReader rd;
+diff --git a/engine/src/kernels/gr_parity.cpp b/engine/src/kernels/gr_parity.cpp
+--- a/engine/src/kernels/gr_parity.cpp
++++ b/engine/src/kernels/gr_parity.cpp
+@@ -19,6 +19,7 @@
+ //      rounding from reduction order, and graph replay must preserve the precision chosen at capture.
+ //   6. `gr_write`'s `2*sigmoid`, which centres the gate on 1 so a ZERO injection is a plain residual add.
+ //      Asserted as a property, not as a value, because that is what the source comment claims.
++#include "strata/core/geometry.hpp"
+ #include "strata/kernels/gr.hpp"
+ #include "strata/kernels/fused_gr.hpp"
+ #include "strata/kernels/native_mmvq.hpp"
+@@ -278,7 +279,8 @@
+ int fused_multi_lds_parity(const float* d_norm, const uint16_t* d_down, const uint16_t* d_up,
+                            const uint16_t* d_inject, float eps) {
+     using namespace strata::kernels;
+-    constexpr int N = 2560, HC = 4, LR = 320, D = N * HC, T = kFusedGrMaxT;
++    constexpr int N = strata::core::kCompiledGeometry.n_embd, HC = strata::core::kCompiledGeometry.hc,
++                  LR = strata::core::kCompiledGeometry.hc_lr, D = N * HC, T = kFusedGrMaxT;
+     std::mt19937 rng(0x6f8a);
+     std::normal_distribution<float> normal(0.0f, 0.3f);
+     std::vector<float> r((size_t) T * D), bo((size_t) T * N), inj((size_t) T * HC);
+@@ -364,7 +366,7 @@
+     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "multi stream");
+     // the uploads above (and the caller's weights) run on the legacy stream, which the non-blocking `stream` does not wait for
+     check(cudaDeviceSynchronize(), "multi setup");
+-    // Max T forces the HIP kernel's full dynamic-LDS request: 8 * 1280 * sizeof(float) = 40 KiB.
++    // Max T forces the HIP kernel's full dynamic-LDS request for this geometry.
+     fused_gr_read_multi(args.data(), T, d_xn, stream);
+     check(cudaStreamSynchronize(stream), "multi max-T sync");
+     const Snapshot multi = snapshot();
+@@ -1017,10 +1019,11 @@
+                 streams_ok ? "yes" : "*** NO ***", worst_stream);
+     if (!streams_ok) ++bad;
+
+-    // ---- THE REAL DIMENSIONS. Exercise all activation/projection variants at n_embd=2560, hc=4, hc_lr=320.
++    // ---- THE REAL DIMENSIONS. Use the geometry compiled into fused_gr.cu for all modes.
+     // Workspace sizing and every full weight row must agree with the model geometry.
+     {
+-        const long long rn = 2560, rhc = 4, rlr = 320, rdim = rhc * rn;
++        constexpr long long rn = strata::core::kCompiledGeometry.n_embd, rhc = strata::core::kCompiledGeometry.hc,
++                            rlr = strata::core::kCompiledGeometry.hc_lr, rdim = rhc * rn;
+         std::mt19937 rrng(99);
+         std::normal_distribution<float> rg(0.0f, 1.0f);
+         auto rbf16 = [&](size_t n, float sigma) {
+@@ -1076,8 +1079,8 @@
+             reference(rR, rnorm, rdown, rup, rinj, eps, rn, rhc, rlr, precision, wm, wi);
+             const double rm = rel_diff(wm, gm), ri = rel_diff(wi, gi);
+             const bool ok = rm <= 1e-4 && ri <= 1e-4;
+-            std::printf("\n  real dims 2560/4/320 %s %s (mixed %.3e, inject %.3e)\n",
+-                        activation_mode_name(mode), ok ? "pass" : "*** FAIL ***", rm, ri);
++            std::printf("\n  real dims %lld/%lld/%lld %s %s (mixed %.3e, inject %.3e)\n",
++                        rn, rhc, rlr, activation_mode_name(mode), ok ? "pass" : "*** FAIL ***", rm, ri);
+             if (!ok) ++bad;
+         }
+         bad += fused_multi_lds_parity(dN, dD, dU, dJ, eps);
+@@ -1092,3 +1095,4 @@
+     if (selftest) std::printf("gr_parity OK\n");
+     return 0;
+ }
++

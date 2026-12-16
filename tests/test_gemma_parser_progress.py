@@ -11,7 +11,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve.frontend import GEMMA_CALL, GEMMA_CALL_END, GEMMA_QUOTE, OutputParser, parse_gemma_tool_call
+from serve.frontend import (GEMMA_CALL, GEMMA_CALL_END, GEMMA_QUOTE, OutputParser,
+                            gemma_call_end, parse_gemma_tool_call)
 
 
 TOOLS = [{"name": "save", "parameters": {"type": "object", "properties": {
@@ -50,6 +51,37 @@ def malformed_worker():
 
 
 class GemmaParserProgress(unittest.TestCase):
+    def test_mixed_json_and_gemma_strings_at_every_split(self):
+        label = '東京,大阪 ] } "引用" ' + GEMMA_CALL_END + ' C:\\文書\\'
+        quoted = json.dumps(label)
+        native = GEMMA_QUOTE + 'literal " ' + GEMMA_CALL_END + GEMMA_QUOTE
+        body = ('call:save{ "label" : ' + quoted +
+                ', items: [ "a,b", {"a:b" : ["c]", ' + native + ']}, true, 3 ] }')
+        expected = {"label": label, "items": [
+            "a,b", {"a:b": ["c]", 'literal " ' + GEMMA_CALL_END]}, True, 3]}
+        self.assertEqual(parse_gemma_tool_call(body).arguments, expected)
+        self.assertEqual(gemma_call_end(body), -1)
+        self.assertEqual(gemma_call_end(body + GEMMA_CALL_END), len(body))
+        text = "前" + GEMMA_CALL + body + GEMMA_CALL_END + "後"
+        for cut in range(1, len(text)):
+            with self.subTest(cut=cut):
+                parser = OutputParser(thinking=False, tools=TOOLS, call_format="gemma", stream_tools=True)
+                events = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.finish()
+                self.assertEqual("".join(e.text for e in events if e.kind == "content"), "前後")
+                args = "".join(e.text for e in events if e.kind == "tool_args")
+                self.assertEqual(json.loads(args), expected)
+                self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [expected])
+        self.assertEqual(streamed_call(body, 1), [("save", expected)])
+
+    def test_quotes_in_bare_values_and_colons_in_native_keys(self):
+        for label in ('13" monitor', '"exact phrase" site:example.com'):
+            body = ('call:save{label:' + label + ', items:[{"code":"001"},'
+                    '{' + GEMMA_QUOTE + 'x:y' + GEMMA_QUOTE + ':false}]}')
+            expected = {"label": label, "items": [{"code": "001"}, {"x:y": False}]}
+            for size in (1, 3, len(body) + 30):
+                with self.subTest(label=label, size=size):
+                    self.assertEqual(streamed_call(body, size), [("save", expected)])
+
     def test_malformed_lists_complete_under_hard_timeout(self):
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "--malformed-worker"],

@@ -1149,27 +1149,70 @@ def gemma_call_name(text: str) -> str | None:
     at = [i for i in (text.find("{"), text.find(GEMMA_CALL_END)) if i >= 0]
     return text[:min(at)].strip().removeprefix("call:") if at else None
 
+@dataclass
+class _GemmaCallScan:
+    """Find a closing marker outside both native and JSON strings as the call grows."""
+    pos: int = 0
+    quote: str = ""
+
+    def end(self, text: str) -> int:
+        while self.pos < len(text):
+            c = text[self.pos]
+            if self.quote == '"':
+                if c == "\\":
+                    self.pos += 2  # the escaped character may arrive in the next delta
+                    continue
+                if c == '"':
+                    self.quote = ""
+            elif c == '"' and not self.quote:
+                # An inch mark in a bare value such as 13" isn't a string opener.
+                prev = self.pos - 1
+                while prev >= 0 and text[prev].isspace():
+                    prev -= 1
+                if prev >= 0 and text[prev] in "{[:,":
+                    self.quote = '"'
+            elif c == "<":
+                part = text[self.pos:self.pos + len(GEMMA_CALL_END)]
+                if part.startswith(GEMMA_QUOTE):
+                    self.quote = "" if self.quote else GEMMA_QUOTE
+                    self.pos += len(GEMMA_QUOTE)
+                    continue
+                if not self.quote and part == GEMMA_CALL_END:
+                    return self.pos
+                if GEMMA_QUOTE.startswith(part) or (not self.quote and GEMMA_CALL_END.startswith(part)):
+                    return -1
+            self.pos += 1
+        return -1
+
 def gemma_call_end(text: str) -> int:
-    """Where a Gemma tool call's body ends: the first `<tool_call|>` that is not inside a string.  -1: not yet."""
-    pos = 0
-    while True:
-        quote, end = text.find(GEMMA_QUOTE, pos), text.find(GEMMA_CALL_END, pos)
-        if end >= 0 and (quote < 0 or end < quote):
-            return end
-        close = text.find(GEMMA_QUOTE, quote + len(GEMMA_QUOTE)) if quote >= 0 else -1
-        if close < 0:
-            return -1
-        pos = close + len(GEMMA_QUOTE)
+    return _GemmaCallScan().end(text)
+
+def _gemma_string(s: str, i: int, delimiters: str) -> tuple[str, int] | None:
+    """Keys and values can use either Gemma delimiters or JSON double quotes."""
+    if s.startswith(GEMMA_QUOTE, i):
+        i += len(GEMMA_QUOTE)
+        end = s.find(GEMMA_QUOTE, i)
+        return (s[i:], len(s)) if end < 0 else (s[i:end], end + len(GEMMA_QUOTE))
+    if s.startswith('"', i):
+        try:
+            value, end = json.JSONDecoder().raw_decode(s, i)
+        except json.JSONDecodeError:
+            return None
+        while end < len(s) and s[end].isspace():
+            end += 1
+        # A bare query like "exact phrase" site:example.com needs its suffix too.
+        if end == len(s) or s[end] in delimiters:
+            return value, end
+    return None
 
 def _gemma_value(s: str, i: int):
     """The value of Gemma's call notation that starts at s[i] -> (value, the index after it).  Text that ends
     early (a call the output stopped in) gives what was there."""
     while i < len(s) and s[i].isspace():
         i += 1
-    if s.startswith(GEMMA_QUOTE, i):
-        i += len(GEMMA_QUOTE)
-        end = s.find(GEMMA_QUOTE, i)
-        return (s[i:], len(s)) if end < 0 else (s[i:end], end + len(GEMMA_QUOTE))
+    quoted = _gemma_string(s, i, ",}]")
+    if quoted is not None:
+        return quoted
     if s.startswith(("{", "["), i):
         mapping, close = s[i] == "{", "}" if s[i] == "{" else "]"
         out, i = ({} if mapping else []), i + 1
@@ -1184,11 +1227,19 @@ def _gemma_value(s: str, i: int):
                 # here would never advance and would block the request thread.
                 return out, i
             if mapping:
-                colon = s.find(":", i)
-                if colon < 0:
-                    return out, len(s)
-                key, i = s[i:colon].strip().removeprefix(GEMMA_QUOTE).removesuffix(GEMMA_QUOTE), colon + 1
-                out[key], i = _gemma_value(s, i)
+                quoted = _gemma_string(s, i, ":")
+                if quoted is not None:
+                    key, colon = quoted
+                    while colon < len(s) and s[colon].isspace():
+                        colon += 1
+                    if not s.startswith(":", colon):
+                        return out, len(s)
+                else:
+                    colon = s.find(":", i)
+                    if colon < 0:
+                        return out, len(s)
+                    key = s[i:colon].strip()
+                out[key], i = _gemma_value(s, colon + 1)
             else:
                 value, i = _gemma_value(s, i)
                 out.append(value)
@@ -1233,14 +1284,15 @@ class OutputParser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, call_format: str = "function", opened: bool = False,
-                 repair_tail: bool = False):
+                 repair_tail: bool = False, allow_tool_calls: bool = True):
         self.call_format = call_format
+        self.allow_tool_calls = allow_tool_calls
         self.lfm_opening = call_format == "lfm2"
         self.gemma_opening = call_format == "gemma" and not opened
         self.state = "reasoning" if thinking and (call_format != "gemma" or opened) else "content"
         self.buf = ""
         self.lead = call_format == "lfm2" and not thinking
-        self.schemas = {t.get("name"): t for t in tools or []}
+        self.schemas = {t.get("name"): t for t in tools or []} if allow_tool_calls else {}
         self.repair_tail = repair_tail and bool(self.schemas) and call_format == "function"
         self._tail_start = False
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
@@ -1780,27 +1832,6 @@ class OutputParser:
                 self.scall = None
                 self.state, self.lead = "content", True
 
-    def _gemma_end(self) -> int:
-        """Scan a call once; an end marker inside Gemma's quoted strings is text."""
-        while self.gemma_scan < len(self.buf):
-            i = self.gemma_scan
-            if self.buf[i] != "<":
-                self.gemma_scan += 1
-                continue
-            rest = self.buf[i:]
-            if rest.startswith(GEMMA_QUOTE):
-                self.gemma_quoted = not self.gemma_quoted
-                self.gemma_scan += len(GEMMA_QUOTE)
-            elif GEMMA_QUOTE.startswith(rest):
-                return -1
-            elif not self.gemma_quoted and rest.startswith(GEMMA_CALL_END):
-                return i
-            elif not self.gemma_quoted and GEMMA_CALL_END.startswith(rest):
-                return -1
-            else:
-                self.gemma_scan += 1
-        return -1
-
     def _feed_gemma(self, delta: str) -> list[Event]:
         self.buf += delta
         out = []
@@ -1856,7 +1887,7 @@ class OutputParser:
                 self.buf = self.buf[marker.end():]
                 if marker.group() == GEMMA_CALL:
                     self.state = "gemma_call"
-                    self.gemma_scan, self.gemma_quoted = 0, False
+                    self.gemma_scan = _GemmaCallScan()
                 elif self._in_code():
                     out.append(Event("content", self._track(marker.group())))
             elif self.state == "gemma_call":
@@ -1865,7 +1896,7 @@ class OutputParser:
                     if name:
                         self.scall = ToolCall(name=name, arguments={})
                         out.append(Event("tool_start", call=self.scall))
-                end = self._gemma_end()
+                end = self.gemma_scan.end(self.buf)
                 if end < 0:
                     return out
                 body, self.buf = self.buf[:end], self.buf[end + len(GEMMA_CALL_END):]
@@ -1997,7 +2028,9 @@ class OutputParser:
                         self.buf = ""
                         return out
                     self.buf, self.lead = stripped, False
-                i = self.buf.find(CALL_START)
+                # Qwen normally accepts explicit XML even without a schema. With tool_choice=none
+                # the same syntax is plain answer text, including across streaming boundaries.
+                i = self.buf.find(CALL_START) if self.allow_tool_calls else -1
                 b, decided = self._bare_opener() if self.recover and self.schemas else (-1, False)
                 if b >= 0 and (i < 0 or b < i):
                     # recover: <function=NAME> alone at the start of a line - the call without its <tool_call>.

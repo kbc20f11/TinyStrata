@@ -140,6 +140,7 @@
 !/tests/test_qwen_tool_tail_recovery.py
 !/tests/test_tool_parser_values.py
 !/tests/test_tool_boolean_args.py
+!/tests/test_tool_choice_none.py
 !/tests/test_tool_result_order.py
 !/tests/test_gemma_parser_progress.py
 !/tests/test_stop_closed_pipe.py

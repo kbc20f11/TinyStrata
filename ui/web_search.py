@@ -157,6 +157,12 @@ def safe_url(value):
 
 
 class _PlainText(HTMLParser):
+    # Snippets can start or end inside a table. Separate cells and blocks on
+    # either boundary, but keep inline highlights such as <b>4</b>50 intact.
+    _breaks = {'table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+               'p', 'br', 'hr', 'div', 'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+               'section', 'article', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts = []
@@ -165,12 +171,14 @@ class _PlainText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ('script', 'style'):
             self.hidden += 1
-        elif tag in ('p', 'br', 'div', 'li') and not self.hidden:
+        elif tag in self._breaks and not self.hidden:
             self.parts.append(' ')
 
     def handle_endtag(self, tag):
         if tag in ('script', 'style') and self.hidden:
             self.hidden -= 1
+        elif tag in self._breaks and not self.hidden:
+            self.parts.append(' ')
 
     def handle_data(self, data):
         if not self.hidden:
@@ -360,17 +368,29 @@ def _ddgs_yahoo_results(yahoo, query):
 
     # DDGS 9.16.1 recognizes div.relsrch only. Yahoo also serves section.algo-sr.
     # Use the first heading and snippet in each item to avoid nested rich results.
-    yahoo.items_xpath = ("//div[contains(@class, 'relsrch')]"
-                         " | //section[contains(concat(' ', normalize-space(@class), ' '), ' algo-sr ')]")
+    items_xpath = ("//div[contains(@class, 'relsrch')]"
+                   " | //section[contains(concat(' ', normalize-space(@class), ' '), ' algo-sr ')]")
     heading = '(.//h3)[1]'
-    yahoo.elements_xpath = {
-        'title': (f"{heading}[not(a[contains(@class, 's-title')])]//text()"
-                  f" | {heading}/a[contains(@class, 's-title')]/text()"
-                  f" | {heading}/a[contains(@class, 's-title')]/em//text()"),
-        'href': f'({heading}/a | {heading}/ancestor::a[1])[1]/@href',
-        'body': "(.//div[contains(@class, 'Text')] | .//p[contains(@class, 's-desc')])[1]//text()",
-    }
-    rows = yahoo.post_extract_results(yahoo.extract_results(response.text))
+    title_xpath = (f"{heading}[not(a[contains(@class, 's-title')])]//text()"
+                   f" | {heading}/a[contains(@class, 's-title')]/text()"
+                   f" | {heading}/a[contains(@class, 's-title')]/em//text()")
+    href_xpath = f'({heading}/a | {heading}/ancestor::a[1])[1]/@href'
+    body_xpath = "(.//div[contains(@class, 'Text')] | .//p[contains(@class, 's-desc')])[1]"
+    # DDGS normally joins all XPath text nodes before we see the snippet.
+    # Parse the selected fragment while it still contains the cell boundaries.
+    tree = yahoo.extract_tree(yahoo.pre_process_html(response.text))
+    rows = []
+    for item in tree.xpath(items_xpath):
+        body = item.xpath(body_xpath)
+        snippet = ''
+        if body:
+            from lxml.etree import tostring  # optional DDGS dependency
+            fragment = tostring(body[0], method='html', encoding='unicode', with_tail=False)
+            snippet = plain_text(fragment, MAX_SNIPPET_CHARS)
+        title = ' '.join(''.join(item.xpath(title_xpath)).split())
+        href = ' '.join(''.join(item.xpath(href_xpath)).split())
+        rows.append(yahoo.result_type(title=title, href=href, body=snippet))
+    rows = yahoo.post_extract_results(rows)
     return normalize_results([{'href': row.href, 'title': row.title, 'body': row.body} for row in rows])
 
 

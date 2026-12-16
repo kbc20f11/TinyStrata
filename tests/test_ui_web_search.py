@@ -104,6 +104,43 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(all(len(r['title']) == 300 and len(r['snippet']) <= 2000 for r in out))
         self.assertNotIn('secret', out[0]['snippet'])
 
+    def test_price_table_survives_provider_extraction_worker_normalization_and_cache(self):
+        title = '<h2>料金表</h2>法人向け'
+        url = 'https://example.org/pricing'
+        table = ('<table><caption>税別</caption><tr><th>品目</th><th>数量</th><th>単価（円）</th></tr>'
+                 '<tr><td>製品A</td><td>12</td><td><b>4</b>50</td></tr>'
+                 '<tr><td>製品B</td><td>3</td><td>2,<em>000</em></td></tr></table>')
+        terms = '<dl><dt>送料</dt><dd>1,100円</dd></dl>離島を除く'
+        expected = [{'url': url, 'title': '料金表 法人向け',
+                     'snippet': '税別 品目 数量 単価（円） 製品A 12 450 製品B 3 2,000 送料 1,100円 離島を除く'}]
+        for provider in ('ddgs', 'brave', 'tavily'):
+            with self.subTest(provider=provider), ddgs_clients() as (_, _, client, _), \
+                    patch.object(search, '_ddgs_yahoo_results', return_value=[]), \
+                    patch.object(search, '_PinnedHTTPS') as conn:
+                if provider == 'ddgs':
+                    client.text.return_value = [{'title': title, 'href': url, 'body': table + terms}]
+                    runner = Mock(side_effect=lambda query, *_: search._ddgs_search(query))
+                else:
+                    response = conn.return_value.getresponse.return_value
+                    response.status = 200
+                    response.getheaders.return_value = []
+                    row = {'title': title, 'url': url}
+                    if provider == 'brave':
+                        payload = {'grounding': {'generic': [{**row, 'snippets': [table, terms]}]}}
+                        runner = Mock(side_effect=lambda query, *_: search._brave_search(query, 'test-key'))
+                    else:
+                        payload = {'results': [{**row, 'content': table + terms}]}
+                        runner = Mock(side_effect=lambda query, *_: search._tavily_search(query, 'test-key'))
+                    response.read.return_value = json.dumps(payload).encode()
+                svc = search.SearchService(runner=runner)
+                self.addCleanup(svc.close)
+                settings = {'provider': provider, 'brave_api_key': 'test-key', 'tavily_api_key': 'test-key'}
+                for cached in (False, True):
+                    result = svc.search('法人向け料金', settings=settings)
+                    self.assertEqual(result['results'], expected)
+                    self.assertEqual(result['cached'], cached)
+                runner.assert_called_once()
+
     def test_retry_windows_and_http_date(self):
         self.assertEqual(search.retry_delay({'Retry-After': '3', 'X-RateLimit-Limit': '1,1000', 'X-RateLimit-Remaining': '0, 2', 'X-RateLimit-Reset': '1, 999'}), 3)
         self.assertEqual(search.retry_delay({'X-RateLimit-Limit': '1,1000', 'X-RateLimit-Remaining': '1,0', 'X-RateLimit-Reset': '1,3600'}), 3600)
@@ -321,6 +358,10 @@ class SearchTests(unittest.TestCase):
                 <p class="s-desc">Current snippet.</p>
                 <h3><a href="https://example.org/unrelated">Related heading</a></h3>
             </section>
+            <div class="relsrch"><h3><a href="https://example.org/rates">料金</a></h3>
+                <div class="Text">日帰り<br>区間別<table><tr><td>A</td><td>12</td><td><b>4</b>50円</td></tr>
+                <tr><td>B</td><td>3</td><td>2,000円</td></tr></table>小学生は半額</div>
+            </div>
         """
         yahoo = Yahoo(timeout=search.DDGS_HTTP_TIMEOUT, verify=True)
         response = types.SimpleNamespace(status_code=200, text=document)
@@ -330,6 +371,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(rows, [
             {'title': 'Former result', 'url': 'https://example.org/old', 'snippet': 'Former snippet.'},
             {'title': 'Current result', 'url': 'https://example.org/current', 'snippet': 'Current snippet.'},
+            {'title': '料金', 'url': 'https://example.org/rates', 'snippet': '日帰り 区間別 A 12 450円 B 3 2,000円 小学生は半額'},
         ])
 
     def test_ddgs_only_sets_global_cooldown_when_all_engines_are_rate_limited(self):
@@ -363,6 +405,7 @@ class SearchTests(unittest.TestCase):
             with self.subTest(outcome=outcome), ddgs_clients() as (_, _, client, yahoo):
                 backend = yahoo.return_value
                 backend.http_client.get.side_effect = [outcome] * requests
+                backend.extract_tree.return_value.xpath.return_value = []
                 backend.post_extract_results.return_value = []
                 client.text.return_value = []
                 with self.assertRaises(search.SearchError) as caught:

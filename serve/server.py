@@ -3066,6 +3066,23 @@ def gpu_list(cfg: dict) -> list[int]:
     return [] if index is None else [index]
 
 
+def qwen4_tail_effort(prompt: str, generating: bool) -> str:
+    """Move only the native Qwen4 effort line. Keep the tools and the user's own system turns intact."""
+    start = "<|im_start|>system\n"
+    match = re.match(r"<\|im_start\|>system\n(Reasoning effort is set to (low|high|xhigh|off)\.)(\n\n|<\|im_end\|>\n)",
+                     prompt)
+    if not match:
+        return prompt
+    line, level, separator = match.groups()
+    suffix = "<|im_start|>assistant\n<think>" + ("</think>" if level == "off" else "")
+    if generating and not prompt.endswith(suffix):
+        return prompt
+    body = (start if separator == "\n\n" else "") + prompt[match.end():]
+    if not generating or level == "off":
+        return body
+    return body[:-len(suffix)] + EFFORT_TURN.format(line) + suffix
+
+
 def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
     """#458 (opt-in): the engine arguments for "effort_position": "end" - the id of "system" as --tail-role-token, so
     the engine checkpoints in front of the trailing effort turn - or None when the config leaves it at the top (the
@@ -3230,9 +3247,22 @@ def child_env(cfg: dict) -> dict:
     return quiet_child_env(env)
 
 
+# Some native readers test for presence while others compare the same switch
+# to "1". Only normalize opt-ins that default to off. For ordinary tuning
+# (including KV growth and WMMA), an explicit zero must reach the engine.
+_PRESENCE_OPT_INS = frozenset({
+    "STRATA_PARK_ASYNC", "STRATA_CKPT_ASYNC", "STRATA_Q8_SM60",
+    "STRATA_PREFILL_TIMING", "STRATA_DRAFT_TIMING", "STRATA_DF2_TIMING",
+    "STRATA_INK_PROF",
+})
+
+
 def quiet_child_env(env: dict) -> dict:
     """Do not spawn ggml's debugger on a product child; explicit developer settings win."""
     env = config.without_api_keys(env)
+    for key in tuple(env):
+        if (key.upper() if os.name == "nt" else key) in _PRESENCE_OPT_INS and env[key] == "0":
+            del env[key]
     backtrace = any(str(source.get("STRATA_BACKTRACE", "")).strip().lower() not in ("", "0", "no", "off", "false")
                     for source in (env, os.environ))
     if not backtrace:
@@ -4051,6 +4081,9 @@ class Service:
         effort = self.effort_default()
         policy = thinking_api.capabilities(self.model)
         req = thinking_api.normalize_request(req, policy)
+        if tool_choice_of(req.get("tool_choice"))[0] == "none":
+            # A per-turn opt-out also overrides an MCP opt-in inherited from the session.
+            req.pop("strata_mcp", None)
         req.pop("_tinystrata_default_max_tokens", None)
         limits = ("max_output_tokens",) if api == "responses" else ("max_tokens", "max_completion_tokens")
         if all(req.get(key) is None for key in limits):
@@ -4347,6 +4380,17 @@ class Service:
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
 
+    def _render_history(self, messages, tools, kwargs) -> str:
+        """Use the same effort-free prefix for the turn checkpoint and explicit prefix pins."""
+        kw = dict(kwargs, add_generation_prompt=False)
+        if self.effort_end:
+            if self.model == qwen4.MODEL:
+                return self.render_prompt(messages, tools, kw)
+            if kw.get("enable_thinking") is False or kw.get("reasoning_effort") not in (None, "", "xhigh", "high"):
+                kw.pop("reasoning_effort", None)
+                kw.pop("enable_thinking", None)
+        return self.template.render(messages, tools=tools, **kw)
+
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
@@ -4355,11 +4399,14 @@ class Service:
         kwargs = self.template_defaults(kwargs)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
+        if self.effort_end and self.model == qwen4.MODEL:
+            # Qwen4 writes an effort sentence even with no template arguments (default high).
+            return qwen4_tail_effort(self.template.render(messages, tools=tools, **kwargs),
+                                     kwargs.get("add_generation_prompt", True))
         if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
             prompt = self.template.render(messages, tools=tools, **kwargs)
             return gemma_model_turn(prompt, not off) if self.call_format == "gemma" else prompt
-        base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
-        history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
+        history = self._render_history(messages, tools, kwargs)
         full = self.template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
         mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
         if not full.startswith(mine):                  # a template this cannot take apart: rendered as asked
@@ -4482,12 +4529,7 @@ class Service:
                      if messages[i].get("role") == "user"), len(messages) - 1)
         history_messages = messages[:user + 1]
         marked, marked_tools, changed = mark_think_literals(history_messages, tools, self.literals)
-        effort = kwargs.get("reasoning_effort")
-        off = kwargs.get("enable_thinking") is False
-        base = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
-                if self.effort_end and (off or effort not in (None, "", "xhigh", "high")) else dict(kwargs))
-        base["add_generation_prompt"] = False
-        history = self.template.render(marked, tools=marked_tools, **base)
+        history = self._render_history(marked, marked_tools, kwargs)
         if changed:
             history, plain = unmark_think_literals(history, self.literals)
             head = self.tok.encode(history, parse_special=True, plain=plain)
@@ -4878,12 +4920,7 @@ class Service:
         def head_ids(msgs):
             """The ids the rendered `msgs` start with (a message's trailing marker cut at PREFIX_END when it is there)."""
             marked, marked_tools, changed = mark_think_literals(msgs, tools, self.literals)
-            effort = kwargs.get("reasoning_effort")
-            off = kwargs.get("enable_thinking") is False        # render_prompt's rule for #458's effort_end
-            kw = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
-                  if self.effort_end and (off or effort not in (None, "", "xhigh", "high")) else dict(kwargs))
-            kw["add_generation_prompt"] = False
-            text = self.template.render(marked, tools=marked_tools, **kw)
+            text = self._render_history(marked, marked_tools, kwargs)
             cut = text.find(self.PREFIX_END)
             if cut >= 0:
                 text = text[:cut]
@@ -5019,10 +5056,13 @@ class Service:
         # when the last generated character was a quote or a backtick.
         budget_close = "\n" + reasoning_close if reasoning_close == THINK_END else reasoning_close
         budget_wrap, answer_reserve = reasoning_wrap, 0
+        allow_tool_calls = tool_choice_of(sampling.get("tool_choice"))[0] != "none"
+        if not allow_tool_calls:
+            tools = None
         repair_tool_tail = (self.call_format == "function" and bool(tools) and not force
                             and not getattr(self.embeddings, "path", None))
         parser = InklingOutputParser(tools) if self.call_format == "inkling2" else OutputParser(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
-                              call_format=self.call_format, repair_tail=repair_tool_tail,
+                              call_format=self.call_format, repair_tail=repair_tool_tail, allow_tool_calls=allow_tool_calls,
                               opened=(self.call_format == "gemma" and
                                       self.tok.decode(ids[-32:]).endswith("<|channel>thought\n")))
         detok, n, finish = Detokenizer(self.tok), 0, "length"
@@ -7096,6 +7136,8 @@ def make_handler(svc: Service):
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked,
                                                         inkling2=svc.call_format == "inkling2")
+            if tool_choice_of(req.get("tool_choice"))[0] == "none":
+                tools = None
             kw = svc.template_defaults(kw, req)
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type

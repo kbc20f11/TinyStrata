@@ -16,6 +16,7 @@ from serve.server import ByteTokenizer, MockEngine, Server, Service, clean_share
 from serve.thinking import capabilities, normalize_effort, normalize_request, template_kwargs
 
 QWEN = "qwen3.6-35b-a3b"
+QWEN4 = "qwen4-35b-a3b"
 CLOVER = "clover-35b-a3b-preview"
 GEMMA = "gemma-4-26b-a4b-it"
 LFM = "lfm2.5-24b-a2b"
@@ -79,6 +80,49 @@ class ThinkingTests(unittest.TestCase):
                     kw = self.kwargs(self.service(model), api)
                     self.assertIs(kw["enable_thinking"], True)
                     self.assertEqual(kw.get("reasoning_effort"), "medium" if model == TIEL else None)
+
+    def test_qwen4_effort_end_keeps_one_native_directive_and_stable_history(self):
+        template = Path(self.tmp.name) / "qwen4.jinja"
+        template.write_text(
+            "<|im_start|>system\nReasoning effort is set to "
+            "{{ reasoning_effort|default('high') if enable_thinking is not false else 'off' }}."
+            "{% if tools %}{{ '\\n\\n# Tools\\n' }}{{ tools[0].name }}{% endif %}<|im_end|>\n"
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}"
+            "{% if add_generation_prompt %}<|im_start|>assistant\n<think>"
+            "{% if enable_thinking is false %}</think>{% endif %}{% endif %}", encoding="utf-8")
+        svc = self.service(QWEN4)
+        svc.template = ChatTemplate(template)
+        messages = [{"role": "system", "content": "契約書を確認"},
+                    {"role": "user", "content": "締切は？"},
+                    {"role": "assistant", "content": "未定です。"},
+                    {"role": "user", "content": "次の担当は？"}]
+        for tools in (None, [{"name": "lookup"}]):
+            expected = ("<|im_start|>system\n# Tools\nlookup<|im_end|>\n" if tools else "")
+            header = expected + "<|im_start|>system\n契約書を確認<|im_end|>\n"
+            history = header + "".join("<|im_start|>{role}\n{content}<|im_end|>\n".format(**m)
+                                       for m in messages[1:])
+            for effort in ("low", "high", "xhigh", "none"):
+                with self.subTest(effort=effort, tools=bool(tools)):
+                    kw = self.kwargs(svc, reasoning_effort=effort)
+                    svc.effort_end = False
+                    self.assertEqual(svc.render_prompt(messages, tools, kw), svc.template.render(messages, tools, **kw))
+                    svc.effort_end = True
+                    directive = ("" if effort == "none" else
+                                 f"<|im_start|>system\nReasoning effort is set to {effort}.<|im_end|>\n")
+                    suffix = "<|im_start|>assistant\n<think>" + ("</think>" if effort == "none" else "")
+                    ids = svc.encode_prompt(messages, tools, kw)
+                    self.assertEqual(svc.tok.decode(ids), history + directive + suffix)
+                    self.assertEqual(svc.prompt_turn_at(messages, tools, kw, ids),
+                                     len(svc.tok.encode(history, parse_special=True)))
+                    self.assertEqual(svc.resolve_prefix({"messages": 1}, messages, tools, kw, ids),
+                                     {"tokens": len(svc.tok.encode(header, parse_special=True))})
+
+    def test_qwen4_effort_end_leaves_custom_template_alone(self):
+        svc = self.service(QWEN4)
+        svc.effort_end = True
+        message = [{"role": "user", "content": "Reasoning effort is set to high."}]
+        kw = self.kwargs(svc, reasoning_effort="low")
+        self.assertEqual(svc.render_prompt(message, None, kw), svc.template.render(message, **kw))
 
     def test_tiel_aliases_in_every_effort_location_before_generic_parser(self):
         fields = (lambda v: {"reasoning_effort": v}, lambda v: {"reasoning": {"effort": v}},

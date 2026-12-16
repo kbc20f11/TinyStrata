@@ -488,6 +488,23 @@ class StartupGuards(unittest.TestCase):
             for value in ("0", "", "custom"):
                 self.assertEqual(api.quiet_child_env({"GGML_NO_BACKTRACE": value})["GGML_NO_BACKTRACE"], value)
 
+    def test_zero_disables_presence_based_native_flags_only(self):
+        flags = ("STRATA_PARK_ASYNC", "STRATA_CKPT_ASYNC", "STRATA_Q8_SM60",
+                 "STRATA_PREFILL_TIMING", "STRATA_DRAFT_TIMING", "STRATA_DF2_TIMING",
+                 "STRATA_INK_PROF")
+        original = {key: "0" for key in flags}
+        cfg = {"arch": "gemma4", "env": {**original, "STRATA_HIP_WMMA": "0", "STRATA_ROUTE_WIN": "0"}}
+        child = api.child_env(cfg)
+        for key in flags:
+            self.assertNotIn(key, child)
+            self.assertEqual(cfg["env"][key], "0")
+        self.assertEqual(child["STRATA_HIP_WMMA"], "0")
+        self.assertEqual(child["STRATA_ROUTE_WIN"], "0")
+        enabled = {key: "1" for key in flags}
+        enabled["STRATA_INK_PROF"] = "2"
+        self.assertEqual({key: value for key, value in api.quiet_child_env(enabled).items()
+                          if key in flags}, enabled)
+
     def test_developer_backtrace_escape_and_false_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertNotIn("GGML_NO_BACKTRACE", api.quiet_child_env({"STRATA_BACKTRACE": "1"}))
