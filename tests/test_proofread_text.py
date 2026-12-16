@@ -38,6 +38,40 @@ class JapaneseAnswer(unittest.TestCase):
         self.assertEqual(proofread(text, spans, invoke, protected=mask), text)
         self.assertEqual(invoke.call_count, 1)
 
+    def test_protected_words_do_not_freeze_unrelated_substrings(self):
+        text = '選択はa or bです。記録をstoreします。'
+        mask = protected_ranges(text, ['or'])
+        spans = candidates(text, [], protected=mask)
+        self.assertEqual([text[a:b] for a, b in spans], ['store'])
+        invoke = responses({'sentence': '記録を保存します'}, {'apply': True})
+        self.assertEqual(proofread(text, spans, invoke, protected=mask), text.replace('store', '保存'))
+
+    def test_repeated_words_are_reviewed_at_their_own_offsets(self):
+        text = '一次筛选を実施。二次筛选を予定。'
+        invoke = responses({'sentence': '一次選考を実施'}, {'sentence': '二次選考を予定'},
+                           {'apply': True}, {'apply': True})
+        self.assertEqual(proofread(text, candidates(text, ''), invoke), '一次選考を実施。二次選考を予定。')
+        invoke = responses({'sentence': '一次選考を実施'}, {'sentence': '二次選考を予定'},
+                           {'apply': False}, {'apply': True})
+        self.assertEqual(proofread(text, candidates(text, ''), invoke), '一次選考を実施。二次筛选を予定。')
+
+    def test_translate_negative_without_losing_its_meaning(self):
+        for text in ('記載は資料上没有。', '記載は資料上没有ありません。'):
+            invoke = responses({'sentence': '記載は資料上ありません'}, {'apply': True})
+            self.assertEqual(proofread(text, candidates(text, ''), invoke), '記載は資料上ありません。')
+            invoke = responses({'sentence': '記載は資料上あります'}, {'apply': True})
+            self.assertEqual(proofread(text, candidates(text, ''), invoke), text)
+
+    def test_word_level_repairs_keep_neighboring_details(self):
+        text = '中途终止時の取扱いは**別途協議**。'
+        invoke = responses({'sentence': '中途終了時の取り扱いは別途協議'}, {'apply': True})
+        self.assertEqual(proofread(text, candidates(text, ''), invoke), '中途終了時の取り扱いは**別途協議**。')
+        for text, revised in [('※原文ママ（projはProjectの誤記の可能性あり）。', '※原文ママ'),
+                              ('誤認識较多き箇所。', '誤認識が较多な箇所')]:
+            invoke = responses({'sentence': revised}, {'apply': True})
+            self.assertEqual(proofread(text, candidates(text, ''), invoke), text)
+            self.assertEqual(invoke.call_count, 1)
+
     def test_sources_checked_before_request_and_outside_proofreader(self):
         original = '会議は夜里に変更します。\n  **時間**：19時に结束する予定です [2]。\n`other`'
         spans = candidates(original, ['秘匿資料の見出しは夜里'])

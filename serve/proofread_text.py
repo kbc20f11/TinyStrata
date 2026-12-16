@@ -92,7 +92,14 @@ def _in_sources(source, words, phrases, pairs):
 def protected_ranges(text: str, terms: Iterable[str]) -> bytearray:
     """Explicit document terms protect even lowercase names and overlapping occurrences."""
     mask = bytearray(len(text))
-    for term in set(terms):
+    terms = set(terms)
+    # An ASCII source word such as "or" must not mask the middle of "store".
+    words = {term for term in terms if _SOURCE_WORD.fullmatch(term)}
+    if words:
+        for match in _SOURCE_WORD.finditer(text):
+            if match[0] in words:
+                mask[match.start():match.end()] = b"\1" * len(match[0])
+    for term in terms - words:
         if not term:
             continue
         start = text.find(term)
@@ -203,8 +210,13 @@ def _ask(invoke, first, second, *, review=False):
     return value[key] if isinstance(value, dict) and value.keys() == {key} else None
 
 
+# A Chinese negative can be translated, or duplicated immediately before its
+# Japanese equivalent. Count the meaning once without masking the editable word.
+_INVARIANTS = re.compile(_PROTECTED.pattern + r"|没有(?!ありません|ない)")
+
+
 def _signature(text):
-    return [m[0].rstrip() for m in _PROTECTED.finditer(text)]
+    return ["ありません" if m[0] == "没有" else m[0].rstrip() for m in _INVARIANTS.finditer(text)]
 
 
 def _proposal(text, start, end, invoke):
@@ -240,7 +252,7 @@ def _proposal(text, start, end, invoke):
     if i >= end or j <= start or start-i > 16 or j-end > 16:
         return None
     # A translation can share a prefix or suffix with the original phrase.
-    # Check deletion and uniqueness against the whole term in that case.
+    # Check the whole term in that case. Repeated words have distinct offsets.
     if start < i:
         replacement = text[start:i] + replacement
         i = start
@@ -256,12 +268,13 @@ def _proposal(text, start, end, invoke):
         if not re.fullmatch(r"[ぁ-んァ-ヶ一-龥]+", translated) or not translated.endswith(suffix.strip()):
             return None
         suffix = ""
-    if re.search(r"[^\sぁ-ん（）()]", prefix.rstrip().removesuffix("——") + suffix):
+    # The detector may only flag one glyph inside a longer word. Let the
+    # reviewer judge the surrounding phrase, keeping names and markup intact.
+    if re.search(r"[^\sぁ-んァ-ヶ一-龥（）()]", prefix.rstrip().removesuffix("——") + suffix):
         return None
     if not replacement.strip() and text[i:j].strip() != target:
         return None
-    if (len(replacement) > max(36, j-i+16) or re.search(r"[A-Za-z\r\n]", translated)
-            or text.count(text[i:j]) != 1):
+    if target in translated or len(replacement) > max(36, j-i+16) or re.search(r"[A-Za-z\r\n]", translated):
         return None
     return i, j, replacement
 

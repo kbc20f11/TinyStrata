@@ -134,6 +134,9 @@ async function main() {
     const cold = await proofreadChat({warmupFailed: true});
     equal(cold.calls.length, 1, "transient warmup failure still allows one explicit request");
     ok(!cold.failed && cold.answer.text === "担当は田中さんです。", "successful cold reply clears the load failure");
+    for (const query of ["このCSV資料の概要を説明して", "JSON形式の資料を要約して", "明細を仕訳してください",
+                         "英語ではなく日本語で答えて", "翻訳は不要です", "英語について要約して"])
+      equal((await proofreadChat({query})).calls.length, 1, "Japanese prose requested about source material");
     for (const scenario of [{enabled:false}, {backend:"sycl"}, {installed:false}, {installed:null}]) {
       const result = await proofreadChat(scenario);
       equal(result.calls.length, 0, "disabled or unsupported chat omits proofreading");

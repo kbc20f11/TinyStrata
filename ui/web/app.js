@@ -3440,9 +3440,10 @@ async function proofreadCompletedAnswer(owner) {
       (m.tools || []).some(t => t.state === "writing" || t.state === "running")) return;
   const query = user.text || "", original = m.text;
   const at = m.tools?.at(-1)?.at || 0, text = original.slice(at);
+  // Fast skips for explicit output requests. Leave ambiguous source formats
+  // and language mentions to the API before it starts a CPU worker.
   if (!query.trim() || !/[ぁ-ゖァ-ヺ]/u.test(text) || text.length > 131072 || query.length > 131072 ||
-      /JSON|YAML|XML|CSV|TSV/i.test(query) ||
-      /翻訳|英訳|和訳|訳して|訳せ|訳す|原文のまま|逐語|(?:英語|英文|中国語|韓国語|外国語|簡体字|繁体字|[ァ-ヺー]{1,32}語)\s*(?:に|で|へ|表記|版|併記|のみ|の(?:まま|文章|回答|返事|文書|表現|出力)|も|と日本語|を(?:併記|含め|使って|残))|\b(?:translate|translation|verbatim|in(?:to)?\s+(?:english|chinese|korean|french|german|spanish))\b/i.test(query) ||
+      /(?:JSONL?|YAML|XML|CSV|TSV)\s*(?:形式)?で(?!はな)|(?:英語|英文|中国語|韓国語|外国語|簡体字|繁体字|[ァ-ヺー]{1,32}語)\s*(?:で(?!はな)|の文章に変換)|(?:翻訳|英訳|和訳)して|原文のまま|逐語/i.test(query) ||
       /^\s*(?:[\[{"]|<tool_call>|<think>|\x60{3}(?:json|jsonl)\b)/i.test(text)) return;
   const sources = rows.filter(row => row.role === "user").flatMap(row =>
     (row.files || []).flatMap(file => [file.name, file.text]).filter(value => typeof value === "string" && value));

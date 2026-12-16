@@ -16,12 +16,19 @@ from serve.stdio import print_diagnostic
 from serve.winjob import start_contained
 
 
+# Classify the requested output, not the source material.
+_LANGUAGE = r'(?:英語|英文|中国語|韓国語|外国語|簡体字|繁体字|[ァ-ヺー]{1,32}語|英中|日英)'
+_FORMAT = r'(?:JSONL?|YAML|XML|CSV|TSV)'
+_NEGATED = re.compile(
+    rf'(?:{_LANGUAGE}|{_FORMAT}(?:形式)?|英訳|和訳|翻訳)\s*'
+    r'(?:ではな[くい]|じゃな[くい]|(?:を|は)?(?:しない|せず|不要|使わ(?:ず|ない)))', re.IGNORECASE)
 _FOREIGN_OR_STRUCTURED = re.compile(
-    r'翻訳|英訳|和訳|中国語訳|原文のまま|逐語|訳し|訳す|訳せ|訳して|原語|訳文|'
-    r'(?:英語|英文|中国語|韓国語|外国語|簡体字|繁体字|スペイン語|フランス語|ドイツ語|英中|日英)'
-    r'\s*(?:[にでへ]|表記|版|併記|のみ|のまま|の(?:文章|文面|回答|出力)|も|と日本語|を(?:併記|含め|使って|残))|'
-    r'\b(?:in(?:to)? (?:english|chinese|korean|french|spanish|german)|verbatim|translat\w*)\b|'
-    r'JSON|YAML|XML|CSV|TSV', re.IGNORECASE)
+    r'翻訳|英訳|和訳|語訳|原文のまま|逐語|(?<![仕内])訳[しすせ]|原語|訳文|'
+    r'日本語に(?:直し|訳|翻|変換)|(?:原文|そのまま|一字一句|全文)を?引用|引用(?:文)?(?:だけ|のみ)|'
+    rf'{_LANGUAGE}\s*(?:に(?!ついて)|で|へ|表記|版|併記|のみ|の(?:まま|文章|文面|回答|返事|文書|表現|出力)|も|と日本語|を(?:併記|含め|使って|残))|'
+    r'\b(?:in(?:to)?\s+(?:english|chinese|korean|french|spanish|german)|verbatim|translat\w*)\b|'
+    rf'{_FORMAT}\s*(?:形式|フォーマット|ファイル)?\s*(?:で|に(?:変換|して)|として|のみ|を(?:作|出力|返)|出力|が欲|$)|'
+    rf'(?:\b(?:output|return|in|as|to)\s+(?:valid\s+)?|(?:書式|出力|形式)\s*[:：は]){_FORMAT}', re.IGNORECASE)
 
 
 def _strings(req, key, count, total, length):
@@ -46,7 +53,7 @@ def validate(req):
 
 
 def _eligible(text, query):
-    if not query.strip() or not text.strip() or _FOREIGN_OR_STRUCTURED.search(query):
+    if not query.strip() or not text.strip() or _FOREIGN_OR_STRUCTURED.search(_NEGATED.sub("", query)):
         return False
     if re.search(r"<(?:think|tool_call|tool_response|function_call)(?:\s|>)|<\|im_start\|>", text):
         return False

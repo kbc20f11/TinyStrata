@@ -100,10 +100,22 @@ class ProofreadTests(unittest.TestCase):
         self.assertEqual(self.spawn.call_count, 3)
         self.assertFalse(self.request({"model": MODEL}, "/v1/proofread/unload")["loaded"])
 
+    def test_input_format_is_not_an_output_instruction(self):
+        for query in ("このCSV資料の概要を説明して", "JSON形式の資料を要約してください",
+                      "英語を使わずに説明してください", "英語ではなく日本語で答えて",
+                      "翻訳は不要です", "英語について要約して", "明細を仕訳してください"):
+            with self.subTest(query=query):
+                result = self.request({**BODY, "query": query})
+                self.assertEqual((result["status"], result["text"]), ("changed", CLEAN))
+
     def test_skip_without_starting_a_model(self):
         for fields in ({"text": '["日本語 slightly"]'}, {"text": "<tool_call>説明 slightly</tool_call>"},
                        {"query": "翻訳してください"}, {"query": "英語 で回答して"},
                        {"query": "英語の文章に変換"}, {"query": "JSON形式で"},
+                       {"query": "日本語のJSONを作成"}, {"query": "XML形式にして"},
+                       {"query": "このCSV資料を英訳してください"}, {"query": "Return valid JSON"},
+                       {"query": "英語ではなく中国語で回答して"}, {"query": "原文を引用してください"},
+                       {"query": "この資料の日本語訳をお願いします"}, {"query": "TSV出力"},
                        {"protected_terms": ["slightly"]}, {"sources": ["社名は Slightly です"]},
                        {"text": "ご確認ください。"}):
             body = {**BODY, **fields}
