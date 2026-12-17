@@ -33,6 +33,16 @@
 .resource-dialog__memory-capacity span { color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
 .resource-dialog__range input[type="range"] { display: block; width: 100%; height: 26px; margin: 0; accent-color: var(--st-accent-text); cursor: pointer; }
 .resource-dialog__range input[type="range"]:disabled { cursor: default; }
+.resource-dialog__context { margin-top: var(--st-s-4); padding-top: var(--st-s-4); border-top: 1px solid var(--st-line-soft); }
+.resource-dialog__context input[type="range"] { margin-inline: 12px; width: calc(100% - 24px); }
+.resource-dialog__context-ticks { display: flex; justify-content: space-between; }
+.resource-dialog__context-ticks button { width: 40px; padding: var(--st-s-1) 0; border: 0; background: none; color: var(--st-ink-muted);
+  font-size: var(--st-fs-xs); font-variant-numeric: tabular-nums; cursor: pointer; }
+.resource-dialog__context-ticks button:is([aria-pressed="true"], :enabled:hover) { font-weight: var(--st-fw-bold); color: var(--st-accent-text); }
+.resource-dialog__context-ticks button:disabled { cursor: default; }
+.resource-dialog__context .resource-dialog__note { margin-top: var(--st-s-2); }
+.resource-dialog__context [data-context-warning] { color: var(--st-danger-text); }
+.resource-dialog[data-kind="kv"] [data-action] { order: -1; margin-inline-end: auto; }
 .resource-dialog__allocation-scale { position: relative; height: 32px; --allocation-thumb-radius: 10px; }
 .resource-dialog__allocation-track { position: absolute; inset: 11px 0; overflow: hidden; border-radius: var(--st-r-pill); background: var(--st-line); }
 .resource-dialog__allocation-track span { position: absolute; inset-block: 0; }
@@ -110,6 +120,10 @@
 .resource-dialog__actions { display: flex; justify-content: flex-end; gap: var(--st-s-3); border-top: 1px solid var(--st-line-soft); padding: var(--st-s-4) var(--st-s-5); }
 .resource-dialog__actions .st-btn { min-height: 40px; white-space: normal; text-align: center; }
 .resource-dialog__sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 500px) {
+  .resource-dialog[data-kind="kv"] .resource-dialog__actions { flex-wrap: wrap; }
+  .resource-dialog[data-kind="kv"] [data-apply-context] { flex-basis: 100%; }
+}
 @media (max-width: 440px) {
   .resource-dialog { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }
   .resource-dialog__header, .resource-dialog__body { padding: var(--st-s-4); }

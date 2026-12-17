@@ -109,6 +109,37 @@ function resourceSnapshot() {
       total: placement?.total ?? configured?.expert_total, vram: placementVram(engine)}};
 }
 
+async function readResourceContext({signal, model}) {
+  if (!model) return {};
+  let result;
+  try { result = await modelControl("v1/model/context", {signal}); }
+  catch (error) {
+    // Usage and compaction still work with APIs that predate this setting.
+    if (error.status === 404) return {};
+    throw error;
+  }
+  if (model !== health.model || result.context?.model !== model)
+    throw new Error(tr("resources.modelChanged", "The model changed. Reopen this dialog to continue."));
+  // Never cache the current conversation's token count with a model preference.
+  return {limitSetting: result.context};
+}
+
+async function applyResourceContext({model, maxContext, onProgress}) {
+  try {
+    const result = await applyResourceModelSetting(model, "v1/model/context", {model, max_context: maxContext}, onProgress,
+      ({context}) => context?.model === model && context.requested === maxContext &&
+        Number.isSafeInteger(context.allocated_tokens) && context.allocated_tokens > 0 &&
+        (maxContext === "auto" || context.allocated_tokens === maxContext));
+    return result.context;
+  } catch (error) {
+    if (error.status === 409) throw new Error(tr("resources.busy", "Wait for the current operation to finish."));
+    throw error;
+  } finally {
+    // Recount after the reload lock is released, including after a rollback.
+    renderContext(lastMetrics);
+  }
+}
+
 async function readResourcePlacement({signal, model}) {
   if (model !== health.model) throw new Error(tr("resources.modelChanged", "The model changed. Reopen this dialog to continue."));
   const fixed = fixedExpertPlacement(lastMetrics);
@@ -212,6 +243,7 @@ async function applyResourceModelSetting(model, path, payload, onProgress, accep
 
 function initResourceDialogs() {
   resourceDialogs = StrataResourceDialogs.create({getSnapshot: resourceSnapshot, readPlacement: readResourcePlacement,
+    readKV: readResourceContext, onContext: applyResourceContext,
     readIntelMemory, onIntelMemory: applyIntelMemory, onCompact: compactResourceKV, onPlacement: applyResourcePlacement, tr, format: fmt});
   $("chat-context").onclick = () => {
     renderContext(lastMetrics);

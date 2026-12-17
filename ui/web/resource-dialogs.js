@@ -5,6 +5,10 @@
   let instance = 0;
   const COPY = {
     kvTitle: "Context usage", kvDescription: "Tokens used by this chat’s history and instructions.",
+    contextLimit: "Context limit", contextAuto: "Auto", contextAutomatic: "Auto ({size})", contextCustom: "Custom",
+    contextHint: "This limit includes input and output for all chats using this model.",
+    contextOverflow: "This chat exceeds the selected limit. You may need to compact it before sending.",
+    contextSaved: "Context limit updated.",
     used: "Used", available: "Available", unavailable: "Not available", tokens: "{n} tokens", usage: "{used} / {total} tokens ({pct}%)",
     compact: "Compact now", compactNote: "Summarize older exchanges while keeping recent turns. The full original history stays saved; summaries can omit details.",
     compactDisabled: "There are no older exchanges to summarize yet.", compacting: "Summarizing earlier conversation…", compacted: "Compacted: {before} → {after} tokens", summary: "View summary",
@@ -145,6 +149,13 @@
     dialog.innerHTML = `<header class="resource-dialog__header"><div><p class="resource-dialog__model"></p><h2 id="${id}-title"></h2></div><button type="button" class="st-btn st-btn--icon resource-dialog__dismiss" data-dismiss><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
       <div class="resource-dialog__body"><p class="resource-dialog__description" id="${id}-description"></p>
         <section data-kv><div class="resource-dialog__usage"><div class="resource-dialog__donut" role="img"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="resource-dialog__ring-track" cx="80" cy="80" r="62" pathLength="100"/><circle class="resource-dialog__ring-fill" cx="80" cy="80" r="62" pathLength="100"/></svg><div class="resource-dialog__donut-value"><strong data-percent>–</strong><span data-count>–</span></div></div><dl class="resource-dialog__legend"><div><dt data-used-label></dt><dd data-used>–</dd></div><div><dt data-available-label></dt><dd data-remaining>–</dd></div></dl></div><p class="resource-dialog__note" data-compact-note></p><details class="resource-dialog__summary" hidden><summary></summary><div></div></details></section>
+        <section class="resource-dialog__range resource-dialog__context" data-context-controls hidden>
+          <div><label for="${id}-context" data-context-label></label><output for="${id}-context" data-context-value></output></div>
+          <input id="${id}-context" type="range" min="0" step="1" data-context-range aria-describedby="${id}-context-note">
+          <div class="resource-dialog__context-ticks" data-context-ticks></div>
+          <p class="resource-dialog__note" id="${id}-context-note"></p>
+          <p class="resource-dialog__note" data-context-warning role="status" hidden></p>
+        </section>
         <section data-placement hidden>
           <div class="resource-dialog__fixed-placement" data-fixed-placement hidden>
             <h3 data-fixed-label></h3><p><span data-gpu-label></span> <strong data-gpu-actual></strong><span data-cpu-label></span> <strong data-cpu-actual></strong></p>
@@ -170,26 +181,84 @@
           <div class="resource-dialog__range-ticks" data-allocation-limits aria-hidden="true" hidden><span data-allocation-min></span><span data-allocation-max></span></div>
         </div></section>
         <p class="resource-dialog__status" role="status" aria-live="polite"></p><p class="resource-dialog__reason" hidden></p>
-      </div><footer class="resource-dialog__actions"><button type="button" class="st-btn st-btn--secondary resource-dialog__reset" data-reset-placement hidden></button><button type="button" class="st-btn st-btn--secondary" data-close></button><button type="button" class="st-btn st-btn--primary" data-action></button></footer>`;
+      </div><footer class="resource-dialog__actions">
+        <button type="button" class="st-btn st-btn--secondary resource-dialog__reset" data-reset-placement hidden></button>
+        <button type="button" class="st-btn st-btn--secondary" data-close></button>
+        <button type="button" class="st-btn st-btn--primary" data-action></button>
+        <button type="button" class="st-btn st-btn--primary" data-apply-context hidden></button>
+      </footer>`;
     doc.body.appendChild(dialog);
     const find = (selector) => dialog.querySelector(selector);
     const range = find("[data-expert-range]"), expertScaleElement = find("[data-expert-scale]");
     const resetPlacement = find("[data-reset-placement]");
+    const contextRange = find("[data-context-range]"), applyContext = find("[data-apply-context]");
+    const contextPresets = [64, 128, 192, 256].map(k => k * 1024);
+    // Allow one extra stop for a non-preset value saved by an API client.
+    const contextTicks = Array.from({length: contextPresets.length + 2}, (_, index) => {
+      const tick = doc.createElement("button");
+      tick.type = "button";
+      tick.addEventListener("click", () => selectLimit(index));
+      return find("[data-context-ticks]").appendChild(tick);
+    });
+    let limits = [], changingContext = false;
     const intelRange = find("[data-intel-memory-range]"), allocationScale = find("[data-allocation-scale]");
     let kind = "kv", opener = null, epoch = 0, snapshot = {}, cached = null, model = "", pending = false, reading = false, stopping = false;
     let control = null, readControl = null, draft = null, dirty = false, status = null, failureText = "", lastSummary = "", progressText = "", countMode = null, allocation = null, placementScale = null, placementInitial = null;
     let placementSaved = false;
     const {text, number, memoryNumber, memorySize, paint} = memoryDisplay(options);
     const tokens = (n) => text("tokens", {n: number(n)});
+    const shortLimit = n => n % 1024 === 0 ? `${n / 1024}K` : tokens(n);
+    function selectLimit(index) {
+      if (kind !== "kv" || contextRange.disabled || limits[index] == null) return;
+      draft = limits[index]; dirty = draft !== cached?.limitSetting?.requested;
+      failureText = ""; status = null; render();
+    }
+    contextRange.addEventListener("input", () => selectLimit(+contextRange.value));
+    function renderLimit(setting, sample, busy) {
+      const visible = setting?.model === model && Number.isSafeInteger(setting.model_limit) &&
+        (setting.requested === "auto" || Number.isSafeInteger(setting.requested)) && typeof options.onContext === "function";
+      find("[data-context-controls]").hidden = applyContext.hidden = !visible;
+      if (!visible) return;
+      const {requested, model_limit: max, allocated_tokens: actual} = setting;
+      limits = contextPresets.filter(size => size <= max);
+      if (requested !== "auto" && !limits.includes(requested)) limits.push(requested);
+      limits.sort((a, b) => a - b).unshift("auto");
+      if (!dirty || !limits.includes(draft)) draft = requested;
+      dirty = draft !== requested;
+      const label = draft !== "auto" ? tokens(draft) : requested === "auto" && actual
+        ? text("contextAutomatic", {size: shortLimit(actual)}) : text("contextAuto");
+      find("[data-context-label]").textContent = text("contextLimit");
+      find("[data-context-value]").textContent = label;
+      contextRange.max = String(limits.length - 1);
+      contextRange.value = String(limits.indexOf(draft));
+      contextRange.setAttribute("aria-valuetext", label);
+      contextRange.disabled = busy || pending || reading || !actual || setting.pending != null;
+      contextTicks.forEach((tick, index) => {
+        const size = limits[index];
+        tick.hidden = size == null;
+        if (tick.hidden) return;
+        tick.disabled = contextRange.disabled;
+        tick.textContent = size === "auto" ? text("contextAuto") : contextPresets.includes(size) ? shortLimit(size) : text("contextCustom");
+        tick.setAttribute("aria-pressed", String(size === draft));
+      });
+      find(`#${id}-context-note`).textContent = text("contextHint");
+      const warning = find("[data-context-warning]");
+      const ceiling = draft === "auto" ? (requested === "auto" ? actual : null) : draft;
+      warning.hidden = !sample || !ceiling || sample.used < ceiling;
+      warning.textContent = warning.hidden ? "" : text("contextOverflow");
+      applyContext.disabled = contextRange.disabled || !dirty;
+      applyContext.textContent = text("apply");
+    }
     const get = () => {
       const value = options.getSnapshot();
       return value && typeof value === "object" ? value : {};
     };
+    const reloading = () => pending && (kind !== "kv" || changingContext);
     function statusText() {
       if (failureText) return failureText;
       if (stopping) return text("stopping");
       if (pending && kind === "intel-memory") return text("intelMemoryApplying");
-      if (pending) return progressText || text(kind === "kv" ? "compacting" : "applying");
+      if (pending) return progressText || text(reloading() ? "applying" : "compacting");
       if (reading || kind === "kv" && snapshot.kv?.counting) return text("loading");
       return status ? text(status.key, status.values) : "";
     }
@@ -215,31 +284,35 @@
       find("[data-intel-memory]").hidden = !intelMemory;
       find("[data-dismiss]").setAttribute("aria-label", text("close"));
       find("[data-dismiss]").hidden = intelMemory;
-      find("[data-dismiss]").disabled = pending && !kv;
-      find("[data-close]").textContent = text(pending && kv ? "stop" : "close");
-      find("[data-close]").disabled = stopping || pending && !kv;
-      find("[data-action]").textContent = text(pending && !intelMemory ? kv ? "compacting" : "applying" :
+      find("[data-dismiss]").disabled = reloading();
+      find("[data-close]").textContent = text(pending && !reloading() ? "stop" : "close");
+      find("[data-close]").disabled = stopping || reloading();
+      find("[data-action]").textContent = text(pending && !intelMemory && !changingContext ? kv ? "compacting" : "applying" :
         kv ? "compact" : intelMemory && data.loaded === false ? "applySetting" : "apply");
       find("[data-action]").hidden = fixed;
+      find("[data-action]").className = kv ? "st-btn st-btn--secondary" : "st-btn st-btn--primary";
       resetPlacement.hidden = true;
       placementSaved = false;
-      let reason = changed ? text("modelChanged") : busy ? text("busy") : fixed || intelMemory ? "" : data.reason || "";
+      let reason = changed ? text("modelChanged") : busy && !pending ? text("busy") : fixed || intelMemory ? "" : data.reason || "";
+      const sample = kv ? usage(data) : null;
+      renderLimit(kv ? data.limitSetting : null, sample, busy);
       if (kv) {
-        const sample = usage(data), donut = find(".resource-dialog__donut"), ring = find(".resource-dialog__ring-fill");
+        const donut = find(".resource-dialog__donut"), ring = find(".resource-dialog__ring-fill");
         const estimate = data.estimated ? "≈" : "";
         const used = sample && (estimate + number(sample.used)), pct = sample && (estimate + number(sample.pct, 1));
         donut.dataset.available = String(!!sample);
-        donut.setAttribute("aria-label", sample ? text("usage", {used, total: number(sample.total), pct}) : text("unavailable"));
+        const missing = text(changingContext || data.counting ? "loading" : "unavailable");
+        donut.setAttribute("aria-label", sample ? text("usage", {used, total: number(sample.total), pct}) : missing);
         ring.setAttribute("stroke-dasharray", `${sample?.pct || 0} 100`);
         ring.style.visibility = sample && sample.pct > 0 ? "" : "hidden";
         find("[data-percent]").textContent = sample ? pct + "%" : "–";
-        find("[data-count]").textContent = sample ? `${used} / ${number(sample.total)}` : text("unavailable");
+        find("[data-count]").textContent = sample ? `${used} / ${number(sample.total)}` : missing;
         find("[data-used-label]").textContent = text("used"); find("[data-available-label]").textContent = text("available");
         find("[data-used]").textContent = sample ? estimate + tokens(sample.used) : "–";
         find("[data-remaining]").textContent = sample ? estimate + tokens(sample.available) : "–";
-        find("[data-compact-note]").textContent = text("compactNote");
+        find("[data-compact-note]").textContent = text(data.canCompact ? "compactNote" : "compactDisabled");
+        find("[data-compact-note]").hidden = !sample && (changingContext || !!data.counting);
         find("[data-action]").disabled = pending || reading || data.counting || busy || data.canCompact !== true || typeof options.onCompact !== "function";
-        if (!reason && !reading && !data.counting && data.canCompact !== true) reason = text("compactDisabled");
         const summary = find(".resource-dialog__summary"); summary.hidden = !lastSummary;
         summary.querySelector("summary").textContent = text("summary"); summary.querySelector("div").textContent = lastSummary;
       } else if (intelMemory) {
@@ -370,20 +443,22 @@
       finally { if (current === epoch) {reading = false; render();} }
     }
     function close() {
-      if (!dialog.open || pending && kind !== "kv") return false;
+      if (!dialog.open || reloading()) return false;
       ++epoch; readControl?.abort(); if (pending) control?.abort();
       dialog.close(); return true;
     }
     function open(next, trigger) {
-      if (pending && kind !== "kv") return false;
+      if (reloading()) return false;
       if (dialog.open) close();
       kind = next; opener = trigger || doc.activeElement; snapshot = get(); model = String(snapshot.model || "");
       cached = null; pending = false; reading = false; stopping = false; dirty = false; status = null; failureText = ""; lastSummary = ""; progressText = "";
       draft = kind === "intel-memory" ? snapshot.intelMemory?.gib ?? null : targetPercent(snapshot.placement?.requestedGpuPercent);
       render(); dialog.showModal(); render(); find(kind === "intel-memory" ? "[data-close]" : "[data-dismiss]").focus(); read(); return true;
     }
-    async function act(reset = false) {
-      if ((reset ? resetPlacement.disabled || resetPlacement.hidden : find("[data-action]").disabled) || pending) return;
+    async function act(action = kind) {
+      const reset = action === "reset";
+      const button = reset ? resetPlacement : action === "context" ? applyContext : find("[data-action]");
+      if (button.disabled || button.hidden || pending) return;
       const resetHadFocus = reset && doc.activeElement === resetPlacement;
       if (reset && !placementSaved) {
         dirty = false; status = null; failureText = "";
@@ -391,12 +466,14 @@
         if (resetHadFocus) range.focus();
         return;
       }
-      const selected = kind, selectedModel = model, current = ++epoch;
+      const selected = reset ? kind : action, selectedModel = model, current = ++epoch;
+      changingContext = selected === "context";
       control = new AbortController(); const signal = control.signal;
       pending = true; stopping = false; failureText = ""; status = null; progressText = ""; render();
       try {
-        const callback = selected === "kv" ? options.onCompact : selected === "intel-memory" ? options.onIntelMemory : options.onPlacement;
-        const values = selected === "intel-memory" ? {gib: draft} : selected === "placement"
+        const callback = {kv: options.onCompact, context: options.onContext, "intel-memory": options.onIntelMemory,
+          placement: options.onPlacement}[selected];
+        const values = changingContext ? {maxContext: draft} : selected === "intel-memory" ? {gib: draft} : selected === "placement"
           ? (countMode ? {gpuExperts: reset ? null : draft, reserveMiB: reset ? undefined : placementScale?.reserve ?? undefined}
             : {gpuPercent: reset ? null : draft}) : {};
         const result = await callback({signal, model: selectedModel, ...values,
@@ -404,18 +481,21 @@
         if (current !== epoch || !dialog.open) return;
         if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
         if (String(get().model || "") !== selectedModel) throw new Error(text("modelChanged"));
-        if (selected === "kv") {
+        if (changingContext) {
+          cached = {limitSetting: result};
+          dirty = false; status = {key: "contextSaved"};
+        } else if (selected === "kv") {
           if (typeof result?.summary === "string") lastSummary = result.summary;
           status = finite(result?.beforeTokens) && finite(result?.afterTokens) ? {key: "compacted", values: {before: number(result.beforeTokens), after: number(result.afterTokens)}} : {key: "compacted", values: {before: "–", after: "–"}};
         } else { dirty = false; status = {key: selected === "intel-memory" ? "intelMemorySaved" : "applied"}; }
-        cached = null;
+        if (kind !== "kv") cached = null;
       } catch (error) {
         if (current !== epoch || !dialog.open) return;
         if (signal.aborted || error.name === "AbortError") status = {key: "stopped"};
         else failureText = selected === "intel-memory" ? text("intelMemorySaveFailed") : error.message || text("failed");
       } finally {
         if (current === epoch) {
-          pending = false; stopping = false; render();
+          pending = false; changingContext = false; stopping = false; render();
           if (!failureText && !signal.aborted) {
             if (resetHadFocus) find("[data-close]").focus();
             read();
@@ -424,17 +504,18 @@
       }
     }
     function stopOrClose() {
-      if (pending && kind === "kv") {stopping = true; control?.abort(); render();} else close();
+      if (pending && !reloading()) {stopping = true; control?.abort(); render();} else close();
     }
     find("[data-dismiss]").addEventListener("click", close);
     find("[data-close]").addEventListener("click", stopOrClose);
     find("[data-action]").addEventListener("click", () => act());
-    resetPlacement.addEventListener("click", () => act(true));
+    applyContext.addEventListener("click", () => act("context"));
+    resetPlacement.addEventListener("click", () => act("reset"));
     dialog.addEventListener("cancel", (event) => {event.preventDefault(); close();});
     // Block the key's default close signal during a reload. Repeated native
     // close signals are not guaranteed to keep dispatching cancelable events.
     dialog.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && pending && kind !== "kv") {event.preventDefault(); event.stopPropagation();}
+      if (event.key === "Escape" && reloading()) {event.preventDefault(); event.stopPropagation();}
     }, true);
     dialog.addEventListener("close", () => {if (!dialog.open && opener?.isConnected && typeof opener.focus === "function") opener.focus();});
     range.addEventListener("input", () => {
@@ -470,7 +551,7 @@
     return {openKV: (trigger) => open("kv", trigger), openPlacement: (trigger) => open("placement", trigger),
       openIntelMemory: (trigger) => open("intel-memory", trigger),
       refresh: () => {if (dialog.open) render();}, close,
-      destroy: () => {if (pending && kind !== "kv") return false; close(); ++epoch; readControl?.abort(); control?.abort(); dialog.remove(); return true;},
+      destroy: () => {if (reloading()) return false; close(); ++epoch; readControl?.abort(); control?.abort(); dialog.remove(); return true;},
       get operation() { return pending ? kind : null; }, element: dialog};
   }
   const api = {COPY, targetPercent, countGeometry, targetCount, usage, expertMemory, memoryDisplay, expertScale, intelAllocation, create};

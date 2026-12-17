@@ -13,12 +13,12 @@ class Element {
  querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,new Element(this.doc));return this.nodes.get(key);}
  querySelectorAll(){return [];}
  addEventListener(name,fn){if(!this.listeners.has(name))this.listeners.set(name,[]);this.listeners.get(name).push(fn);}
- emit(name,detail){const event={...detail,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};for(const fn of this.listeners.get(name)||[])fn(event);return event;}
+ emit(name,detail){const event={...detail,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};for(const fn of this.listeners.get(name)||[])fn(event);return event;}
  click(){if(!this.disabled)this.emit('click');}
  focus(){this.doc.activeElement=this;}
  showModal(){this.open=true;}
  close(){this.open=false;this.emit('close');}
- appendChild(node){node.isConnected=true;return node;}
+ appendChild(node){node.isConnected=true;(this.children??=[]).push(node);return node;}
  remove(){this.isConnected=false;}
 }
 function document(){const d={createElement(){return new Element(d);}};d.body=new Element(d);d.activeElement=new Element(d);return d;}
@@ -58,8 +58,11 @@ async function resourcePolicyChecks(){
  ok((await ctx.readResourcePlacement(request)).adjustable===false&&requests.length===0,'read-only UMA settings do not query a discrete placement endpoint');
  for(const target of [{gpuPercent:0},{gpuExperts:0}]) await assert.rejects(ctx.applyResourcePlacement({...request,...target}),/policy/);
  ok(requests.length===0&&ctx.placementSampleValid,'direct UMA percentage and expert-count mutations fail before network or state invalidation');
- let opens=0,intelOpens=0;
- ctx.StrataResourceDialogs={usage:R.usage,create:()=>({openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}})};
+ let opens=0,intelOpens=0,options;
+ ctx.StrataResourceDialogs={usage:R.usage,create:hooks=>{
+  options=hooks;
+  return {openKV:()=>{opens++;},openPlacement:()=>{opens++;},openIntelMemory:()=>{intelOpens++;},refresh(){}};
+ }};
  ctx.initResourceDialogs();ctx.$('chat-placement').onclick();
  ok(opens===0&&intelOpens===1,'the Intel button opens TinyStrata memory without opening discrete placement controls');
  ctx.$('chat-context').onclick();ok(opens===1,'KV usage and compaction stay independently accessible');
@@ -109,6 +112,37 @@ async function resourcePolicyChecks(){
  ok(body.gpu_experts===0&&body.reserve_mib===256,'the wire payload carries the Expert reserve with CPU-only placement');
  await ctx.applyResourcePlacement({model:ctx.health.model,gpuExperts:null,reserveMiB:256});
  ok(body.gpu_experts===null&&!Object.hasOwn(body,'reserve_mib'),'the wire payload omits Expert reserve on reset');
+ ctx.modelControl=async()=>{throw Object.assign(Error('Unsupported endpoint'),{status:404});};
+ ok(!Object.keys(await options.readKV(request)).length,'an older API can still show context usage');
+ const context={model:request.model,requested:'auto',allocated_tokens:262144,model_limit:262144,pending:null};
+ ctx.modelControl=async(url,opts)=>{
+  assert.equal(url,'v1/model/context');
+  assert.equal(opts.signal,request.signal);
+  return {context,used:1,total:2};
+ };
+ const info=await options.readKV(request);
+ ok(info.limitSetting===context&&!('used' in info)&&!('total' in info),'the model preference never supplies a cached conversation count');
+ ctx.modelControl=async()=>({context:{...context,model:'different-model'}});
+ await assert.rejects(options.readKV(request),/model changed/i);
+ const writes=[];
+ ctx.setTimeout=fn=>setImmediate(fn);
+ ctx.modelControl=async(url,opts)=>{
+  assert.equal(url,'v1/model/context');
+  if(opts?.method==='POST'){
+   writes.push(JSON.parse(opts.body));
+   return {operation:{switching:true}};
+  }
+  return {context:{...context,requested:196608,allocated_tokens:196608},operation:{switching:false}};
+ };
+ ctx.fetch=async()=>({ok:true,json:async()=>({...intel,engine:{...intel.engine,max_context:196608}})});
+ const saved=await options.onContext({...request,maxContext:196608});
+ assert.deepEqual(writes,[{model:request.model,max_context:196608}]);
+ ok(saved.requested===196608&&ctx.$('context-value').textContent==='0 / 196608',
+   'a single POST changes only the ceiling and refreshes usage after polling the completed operation');
+ for(const [maxContext,actual] of [['auto',null],[65536,131072]]){
+  ctx.modelControl=async()=>({context:{...context,requested:maxContext,allocated_tokens:actual},operation:{switching:false}});
+  await assert.rejects(options.onContext({...request,maxContext}),/could not be completed/);
+ }
  ctx.placementSampleValid=true;
 
  paint({engine:{memory_model:'discrete'},hardware_static:{},live:{state:'idle'}});
@@ -138,6 +172,82 @@ async function resourcePolicyChecks(){
  paint(intel); await tick();
  ok(counts.length===3&&counts[2].body.messages[0].text==='in-place edit','saving an in-place edit starts a new count');
  counts[2].resolve({model:ctx.health.model,prompt_tokens:7,max_context:262144}); await tick();
+}
+async function contextLimitChecks(){
+ const setting={model:'model-a',requested:'auto',model_limit:262144,allocated_tokens:262144,pending:null};
+ const writes=[];
+ let finish,fail;
+ const f=fixture({
+  readKV:async({model})=>model===setting.model?{limitSetting:{...setting}}:{},
+  onContext:input=>{
+   writes.push(input);
+   return new Promise((resolve,reject)=>{
+    fail=reject;
+    finish=()=>{
+     setting.requested=input.maxContext;
+     setting.allocated_tokens=input.maxContext==='auto'?262144:input.maxContext;
+     f.state.kv.total=setting.allocated_tokens;
+     resolve({...setting});
+    };
+   });
+  }
+ });
+ const slider=f.find('[data-context-range]'),apply=f.find('[data-apply-context]'),compact=f.find('[data-action]');
+ const move=index=>{slider.value=String(index);slider.emit('input');};
+ const reopen=async()=>{f.api.close();f.api.openKV();await tick();};
+ f.state.kv={used:0,total:262144,canCompact:false};
+ f.api.openKV();await tick();
+ ok(!f.find('[data-context-controls]').hidden&&+slider.max===4&&+slider.value===0&&apply.disabled&&!writes.length,
+   'automatic remains distinct from a 256K request even when both allocate 256K');
+ const ticks=()=>f.find('[data-context-ticks]').children.filter(button=>!button.hidden);
+ assert.deepEqual(ticks().map(button=>button.textContent),['Auto','64K','128K','192K','256K']);
+ for(const index of [1,2,3,4]){
+  move(index);
+  const label=f.find('[data-context-value]').textContent;
+  ok(label.replace(/\D/g,'')===String(index*65536)&&slider.attributes['aria-valuetext']===label&&!apply.disabled&&compact.disabled,
+    'a new chat can select '+index*64+'K independently of compaction');
+ }
+ move(0);ok(apply.disabled&&!writes.length,'previewing the presets and returning to auto writes nothing');
+ ticks()[1].click();f.state.kv={used:98304,total:262144,canCompact:true};f.api.refresh();
+ ok(+slider.value===1&&f.find('[data-percent]').textContent==='37.5%'&&!f.find('[data-context-warning]').hidden&&!writes.length,
+   'a live count warns about the smaller draft while the ring still uses the active limit');
+ f.state.busy=true;f.api.refresh();apply.click();
+ ok(apply.disabled&&!writes.length,'inference prevents an overlapping context reload');
+ f.state.busy=false;f.api.refresh();apply.click();apply.click();compact.click();
+ ok(writes.length===1&&writes[0].model==='model-a'&&writes[0].maxContext===65536&&!f.calls.length,
+   'applying 64K starts one model reload without silently compacting an over-limit chat');
+ ok(slider.disabled&&apply.disabled&&compact.disabled&&f.find('[data-close]').disabled&&f.find('[data-dismiss]').disabled,
+   'a context reload disables edits and both close buttons');
+ const previous=f.state.kv;f.state.kv={};f.api.refresh();
+ ok(f.find('[data-count]').textContent===R.COPY.loading,'missing usage during a reload shows a loading message');
+ f.state.kv=previous;f.api.refresh();
+ ok(f.api.element.emit('keydown',{key:'Escape'}).defaultPrevented&&f.api.element.emit('cancel').defaultPrevented&&
+    !f.api.close()&&f.api.element.open,'Escape and close cannot cancel an in-flight context change');
+ fail(Error('Reload failed'));await tick();
+ ok(f.find('.resource-dialog__status').dataset.state==='error'&&+slider.value===1&&!apply.disabled&&f.state.kv.total===262144,
+   'a failed reload leaves the previous capacity intact and permits retry');
+ apply.click();finish();await tick();
+ ok(writes.length===2&&writes[1].maxContext===65536&&apply.disabled&&+slider.value===1&&
+    f.state.kv.used===98304&&f.find('[data-percent]').textContent==='100%'&&!compact.disabled&&!f.calls.length,
+    'retry applies the new capacity without dropping history or forcing compaction');
+ move(0);apply.click();finish();await tick();
+ ok(writes.length===3&&writes[2].maxContext==='auto'&&apply.disabled&&+slider.value===0&&f.find('[data-percent]').textContent==='37.5%'&&f.find('[data-context-warning]').hidden,
+   'reset sends auto and displays the resulting capacity');
+ for(const transition of [{allocated_tokens:null},{allocated_tokens:262144,pending:65536}]){
+  Object.assign(setting,transition);await reopen();
+  ok(slider.disabled&&apply.disabled,'unloaded and reloading models cannot accept a new draft');
+ }
+ Object.assign(setting,{model_limit:131072,requested:98304,allocated_tokens:98304,pending:null});
+ f.state.kv.total=98304;await reopen();
+ assert.deepEqual(ticks().map(button=>button.textContent),['Auto','64K','Custom','128K']);
+ ok(+slider.max===3&&+slider.value===2&&apply.disabled&&writes.length===3,
+   'a saved 96K API limit sorts between 64K and 128K with larger unsupported presets omitted');
+ move(3);f.state.model='model-b';f.api.refresh();apply.click();
+ ok(apply.disabled&&writes.length===3,'a model switch invalidates the original model’s draft');
+ await reopen();
+ ok(f.find('[data-context-controls]').hidden&&!compact.disabled,
+   'an unavailable setting hides the previous slider without blocking compaction');
+ f.api.destroy();
 }
 async function main(){
  ok(R.usage({used:0,total:1000}).available===1000,'an empty context has all capacity available');
@@ -343,6 +453,7 @@ async function main(){
  ok(!f.find('.resource-dialog__status').textContent.includes('SYCL')&&f.find('.resource-dialog__status').textContent.includes("Couldn't read"),'the Windows memory dialog replaces technical errors with instructions');
  ok(f.find('[data-intel-memory-range]').disabled,'a failed read cannot reuse an earlier editable state');
  f.api.destroy();
+ await contextLimitChecks();
  await resourcePolicyChecks();
  console.log(`PASS ${checks} resource dialog checks`);
 }
