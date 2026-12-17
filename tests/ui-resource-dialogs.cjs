@@ -202,15 +202,18 @@ async function contextLimitChecks(){
     reset.disabled&&apply.disabled&&!writes.length,'automatic opens at the allocated capacity without saving a manual limit');
  const ticks=()=>f.find('[data-context-ticks]').children.filter(button=>!button.hidden);
  assert.deepEqual(ticks().map(button=>button.textContent),['64K','128K','192K','256K']);
- ticks()[3].click();
- ok(+slider.value===3&&!reset.disabled&&!apply.disabled&&!writes.length,
-   'clicking the current capacity selects an explicit 256K limit without moving the thumb');
- for(const index of [0,1,2,3]){
+ ticks()[3].click();apply.click();
+ ok(value.textContent==='Auto (256K)'&&reset.disabled&&apply.disabled&&!writes.length,
+   'clicking the current capacity preserves auto and cannot reload the model');
+ for(const index of [0,1,2]){
   move(index);
   const label=value.textContent;
   ok(label.replace(/\D/g,'')===String((index+1)*65536)&&slider.attributes['aria-valuetext']===label&&!apply.disabled&&compact.disabled,
     'a new chat can select '+(index+1)*64+'K independently of compaction');
  }
+ move(3);f.api.refresh();
+ ok(value.textContent==='Auto (256K)'&&reset.disabled&&apply.disabled&&!writes.length,
+   'dragging back to the current capacity discards the draft and restores auto');
  move(1);reset.click();
  ok(+slider.value===3&&value.textContent==='Auto (256K)'&&reset.disabled&&apply.disabled&&!writes.length,
    'reset discards an unsaved edit when the saved limit is already automatic');
@@ -236,6 +239,9 @@ async function contextLimitChecks(){
  ok(writes.length===2&&writes[1].maxContext===65536&&apply.disabled&&!reset.disabled&&+slider.value===0&&
     f.state.kv.used===98304&&f.find('[data-percent]').textContent==='100%'&&!compact.disabled&&!f.calls.length,
     'retry applies the new capacity without dropping history or forcing compaction');
+ move(2);ok(!apply.disabled,'changing a manual limit enables Apply');
+ move(0);apply.click();
+ ok(apply.disabled&&!reset.disabled&&writes.length===2,'dragging back keeps the saved manual limit without a reload');
  move(2);reset.click();f.api.refresh();
  ok(reset.disabled&&!apply.disabled&&+slider.value===0&&f.state.kv.total===65536&&writes.length===2,
    'resetting a saved manual limit previews auto at the current allocation without guessing or sending a request');
@@ -248,6 +254,11 @@ async function contextLimitChecks(){
   const labels=ticks().map(button=>button.textContent);
   ok(labels[+slider.value]===k+'K'&&value.textContent==='Auto ('+k+'K)'&&reset.disabled&&apply.disabled&&writes.length===3,
     'auto at '+k+'K selects its exact size without silently switching to manual');
+  const current=+slider.value;
+  move(labels.length-1);ok(!apply.disabled,'a 256K target differs from auto at '+k+'K');
+  ticks()[current].click();apply.click();
+  ok(apply.disabled&&reset.disabled&&value.textContent==='Auto ('+k+'K)'&&writes.length===3,
+    'returning via the '+k+'K tick also preserves auto');
  }
  assert.deepEqual(ticks().map(button=>button.textContent),['32K','64K','128K','192K','256K']);
  for(const transition of [{allocated_tokens:null},{allocated_tokens:262144,pending:65536}]){
@@ -259,16 +270,13 @@ async function contextLimitChecks(){
  assert.deepEqual(ticks().map(button=>button.textContent),['64K','96K','128K']);
  ok(+slider.max===2&&+slider.value===1&&apply.disabled&&!reset.disabled&&writes.length===3,
    'a saved 96K API limit sorts between 64K and 128K with larger unsupported presets omitted');
+ move(0);ticks()[1].click();
+ ok(apply.disabled&&!reset.disabled,'the custom tick restores the saved manual setting');
  move(2);f.state.model='model-b';f.api.refresh();apply.click();
  ok(apply.disabled&&reset.disabled&&writes.length===3,'a model switch invalidates the original model’s draft');
  await reopen();
  ok(f.find('[data-context-controls]').hidden&&!compact.disabled,
    'an unavailable setting hides the previous slider without blocking compaction');
- f.state.model=setting.model;setting.requested='auto';setting.allocated_tokens=65536;
- f.state.kv.total=65536;await reopen();
- ticks()[0].click();apply.click();finish();await tick();
- ok(writes.length===4&&writes[3].maxContext===65536&&+slider.value===0&&!reset.disabled&&apply.disabled,
-   'an explicit tick saves a manual limit even when automatic had allocated the same size');
  f.api.destroy();
 }
 async function main(){

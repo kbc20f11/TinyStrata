@@ -215,7 +215,7 @@
     const shortLimit = n => n % 1024 === 0 ? `${n / 1024}K` : tokens(n);
     function selectLimit(value) {
       if (kind !== "kv" || contextRange.disabled || value == null) return;
-      draft = value; dirty = draft !== cached?.limitSetting?.requested;
+      draft = value; dirty = true;
       failureText = ""; status = null; render();
     }
     contextRange.addEventListener("input", () => selectLimit(limits[+contextRange.value]));
@@ -232,7 +232,8 @@
         limits.push(current);
         limits.sort((a, b) => a - b);
       }
-      if (!dirty || (draft !== "auto" && !limits.includes(draft))) draft = requested;
+      // Returning to the current size also restores the saved policy (including auto).
+      if (!dirty || draft === current || (draft !== "auto" && !limits.includes(draft))) draft = requested;
       dirty = draft !== requested;
       // Auto is a policy, not a size. Until the engine reloads, only the current
       // capacity is known (in particular on integrated GPUs).
