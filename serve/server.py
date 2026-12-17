@@ -1327,6 +1327,15 @@ class StrataEngine:
         except subprocess.TimeoutExpired:
             return None
 
+    def _unexpected_stop(self) -> EngineDied:
+        # The pump publishes this protocol line before EOF. On Windows, reaping
+        # a slow child can change its exit code. Never forward the stderr tail.
+        detail = self.last_err
+        code = self.exit_code()
+        if detail and detail.startswith("fatal GPU error:"):
+            return EngineDied(detail)
+        return EngineDied(f"the engine stopped unexpectedly (exit code {code})")
+
     def unload(self):
         """Release GPU/RAM between requests, retaining the spawn config for automatic reloading."""
         self.close()
@@ -1545,7 +1554,7 @@ class StrataEngine:
                 continue
             beat = time.monotonic()
             if line is None:
-                raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+                raise self._unexpected_stop()
             if not line.startswith(("PP ", "INFO")):
                 btrace("ctl<", self._ctl_mode, line.strip()[:60])
             if line.startswith("T "):
@@ -2015,7 +2024,7 @@ class StrataEngine:
                         continue
                     if line is None:
                         phase = "none"
-                        raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+                        raise self._unexpected_stop()
                     if line.startswith("BT "):
                         t = int(line.split()[2])
                         out.append(t)
@@ -2221,7 +2230,7 @@ class StrataEngine:
                     continue
                 if line is None:
                     done = True
-                    raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+                    raise self._unexpected_stop()
                 heard = time.monotonic()                  # any line is output: T, PP, RESUME, INFO ...
                 beat = heard
                 if stall_state:
@@ -2392,7 +2401,7 @@ class StrataEngine:
                 raise self._silent(f"the engine said nothing for {limit:.0f} s during a session {action}"
                                    + (f" (in a blocking step allowed {allow:.0f} s)" if allow > silence else "")) from None
             if line is None:
-                raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+                raise self._unexpected_stop()
             f = line.split()
             head = f[0] if f else ""
             if head == "SESSION":                          # a large file moving: progress, and a heartbeat
@@ -5069,10 +5078,10 @@ class Service:
         if self.call_format == "inkling2":
             special_ids = set(getattr(self.tok, "special_tokens", {}).values())
 
-        def parse_piece(token, piece):
+        def parse_piece(token, piece, *, injected_close=False):
             if self.call_format == "inkling2":
                 return parser.feed_token(piece, token in special_ids)
-            return parser.feed(piece)
+            return parser.feed(piece, injected_close=injected_close)
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
         stop_list = stop_strings(sampling)
@@ -5402,7 +5411,7 @@ class Service:
                                     n += 1
                                     raw_ids.append(t)
                                     thinking_n += parser.state in ("reasoning", "rcall")
-                                    evs = cut(parse_piece(t, detok.push(t)))
+                                    evs = cut(parse_piece(t, detok.push(t), injected_close=True))
                                     self._note(n, evs, st, rate)
                                     for ev in evs:
                                         yield "event", ev
@@ -5455,7 +5464,7 @@ class Service:
                             n += 1
                             raw_ids.append(t)
                             thinking_n += parser.state in ("reasoning", "rcall")
-                            evs = cut(parse_piece(t, detok.push(t)))
+                            evs = cut(parse_piece(t, detok.push(t), injected_close=wrap))
                             self._note(n, evs, st, rate)
                             for ev in evs:
                                 yield "event", ev

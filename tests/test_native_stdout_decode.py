@@ -77,7 +77,7 @@ else:
             emit(("ERR " + mode.partition(":")[2] + "\nDONE 0 1 0 1 error\nBDONE 0 0 error 1\n").encode())
             continue
         if mode == "fatal-exit":
-            emit(b"ERR fatal GPU error: eval: lost context\n")
+            emit(b"ERR fatal GPU error: qsa_block_scores_tc: lost context\n")
             sys.exit(3)
         emit(b"T 101\n")
         emit(b"diagnostic between tokens: \xfe " + "日本語".encode() + b"\n")
@@ -319,15 +319,25 @@ class NativeStdoutDecode(unittest.TestCase):
 
     def test_canonical_fatal_exit_is_engine_death_even_before_eof(self):
         engine = self.native("fatal-exit")
-        with self.assertRaises(server.EngineDied):
+        with self.assertRaisesRegex(server.EngineDied, "fatal GPU error: qsa_block_scores_tc: lost context"):
             list(engine.generate([1], 4, {}, threading.Event()))
         self.assertIn("lost context", engine.death_note())
         self.assertEqual(engine.proc.poll(), 3)
         self.assertFalse(engine.alive())
 
+    def test_only_explicit_fatal_protocol_details_replace_the_generic_exit_code(self):
+        engine = object.__new__(server.StrataEngine)
+        engine.proc = Mock()
+        engine.proc.wait.return_value = 1
+        for detail in (None, "cannot open /private/device lost/data", "bad prompt: fatal GPU error: text"):
+            engine.last_err = detail
+            self.assertEqual(str(engine._unexpected_stop()), "the engine stopped unexpectedly (exit code 1)")
+        engine.last_err = "fatal GPU error: qsa_select: invalid argument"
+        self.assertEqual(str(engine._unexpected_stop()), engine.last_err)
+
     def test_session_restore_reports_the_gpu_failure_and_releases_the_child(self):
         engine = self.native("fatal-exit")
-        with self.assertRaises(server.EngineDied):
+        with self.assertRaisesRegex(server.EngineDied, "fatal GPU error: qsa_block_scores_tc: lost context"):
             engine.session_file("restore", "session.bin")
         self.assertFalse(engine.alive())
         self.assertIn("lost context", engine.death_note())

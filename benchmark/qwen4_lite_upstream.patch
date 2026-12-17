@@ -203,7 +203,7 @@ index 2479c2179..033b9d982 100644
                      // STRATA_HC_Q8_INJECT=1 asks for a Q8_0 copy
                      const bool f32_inject = hc_q8_inject_env() && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index cb47523..f9158ba 100644
+index cb47523..b240972 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
 @@ -905,6 +905,7 @@ struct Options {
@@ -676,7 +676,27 @@ index cb47523..f9158ba 100644
                  gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && n_stages == 1 && !multi_gpu && drive.d.remote_count == 0,
                                        o.lookup_chain, o.adapt_swaps, req_pcie_frac != 0.0 || o.pcie_frac_auto, spec_cost || req_df2, S,
                                        req_spec_min_p);
-@@ -22836,11 +23016,13 @@ int main(int argc, char** argv) {
+@@ -21631,8 +21811,18 @@ int main(int argc, char** argv) {
+             }();
+             // Only add a snapshot; the existing token and image checks still decide reuse.
+             // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
+-            const int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
++            int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
+                 ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token, 8192, 16384) : -1;
++            static const bool short_prefix = [] {
++                const char* e = std::getenv("STRATA_CACHE_SHORT_PREFIX");
++                return e && std::strcmp(e, "1") == 0;
++            }();
++            // Use the ordinary evictable message checkpoint. A client switching projects must
++            // not consume a pinned conversation slot for every distinct system prompt.
++            // Splitting prefill can change rounding and the greedy result even at a fixed seed.
++            if (short_prefix && !g_deterministic && message_at < 0 && !multi_gpu && req_ckpt && req_pin == 0 &&
++                o.prompt_cache >= 3 && req_imgs.empty() && reread_to <= 0)
++                message_at = strata::program::short_prefix_boundary(ids, resume, turn_at, o.turn_token, root_at);
+             // pin=N (opt-in): one more place the prompt is read to and checkpointed.  One pinned prefix at a time: a
+             // new pin replaces the old; it needs room for the root, the pin and a rotating checkpoint
+             int64_t pin_at = -1;
+@@ -22836,11 +23026,13 @@ int main(int argc, char** argv) {
                      T = proposal.T; from_sfx = proposal.from_sfx;
                      if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
                  } else {
@@ -692,7 +712,7 @@ index cb47523..f9158ba 100644
                          wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                          wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                          T = strata::spec::choose_window(wr);
-@@ -23216,7 +23398,8 @@ int main(int argc, char** argv) {
+@@ -23216,7 +23408,8 @@ int main(int argc, char** argv) {
                      break;
                  }
                  // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
@@ -702,7 +722,7 @@ index cb47523..f9158ba 100644
                      if (adapt_thr.joinable()) adapt_thr.join();
                      std::printf("ERR %s\n", err.c_str());
                      return 1;
-@@ -23276,9 +23459,16 @@ int main(int argc, char** argv) {
+@@ -23276,9 +23469,16 @@ int main(int argc, char** argv) {
                  }
  #endif
                  const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -722,7 +742,7 @@ index cb47523..f9158ba 100644
                  {
                      const Clock::time_point tw3 = Clock::now();
                      auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };
-@@ -23710,6 +23900,8 @@ int main(int argc, char** argv) {
+@@ -23710,6 +23910,8 @@ int main(int argc, char** argv) {
                  std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
                               (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -731,7 +751,7 @@ index cb47523..f9158ba 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                          "experts_streamed=%lld\n",
                          (long long) produced_n,
-@@ -24281,8 +24473,9 @@ int main(int argc, char** argv) {
+@@ -24281,8 +24483,9 @@ int main(int argc, char** argv) {
                  // cell i pairs R_i with the token at i + 1 (every such token is in the prompt)
                  std::vector<int32_t> nxt((size_t) T);
                  for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) o.tokens[(size_t) (p0 + t + 1)];
@@ -743,7 +763,7 @@ index cb47523..f9158ba 100644
              };
          }
  #if defined(STRATA_HAVE_DFLASH2)
-@@ -24681,7 +24874,7 @@ int main(int argc, char** argv) {
+@@ -24681,7 +24884,7 @@ int main(int argc, char** argv) {
          const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
          mem_mark("the verifier and the drafter's binding");
          ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
@@ -752,7 +772,7 @@ index cb47523..f9158ba 100644
          ver.set_split(o.spec_split);
          // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
          // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
-@@ -24977,12 +25170,15 @@ int main(int argc, char** argv) {
+@@ -24977,12 +25180,15 @@ int main(int argc, char** argv) {
          // generated token and the MTP's first cell); otherwise the token loop already did that.
          bool first_window = native_pack;
          const int S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
@@ -769,7 +789,7 @@ index cb47523..f9158ba 100644
              gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && !multi_gpu && drive.d.remote_count == 0,
                                    o.lookup_chain, o.adapt_swaps, o.pcie_frac != 0.0 || o.pcie_frac_auto,
                                    spec_cost || spec_uses_df2 || !t_cycle.empty() || o.spec_corrupt > 0, o.spec, o.spec_min_p);
-@@ -24992,7 +25188,7 @@ int main(int argc, char** argv) {
+@@ -24992,7 +25198,7 @@ int main(int argc, char** argv) {
          strata::core::gated::Packet proposal;
          {   // Non-native prefill already emitted x; draft_first(cell=p-1) samples at p.
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p, o.max_context);
@@ -778,7 +798,7 @@ index cb47523..f9158ba 100644
                  !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), (float) o.spec_min_p,
                                   nullptr, gated_proposal ? &generation : nullptr)) {
                  std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-@@ -25157,7 +25353,8 @@ int main(int argc, char** argv) {
+@@ -25157,7 +25363,8 @@ int main(int argc, char** argv) {
  #endif
          retry_round:
              strata::core::progress_at("spec loop: choosing the window", (int64_t) produced.size());
@@ -788,7 +808,7 @@ index cb47523..f9158ba 100644
              policy.set_context(p);
              bool from_sfx = false;
              int sfx_match = 0;
-@@ -25175,14 +25372,16 @@ int main(int argc, char** argv) {
+@@ -25175,14 +25382,16 @@ int main(int argc, char** argv) {
              {   // the window rule of the round's ACTIVE source (spec/window_rule.hpp): the MTP chain's cost rule and probabilities do not
                  // govern DFlash2's candidates, though the MTP may stay loaded beside it as the fallback (use_mtp)
                  strata::spec::WindowRuleIn wr;
@@ -807,7 +827,7 @@ index cb47523..f9158ba 100644
              if (o.suffix_draft > 0 && !first_window) {
                  const int k = sfx.propose(o.spec - 1, sbuf.data());
                  sfx_match = sfx.last_match();
-@@ -25360,7 +25559,7 @@ int main(int argc, char** argv) {
+@@ -25360,7 +25569,7 @@ int main(int argc, char** argv) {
              }
              generation = {};
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -1036,7 +1056,23 @@ diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/na
 diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cuda/qsa_prompt_attn.cu
 --- a/engine/src/kernels/cuda/qsa_prompt_attn.cu
 +++ b/engine/src/kernels/cuda/qsa_prompt_attn.cu
-@@ -1398,8 +1398,331 @@
+@@ -1,4 +1,5 @@
+ // src/kernels/cuda/qsa_prompt_attn.cu - see include/strata/kernels/qsa_prompt_attn.hpp.
++#include "strata/core/device_error_exit.hpp"
+ #include "strata/core/emulate.hpp"
+ #include "strata/core/sm120_series.hpp"
+ #include "strata/core/defaults_026.hpp"
+@@ -1077,8 +1078,7 @@
+     }
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_prompt_attn_batch: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_prompt_attn_batch", cudaGetErrorString(e));
+     }
+     return true;
+ }
+@@ -1398,8 +1398,330 @@
      }
  }
 
@@ -1347,8 +1383,7 @@ diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cud
 +    }
 +    const cudaError_t e = cudaGetLastError();
 +    if (e != cudaSuccess) {
-+        std::fprintf(stderr, "qsa_prompt_attn_batch (v3 tr): %s\n", cudaGetErrorString(e));
-+        std::exit(1);
++        strata::core::exit_device_error("qsa_prompt_attn_batch (v3 tr)", cudaGetErrorString(e));
 +    }
 +    return true;
 +}
@@ -1368,7 +1403,37 @@ diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cud
      static bool attr[64] = {};
      int dev = 0;
      cudaGetDevice(&dev);
-@@ -2101,6 +2424,10 @@
+@@ -1425,8 +1747,7 @@
+     }
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_prompt_attn_batch (v3): %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_prompt_attn_batch (v3)", cudaGetErrorString(e));
+     }
+     return true;
+ }
+@@ -1456,8 +1777,7 @@
+     }
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_prompt_attn_batch: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_prompt_attn_batch", cudaGetErrorString(e));
+     }
+     return true;
+ }
+@@ -1870,8 +2190,7 @@
+     }
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_prompt_attn_batch (sm_70): %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_prompt_attn_batch (sm_70)", cudaGetErrorString(e));
+     }
+     return true;
+ }
+@@ -2101,6 +2420,10 @@
                  s = wmma_f16(qh[kk], b, s);
                  if constexpr (SPLIT) s = wmma_f16(ql[kk], b, s);
              }
@@ -1379,6 +1444,16 @@ diff --git a/engine/src/kernels/cuda/qsa_prompt_attn.cu b/engine/src/kernels/cud
  #pragma unroll
              for (int i = 0; i < 8; ++i) if (!TR || PA_ROW(i, half) < G) S.part[warp][PA_ROW(i, half)][nt * 16 + col] = s[i] * cd.ksc[nt];
          }
+@@ -2423,8 +2746,7 @@
+     decode_attn_merge_kernel<<<dim3((unsigned) n_q, (unsigned) s.n_head), HD, 0, st>>>(scratch, (int) s.n_head, (int) nsp, attn);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_split: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_split", cudaGetErrorString(e));
+     }
+     return true;
+ #endif
 diff --git a/engine/src/kernels/qsa_prompt_attn_parity.cpp b/engine/src/kernels/qsa_prompt_attn_parity.cpp
 --- a/engine/src/kernels/qsa_prompt_attn_parity.cpp
 +++ b/engine/src/kernels/qsa_prompt_attn_parity.cpp
@@ -2973,3 +3048,394 @@ diff --git a/engine/src/kernels/gr_parity.cpp b/engine/src/kernels/gr_parity.cpp
      return 0;
  }
 +
+diff --git a/engine/include/strata/program/message_boundary.hpp b/engine/include/strata/program/message_boundary.hpp
+--- a/engine/include/strata/program/message_boundary.hpp
++++ b/engine/include/strata/program/message_boundary.hpp
+@@ -17,4 +17,13 @@
+     return -1;
+ }
+
++// A short final question over a shared tool list or source file. Do not spend a checkpoint
++// for a few new tokens after an existing hit, or duplicate the system root cut.
++inline int64_t short_prefix_boundary(const std::vector<int64_t>& ids, int64_t resume,
++        int64_t turn_at, int64_t turn_token, int64_t root_at) {
++    const auto at = message_checkpoint_boundary(ids, resume, turn_at, turn_token, 1024, 1024);
++    if (at < 0 || at == root_at || at - resume < 1024 || turn_at - at > (at - resume) / 4) return -1;
++    return at;
++}
++
+ } // namespace strata::program
+diff --git a/engine/src/kernels/cuda/qsa.cu b/engine/src/kernels/cuda/qsa.cu
+--- a/engine/src/kernels/cuda/qsa.cu
++++ b/engine/src/kernels/cuda/qsa.cu
+@@ -40,6 +40,7 @@
+ //    Every comparison still passed at any sane tolerance, the spare key landing 0.4 f32 ulp away; only a
+ //    BIT-EXACT assertion plus a full-precision probe of the intermediate found it.  That is the strongest
+ //    argument in this file for keeping both.
++#include "strata/core/device_error_exit.hpp"
+ #include "strata/core/emulate.hpp"
+ #include "strata/kernels/qsa.hpp"
+
+@@ -69,8 +70,9 @@
+ void check_launch(const char* what) {
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa: %s launch: %s\n", what, cudaGetErrorString(e));
+-        std::exit(1);
++        char label[128];
++        std::snprintf(label, sizeof(label), "qsa: %s launch", what);
++        strata::core::exit_device_error(label, cudaGetErrorString(e));
+     }
+ }
+
+@@ -80,8 +82,9 @@
+ void check_sync(const char* what) {
+     const cudaError_t e = cudaDeviceSynchronize();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa: %s (synchronise): %s\n", what, cudaGetErrorString(e));
+-        std::exit(1);
++        char label[128];
++        std::snprintf(label, sizeof(label), "qsa: %s (synchronise)", what);
++        strata::core::exit_device_error(label, cudaGetErrorString(e));
+     }
+ }
+
+@@ -539,20 +542,16 @@
+ int32_t* step_scratch() {
+     static int32_t* d_step = nullptr;
+     if (d_step == nullptr) {
+-        if (cudaMalloc(&d_step, qsa_step_bytes()) != cudaSuccess) {
+-            std::fprintf(stderr, "qsa: step upload: cudaMalloc failed\n");
+-            std::exit(1);
+-        }
++        const cudaError_t e = cudaMalloc(&d_step, qsa_step_bytes());
++        if (e != cudaSuccess) strata::core::exit_device_error("qsa: step upload: cudaMalloc", cudaGetErrorString(e));
+     }
+     return d_step;
+ }
+
+ void step_upload_raw(const int32_t* h_step) {
+     int32_t* d = step_scratch();
+-    if (cudaMemcpy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice) != cudaSuccess) {
+-        std::fprintf(stderr, "qsa: step upload: cudaMemcpy failed\n");
+-        std::exit(1);
+-    }
++    const cudaError_t e = cudaMemcpy(d, h_step, qsa_step_bytes(), cudaMemcpyHostToDevice);
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa: step upload: cudaMemcpy", cudaGetErrorString(e));
+ }
+
+ /// From a POSITION: fills all four entries.  This is the form the layer will use, and the only form that cannot
+@@ -683,8 +682,7 @@
+         const cudaError_t e =
+             cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+         if (e != cudaSuccess) {
+-            std::fprintf(stderr, "qsa: qsa_attend: shared opt-in: %s\n", cudaGetErrorString(e));
+-            std::exit(1);
++            strata::core::exit_device_error("qsa: qsa_attend: shared opt-in", cudaGetErrorString(e));
+         }
+         s_configured = smem;
+     }
+diff --git a/engine/src/kernels/cuda/qsa_decode_attn.cu b/engine/src/kernels/cuda/qsa_decode_attn.cu
+--- a/engine/src/kernels/cuda/qsa_decode_attn.cu
++++ b/engine/src/kernels/cuda/qsa_decode_attn.cu
+@@ -1,4 +1,5 @@
+ // src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
++#include "strata/core/device_error_exit.hpp"
+ #include "strata/kernels/qsa_decode_attn.hpp"
+ #include "strata/core/sm75_series.hpp"
+ #include "strata/core/sm120_series.hpp"
+@@ -1142,8 +1143,7 @@
+     launch_merge_batch(steps, cap, s, scratch, attn, n_q, attn_merge_v2(), st);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_batch: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_batch", cudaGetErrorString(e));
+     }
+ }
+
+@@ -1218,8 +1218,7 @@
+                  (unsigned) n_q, st);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_slots: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_slots", cudaGetErrorString(e));
+     }
+     return true;
+ }
+@@ -1296,8 +1295,7 @@
+                  (unsigned) n_q, st);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_batch_rows: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_batch_rows", cudaGetErrorString(e));
+     }
+ }
+
+@@ -1349,8 +1347,7 @@
+     launch_merge(attn_merge_v2(), part_acc, part_m, part_l, n_chunks, step, attn, 0, (unsigned) s.n_head, 1u, st);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn", cudaGetErrorString(e));
+     }
+ }
+
+@@ -1368,8 +1365,7 @@
+     launch_chunks_batch(q, pools, ids, steps, cap, s, scratch, n_q, (cudaStream_t) stream, daily_chunk);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_chunks_only: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_chunks_only", cudaGetErrorString(e));
+     }
+ }
+
+@@ -1383,8 +1379,7 @@
+     launch_merge_batch(steps, cap, s, scratch, attn, n_q, v2, (cudaStream_t) stream);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+-        std::fprintf(stderr, "qsa_decode_attn_merge_only: %s\n", cudaGetErrorString(e));
+-        std::exit(1);
++        strata::core::exit_device_error("qsa_decode_attn_merge_only", cudaGetErrorString(e));
+     }
+ }
+
+diff --git a/engine/src/kernels/cuda/qsa_select.cu b/engine/src/kernels/cuda/qsa_select.cu
+--- a/engine/src/kernels/cuda/qsa_select.cu
++++ b/engine/src/kernels/cuda/qsa_select.cu
+@@ -1,4 +1,5 @@
+ // src/kernels/cuda/qsa_select.cu - see include/strata/kernels/qsa_select.hpp.
++#include "strata/core/device_error_exit.hpp"
+ #include "strata/core/emulate.hpp"
+ #include "strata/core/sm75_series.hpp"
+ #include "strata/core/geometry.hpp"
+@@ -596,7 +597,7 @@
+         block_scores_simt_kernel<32, 64, 32, 4><<<grid, 256, 0, stream>>>(pooled, q_idx, steps, nq, max_blocks, reach, scores);
+     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, stream>>>(dead, q_idx, steps, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores (simt)", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -2011,7 +2012,7 @@
+     block_scores_slots_kernel<<<dim3(256, (unsigned) nq), SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(
+         keys, q_idx, steps, max_blocks, scores, scores_early_exit());
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_slots: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores_slots", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -2048,7 +2049,7 @@
+                                                                                  scores, scores_early_exit());
+     }
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_slot_groups: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores_slot_groups", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -2219,13 +2220,13 @@
+                 else block_scores_halve_kernel<16><<<256, SCORE_WARPS * 32, 0, st>>>(pooled, dead, q2, st2, rest, max_blocks, sc2);
+             }
+             const cudaError_t e = cudaGetLastError();
+-            if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores halve: %s\n", cudaGetErrorString(e)); std::exit(1); }
++            if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores halve", cudaGetErrorString(e));
+             return;
+         }
+         block_scores_multi_kernel<<<256, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, (int) nq,
+                                                                                      max_blocks, scores, scores_early_exit());
+         const cudaError_t e = cudaGetLastError();
+-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
++        if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores multi", cudaGetErrorString(e));
+         return;
+     }
+     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+@@ -2252,8 +2253,7 @@
+                                                                             max_blocks, scores);
+         const cudaError_t error = cudaGetLastError();
+         if (error != cudaSuccess) {
+-            std::fprintf(stderr, "qsa exact thread: %s\n", cudaGetErrorString(error));
+-            std::exit(1);
++            strata::core::exit_device_error("qsa exact thread", cudaGetErrorString(error));
+         }
+         return;
+     }
+@@ -2266,7 +2266,7 @@
+                                                                              scores);
+         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+         const cudaError_t e = cudaGetLastError();
+-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores thread: %s\n", cudaGetErrorString(e)); std::exit(1); }
++        if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores thread", cudaGetErrorString(e));
+         return;
+     }
+ #endif
+@@ -2274,7 +2274,7 @@
+     block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, dead, q_idx, steps, max_blocks,
+                                                                               scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores", cudaGetErrorString(e));
+ }
+
+ bool qsa_block_scores_rows(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
+@@ -2288,7 +2288,7 @@
+     else if (n == 3) block_scores_rows_kernel<3><<<256, SCORE_WARPS * 32, 0, st>>>(pooled, dead, q_idx, steps, n, max_blocks, scores);
+     else block_scores_rows_kernel<4><<<256, SCORE_WARPS * 32, 0, st>>>(pooled, dead, q_idx, steps, n, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores rows", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -2303,7 +2303,7 @@
+     block_scores_multi_kernel<<<256, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(nullptr, nullptr, q_idx, steps, (int) nq,
+                                                                                  max_blocks, scores, early, rows);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_rows: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores_rows", cudaGetErrorString(e));
+ }
+
+ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
+@@ -2357,7 +2357,7 @@
+             block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks,
+                                                                                     scores);
+             const cudaError_t e = cudaGetLastError();
+-            if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt2): %s\n", cudaGetErrorString(e)); std::exit(1); }
++            if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores (simt2)", cudaGetErrorString(e));
+             return true;
+         }
+         return block_scores_simt(pooled, dead, q_idx, steps, nq, max_blocks, reach, scores, (cudaStream_t) stream, rdna2);
+@@ -2370,7 +2370,7 @@
+         block_scores_wmma_kernel<<<grid, 128, 0, (cudaStream_t) stream>>>(pooled, q_idx, steps, nq, max_blocks, reach, scores);
+         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+         const cudaError_t e = cudaGetLastError();
+-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
++        if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores_tc", cudaGetErrorString(e));
+         return true;
+     }
+ #else
+@@ -2415,7 +2415,7 @@
+                 block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks,
+                                                                                         scores);
+                 const cudaError_t e = cudaGetLastError();
+-                if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (simt): %s\n", cudaGetErrorString(e)); std::exit(1); }
++                if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores (simt)", cudaGetErrorString(e));
+                 return true;
+             }
+             return block_scores_simt(pooled, dead, q_idx, steps, nq, max_blocks, reach, scores, (cudaStream_t) stream,
+@@ -2441,7 +2441,7 @@
+                                                                          scores);
+     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores_tc: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores_tc", cudaGetErrorString(e));
+     return true;
+ #endif
+ }
+@@ -2455,7 +2455,7 @@
+     }
+     block_topk_kernel<<<(unsigned) nq, TOPK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_topk", cudaGetErrorString(e));
+ }
+
+ #if !defined(__HIPCC__)
+@@ -2537,7 +2537,7 @@
+     cfg.attrs = at;
+     cfg.numAttrs = 1;
+     const cudaError_t e = cudaLaunchKernelEx(&cfg, block_topk_cluster_kernel, scores, steps, max_blocks, cap, ids);
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk cluster: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_topk cluster", cudaGetErrorString(e));
+     return true;
+ #endif
+ }
+@@ -3035,7 +3035,7 @@
+         cap >= qsa_selection_width(kTopkMaxCells, s) && topk_split_device() &&
+         qsa_block_topk_split(scores, steps, nq, max_blocks, cap, ids, (cudaStream_t) stream)) {
+         const cudaError_t e = cudaGetLastError();
+-        if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk (split): %s\n", cudaGetErrorString(e)); std::exit(1); }
++        if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_topk (split)", cudaGetErrorString(e));
+         return;
+     }
+ #endif
+@@ -3102,7 +3102,7 @@
+     else
+         block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_topk", cudaGetErrorString(e));
+ }
+
+ #if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
+@@ -3166,7 +3166,7 @@
+     }
+     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, st>>>(dead, q_idx, steps, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_scores (dx): %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_scores (dx)", cudaGetErrorString(e));
+     return true;
+ }
+ #endif
+@@ -3211,7 +3211,7 @@
+     block_topk_multi_count_kernel<<<grid, MT_T, 0, st>>>(scores, steps, max_blocks, scratch);
+     block_topk_multi_emit_kernel<<<grid, MT_T, 0, st>>>(scores, steps, max_blocks, cap, ids, scratch);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk multi: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa_block_topk multi", cudaGetErrorString(e));
+     return true;
+ }
+ #endif
+@@ -3927,7 +3927,7 @@
+     float2* kn = reinterpret_cast<float2*>(static_cast<uint8_t*>(scratch) + L.kn);
+     tp_keys_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(pooled, n_blocks, kn);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass keys: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa two-pass keys", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -3968,7 +3968,7 @@
+                                                                                              max_blocks, reach, tiles,
+                                                                                              scores);
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass scores: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa two-pass scores", cudaGetErrorString(e));
+     return true;
+ }
+
+@@ -3990,7 +3990,7 @@
+         reinterpret_cast<const int*>(base + L.cnt), reinterpret_cast<const int*>(base + L.ids),
+         reinterpret_cast<const int*>(base + L.tiles));
+     const cudaError_t e = cudaGetLastError();
+-    if (e != cudaSuccess) { std::fprintf(stderr, "qsa two-pass check: %s\n", cudaGetErrorString(e)); std::exit(1); }
++    if (e != cudaSuccess) strata::core::exit_device_error("qsa two-pass check", cudaGetErrorString(e));
+ }
+
+ bool qsa_two_pass_stats(unsigned long long* out, bool reset, void* stream) {
+diff --git a/engine/src/program/message_boundary_test.cpp b/engine/src/program/message_boundary_test.cpp
+--- a/engine/src/program/message_boundary_test.cpp
++++ b/engine/src/program/message_boundary_test.cpp
+@@ -29,5 +29,16 @@
+         message_checkpoint_boundary(ids, 0, 33000, token, 8192, 0) != -1 ||
+         message_checkpoint_boundary(ids, 0, 33000, token, -1) != -1) return 1;
+     checks += 4;
++    auto short_check = [&](int prefix, int tail, int resume, int root, int expected) {
++        ++checks;
++        std::vector<int64_t> prompt(prefix + tail + 2, 9);
++        prompt[0] = prompt[12] = prompt[prefix] = prompt[prefix + tail] = token;
++        return strata::program::short_prefix_boundary(prompt, resume, prefix + tail, token, root) == expected;
++    };
++    if (!short_check(2019, 17, 0, -1, 2019) || !short_check(5629, 18, 4096, -1, 5629) ||
++        !short_check(1023, 10, 0, -1, -1) || !short_check(1024, 256, 0, -1, 1024) ||
++        !short_check(1024, 257, 0, -1, -1) || !short_check(6000, 1025, 0, -1, -1) ||
++        !short_check(2019, 17, 2019, -1, -1) || !short_check(2019, 17, 1990, -1, -1) ||
++        !short_check(2019, 17, 0, 2019, -1) || !short_check(2019, 17, -1, -1, -1)) return 1;
+     std::printf("message_boundary_test OK (%d checks)\n", checks);
+ }

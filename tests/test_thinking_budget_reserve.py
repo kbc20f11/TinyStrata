@@ -20,7 +20,7 @@ class ThinkingBudgetReserve(unittest.TestCase):
     THOUGHT = 'Checking the record in order. ' * 32
 
     def run_reply(self, scripts, limit, *, budget=8192, actual_limit=None, tools=None, force=None,
-                  model=QWEN4, dialect='function'):
+                  model=QWEN4, dialect='function', close_retry=False):
         prompt = '<|channel>thought\n' if dialect == 'gemma' else 'records'
         tok = InklingTokenizer() if dialect == 'inkling2' else server.ByteTokenizer()
         ids = tok.encode(prompt, parse_special=True)
@@ -31,6 +31,7 @@ class ThinkingBudgetReserve(unittest.TestCase):
         svc = server.Service(engine, tok, SimpleNamespace(call_format=dialect), model_name=model,
                              fit_max_tokens=actual_limit is not None)
         svc.reasoning_budget_tokens = 8192
+        svc.reasoning_close_retry = close_retry
         result = list(svc.run(ids, True, tools, limit, {'reasoning_budget_tokens': budget},
                               threading.Event(), force=force))
         events = [event for kind, event in result if kind == 'event']
@@ -61,6 +62,31 @@ class ThinkingBudgetReserve(unittest.TestCase):
         reason, content, done, _ = self.run_reply(['x' * 22 + '"' + self.THOUGHT, 'LH-128-A'], 64)
         self.assertEqual(reason, 'x' * 22 + '"\n')
         self.assertEqual((content, done['finish']), ('LH-128-A', 'stop'))
+
+    def test_short_budget_close_after_open_backtick_keeps_code_answer(self):
+        thought, answer = 'Check the record `', '`LH-128-A`'
+        for model in (QWEN4, 'qwen3.6-35b-a3b'):
+            with self.subTest(model=model):
+                reason, content, done, _ = self.run_reply([thought + self.THOUGHT, answer], 64,
+                                                          budget=len(thought), model=model)
+                self.assertEqual((reason, content, done['finish']), (thought + '\n', answer, 'stop'))
+                self.assertEqual(done['reasoning_tokens'], len(thought + '\n</think>'))
+
+    def test_retry_close_is_structural_but_a_generated_quote_stays_literal(self):
+        thought = 'Quoted `</think>` is literal. Check `'
+        for model in (QWEN4, 'qwen3.6-35b-a3b'):
+            for answer in ('`LH-128-A`', 'LH-128-A', '```text\nLH-128-A\n```'):
+                with self.subTest(model=model, answer=answer):
+                    reason, content, done, _ = self.run_reply([thought, answer], 256, budget=0,
+                                                              model=model, close_retry=True)
+                    expected = thought if model == QWEN4 else thought + '\n'
+                    self.assertEqual((reason, content, done['finish']), (expected, answer, 'stop'))
+                    self.assertEqual(done['reasoning_tokens'], len(expected + '</think>'))
+
+    def test_retry_keeps_a_tag_held_for_lookahead_out_of_the_answer(self):
+        thought, answer = 'Quoted `\n</think>\n', '`LH-128-A`'
+        reason, content, _, _ = self.run_reply([thought, answer], 256, budget=0, close_retry=True)
+        self.assertEqual((reason, content), (thought, answer))
 
     def test_late_utf8_boundary_uses_the_bare_close_to_keep_the_reserve(self):
         wrap_cost = len(server.ByteTokenizer().encode(server.REASONING_WRAP_UP, parse_special=True))

@@ -461,3 +461,9 @@ draft resources while the device context is still live.
 The Intel Qwen4 conversation cache and PLE reader recovery changes follow
 Niko1221/Strata #9486 (aktalascloud, d2fb1b9e4c) and #9493 (adapted from
 jesdga95/basalt, edd09ff3f), under the MIT license.
+
+Qwen4's optional shared-prefix checkpoint and boundary tests adapt
+Niko1221/Strata #10061 by yarik1390 (MIT). Handling of server-inserted
+thinking delimiters follows the failure case in Niko1221/Strata #9998
+by macintog. QSA failure reporting follows jesdga95/basalt #2970 and
+uses the existing Strata device error protocol.

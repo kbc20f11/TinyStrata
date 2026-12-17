@@ -1909,7 +1909,7 @@ class OutputParser:
                 self.scall = None
                 self.state, self.lead = "content", True
 
-    def feed(self, delta: str) -> list[Event]:
+    def feed(self, delta: str, *, injected_close: bool = False) -> list[Event]:
         if self.call_format == "lfm2":
             return self._feed_lfm2(delta)
         if self.call_format == "gemma":
@@ -1995,13 +1995,18 @@ class OutputParser:
                         out.append(Event("reasoning", self._track(self.buf[:len(self.buf) - keep])))
                         self.buf = self.buf[len(self.buf) - keep:]
                     return out
-                quoted = self._quoted_think_end(i)
+                if injected_close:
+                    # A model tag held for lookahead is still reasoning. Only the server's
+                    # delimiter (completed by this piece) closes even an unfinished code span.
+                    quoted = i + len(THINK_END) <= len(self.buf) - len(delta)
+                else:
+                    quoted = self._quoted_think_end(i)
                 if quoted is None:                   # held like a partial tag until the character after it is here
                     if i:
                         out.append(Event("reasoning", self._track(self.buf[:i])))
                         self.buf = self.buf[i:]
                     return out
-                if not quoted:
+                if not quoted and not injected_close:
                     joined = self._joined_call_after_quote(i)
                     if joined is not False:
                         if i:

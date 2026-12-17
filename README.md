@@ -244,6 +244,10 @@ TinyStrata は Strata を基盤に、限られた VRAM でも 30B 級の MoE モ
 
 Windows 向けのビルド対象は CUDA の SM86・SM89・SM120 と Radeon RDNA 4 の `gfx1200`・`gfx1201` です。RTX 3060 12 GB、RX 9060 XT 16 GB、RTX PRO 4000 Blackwell SFF 24 GB では実モデルを検証しました。GPU や導入経路ごとの検証範囲は記録を参照してください。 [Qwen4 の検証とベンチマーク](benchmark/results/qwen4-merge-validation-20261204.md)
 
+**同じ資料に繰り返し質問する場合**は、Qwen4 の `config-qwen4.json` の `env` に `"STRATA_CACHE_SHORT_PREFIX": "1"` を追加し、エンジンを再起動すると、最後の質問の直前までの計算を再利用できます。資料と質問は別々のメッセージにし、資料までの内容は毎回同じにしてください。初回や会話の切り替えではかえって遅くなることがあるため、既定では無効です。
+
+この機能は CUDA・HIP 版で、質問の前に新しく読み込む部分が 1,024 トークン以上あり、質問がその 4 分の 1 以下かつ 1,024 トークン以下のときに働きます。画像付きの要求や `strata_checkpoint: false` を指定した要求では追加の保存を行いません。読み込みを区切る位置が変わるため、回答が変わる場合があります。
+
 **Gemma 4 26B-A4B-it QAT Q4_0** は、[Google 公式の本体・ビジョンプロジェクタ](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf) と、[対応する Unsloth の QAT MTP アシスタント](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/blob/7b92b5b28818151e8669af2e45e88d6086f490dd/mtp-gemma-4-26B-A4B-it.gguf) を使います。ダウンロードは 3 ファイル、合計 **15.886 GB** です。本体が **14.439 GB**、プロジェクタが **1.195 GB**、アシスタントが **0.252 GB** です。
 
 Gemma はエキスパートの配置と一時バッファの条件が合うとき、新しい画像の前後にある長いテキストをまとめて処理し、重みを再利用します。GPU に常駐するエキスパートが少ない場合は従来の方法で処理します。[上流の変更点、8／12／16 GiB での測定と復旧試験](benchmark/results/upstream-refresh-20261111.md)
