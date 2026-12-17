@@ -193,30 +193,36 @@ async function contextLimitChecks(){
   }
  });
  const slider=f.find('[data-context-range]'),apply=f.find('[data-apply-context]'),compact=f.find('[data-action]');
+ const reset=f.find('[data-reset-context]'),value=f.find('[data-context-value]');
  const move=index=>{slider.value=String(index);slider.emit('input');};
  const reopen=async()=>{f.api.close();f.api.openKV();await tick();};
  f.state.kv={used:0,total:262144,canCompact:false};
  f.api.openKV();await tick();
- ok(!f.find('[data-context-controls]').hidden&&+slider.max===4&&+slider.value===0&&apply.disabled&&!writes.length,
-   'automatic remains distinct from a 256K request even when both allocate 256K');
+ ok(!f.find('[data-context-controls]').hidden&&+slider.max===3&&+slider.value===3&&value.textContent==='Auto (256K)'&&
+    reset.disabled&&apply.disabled&&!writes.length,'automatic opens at the allocated capacity without saving a manual limit');
  const ticks=()=>f.find('[data-context-ticks]').children.filter(button=>!button.hidden);
- assert.deepEqual(ticks().map(button=>button.textContent),['Auto','64K','128K','192K','256K']);
- for(const index of [1,2,3,4]){
+ assert.deepEqual(ticks().map(button=>button.textContent),['64K','128K','192K','256K']);
+ ticks()[3].click();
+ ok(+slider.value===3&&!reset.disabled&&!apply.disabled&&!writes.length,
+   'clicking the current capacity selects an explicit 256K limit without moving the thumb');
+ for(const index of [0,1,2,3]){
   move(index);
-  const label=f.find('[data-context-value]').textContent;
-  ok(label.replace(/\D/g,'')===String(index*65536)&&slider.attributes['aria-valuetext']===label&&!apply.disabled&&compact.disabled,
-    'a new chat can select '+index*64+'K independently of compaction');
+  const label=value.textContent;
+  ok(label.replace(/\D/g,'')===String((index+1)*65536)&&slider.attributes['aria-valuetext']===label&&!apply.disabled&&compact.disabled,
+    'a new chat can select '+(index+1)*64+'K independently of compaction');
  }
- move(0);ok(apply.disabled&&!writes.length,'previewing the presets and returning to auto writes nothing');
- ticks()[1].click();f.state.kv={used:98304,total:262144,canCompact:true};f.api.refresh();
- ok(+slider.value===1&&f.find('[data-percent]').textContent==='37.5%'&&!f.find('[data-context-warning]').hidden&&!writes.length,
+ move(1);reset.click();
+ ok(+slider.value===3&&value.textContent==='Auto (256K)'&&reset.disabled&&apply.disabled&&!writes.length,
+   'reset discards an unsaved edit when the saved limit is already automatic');
+ ticks()[0].click();f.state.kv={used:98304,total:262144,canCompact:true};f.api.refresh();
+ ok(+slider.value===0&&f.find('[data-percent]').textContent==='37.5%'&&!f.find('[data-context-warning]').hidden&&!writes.length,
    'a live count warns about the smaller draft while the ring still uses the active limit');
  f.state.busy=true;f.api.refresh();apply.click();
  ok(apply.disabled&&!writes.length,'inference prevents an overlapping context reload');
  f.state.busy=false;f.api.refresh();apply.click();apply.click();compact.click();
  ok(writes.length===1&&writes[0].model==='model-a'&&writes[0].maxContext===65536&&!f.calls.length,
    'applying 64K starts one model reload without silently compacting an over-limit chat');
- ok(slider.disabled&&apply.disabled&&compact.disabled&&f.find('[data-close]').disabled&&f.find('[data-dismiss]').disabled,
+ ok(slider.disabled&&reset.disabled&&apply.disabled&&compact.disabled&&f.find('[data-close]').disabled&&f.find('[data-dismiss]').disabled,
    'a context reload disables edits and both close buttons');
  const previous=f.state.kv;f.state.kv={};f.api.refresh();
  ok(f.find('[data-count]').textContent===R.COPY.loading,'missing usage during a reload shows a loading message');
@@ -224,29 +230,45 @@ async function contextLimitChecks(){
  ok(f.api.element.emit('keydown',{key:'Escape'}).defaultPrevented&&f.api.element.emit('cancel').defaultPrevented&&
     !f.api.close()&&f.api.element.open,'Escape and close cannot cancel an in-flight context change');
  fail(Error('Reload failed'));await tick();
- ok(f.find('.resource-dialog__status').dataset.state==='error'&&+slider.value===1&&!apply.disabled&&f.state.kv.total===262144,
+ ok(f.find('.resource-dialog__status').dataset.state==='error'&&+slider.value===0&&!apply.disabled&&f.state.kv.total===262144,
    'a failed reload leaves the previous capacity intact and permits retry');
  apply.click();finish();await tick();
- ok(writes.length===2&&writes[1].maxContext===65536&&apply.disabled&&+slider.value===1&&
+ ok(writes.length===2&&writes[1].maxContext===65536&&apply.disabled&&!reset.disabled&&+slider.value===0&&
     f.state.kv.used===98304&&f.find('[data-percent]').textContent==='100%'&&!compact.disabled&&!f.calls.length,
     'retry applies the new capacity without dropping history or forcing compaction');
- move(0);apply.click();finish();await tick();
- ok(writes.length===3&&writes[2].maxContext==='auto'&&apply.disabled&&+slider.value===0&&f.find('[data-percent]').textContent==='37.5%'&&f.find('[data-context-warning]').hidden,
-   'reset sends auto and displays the resulting capacity');
+ move(2);reset.click();f.api.refresh();
+ ok(reset.disabled&&!apply.disabled&&+slider.value===0&&f.state.kv.total===65536&&writes.length===2,
+   'resetting a saved manual limit previews auto at the current allocation without guessing or sending a request');
+ apply.click();finish();await tick();
+ ok(writes.length===3&&writes[2].maxContext==='auto'&&apply.disabled&&reset.disabled&&+slider.value===3&&
+    value.textContent==='Auto (256K)'&&f.find('[data-percent]').textContent==='37.5%'&&f.find('[data-context-warning]').hidden,
+   'applying auto moves the thumb to the capacity returned after reload');
+ for(const k of [64,128,192,32]){
+  setting.allocated_tokens=k*1024;f.state.kv.total=setting.allocated_tokens;await reopen();
+  const labels=ticks().map(button=>button.textContent);
+  ok(labels[+slider.value]===k+'K'&&value.textContent==='Auto ('+k+'K)'&&reset.disabled&&apply.disabled&&writes.length===3,
+    'auto at '+k+'K selects its exact size without silently switching to manual');
+ }
+ assert.deepEqual(ticks().map(button=>button.textContent),['32K','64K','128K','192K','256K']);
  for(const transition of [{allocated_tokens:null},{allocated_tokens:262144,pending:65536}]){
   Object.assign(setting,transition);await reopen();
-  ok(slider.disabled&&apply.disabled,'unloaded and reloading models cannot accept a new draft');
+  ok(slider.disabled&&reset.disabled&&apply.disabled,'unloaded and reloading models cannot accept a new draft');
  }
  Object.assign(setting,{model_limit:131072,requested:98304,allocated_tokens:98304,pending:null});
  f.state.kv.total=98304;await reopen();
- assert.deepEqual(ticks().map(button=>button.textContent),['Auto','64K','Custom','128K']);
- ok(+slider.max===3&&+slider.value===2&&apply.disabled&&writes.length===3,
+ assert.deepEqual(ticks().map(button=>button.textContent),['64K','96K','128K']);
+ ok(+slider.max===2&&+slider.value===1&&apply.disabled&&!reset.disabled&&writes.length===3,
    'a saved 96K API limit sorts between 64K and 128K with larger unsupported presets omitted');
- move(3);f.state.model='model-b';f.api.refresh();apply.click();
- ok(apply.disabled&&writes.length===3,'a model switch invalidates the original model’s draft');
+ move(2);f.state.model='model-b';f.api.refresh();apply.click();
+ ok(apply.disabled&&reset.disabled&&writes.length===3,'a model switch invalidates the original model’s draft');
  await reopen();
  ok(f.find('[data-context-controls]').hidden&&!compact.disabled,
    'an unavailable setting hides the previous slider without blocking compaction');
+ f.state.model=setting.model;setting.requested='auto';setting.allocated_tokens=65536;
+ f.state.kv.total=65536;await reopen();
+ ticks()[0].click();apply.click();finish();await tick();
+ ok(writes.length===4&&writes[3].maxContext===65536&&+slider.value===0&&!reset.disabled&&apply.disabled,
+   'an explicit tick saves a manual limit even when automatic had allocated the same size');
  f.api.destroy();
 }
 async function main(){

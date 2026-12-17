@@ -34,6 +34,9 @@
 .resource-dialog__range input[type="range"] { display: block; width: 100%; height: 26px; margin: 0; accent-color: var(--st-accent-text); cursor: pointer; }
 .resource-dialog__range input[type="range"]:disabled { cursor: default; }
 .resource-dialog__context { margin-top: var(--st-s-4); padding-top: var(--st-s-4); border-top: 1px solid var(--st-line-soft); }
+.resource-dialog__context > div:first-child { align-items: center; }
+.resource-dialog__context label { margin-inline-end: auto; }
+.resource-dialog__context [data-reset-context] { height: 32px; padding-inline: var(--st-s-3); font-size: var(--st-fs-xs); }
 .resource-dialog__context input[type="range"] { margin-inline: 12px; width: calc(100% - 24px); }
 .resource-dialog__context-ticks { display: flex; justify-content: space-between; }
 .resource-dialog__context-ticks button { width: 40px; padding: var(--st-s-1) 0; border: 0; background: none; color: var(--st-ink-muted);
@@ -121,6 +124,8 @@
 .resource-dialog__actions .st-btn { min-height: 40px; white-space: normal; text-align: center; }
 .resource-dialog__sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 @media (max-width: 500px) {
+  .resource-dialog__context > div:first-child { display: grid; grid-template-columns: 1fr auto; gap: var(--st-s-1); }
+  .resource-dialog__context [data-reset-context] { grid-column: 2; grid-row: 1 / 3; }
   .resource-dialog[data-kind="kv"] .resource-dialog__actions { flex-wrap: wrap; }
   .resource-dialog[data-kind="kv"] [data-apply-context] { flex-basis: 100%; }
 }

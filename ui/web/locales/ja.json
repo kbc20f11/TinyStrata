@@ -595,6 +595,8 @@
   "resources.contextAuto": "自動",
   "resources.contextAutomatic": "自動（{size}）",
   "resources.contextCustom": "個別",
+  "resources.contextReset": "自動に戻す",
+  "resources.contextRecalculate": "「適用して再読み込み」を押すと、上限を自動で決定します。",
   "resources.contextHint": "入力と出力を合わせた上限です。このモデルを使うすべてのチャットに適用されます。",
   "resources.contextOverflow": "この上限では今の会話が収まりません。次の送信時に圧縮が必要になる場合があります。",
   "resources.contextSaved": "コンテキスト上限を変更しました。",

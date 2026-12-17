@@ -6,6 +6,7 @@
   const COPY = {
     kvTitle: "Context usage", kvDescription: "Tokens used by this chat’s history and instructions.",
     contextLimit: "Context limit", contextAuto: "Auto", contextAutomatic: "Auto ({size})", contextCustom: "Custom",
+    contextReset: "Reset to auto", contextRecalculate: "The automatic limit is determined when you reload the model.",
     contextHint: "This limit includes input and output for all chats using this model.",
     contextOverflow: "This chat exceeds the selected limit. You may need to compact it before sending.",
     contextSaved: "Context limit updated.",
@@ -150,7 +151,10 @@
       <div class="resource-dialog__body"><p class="resource-dialog__description" id="${id}-description"></p>
         <section data-kv><div class="resource-dialog__usage"><div class="resource-dialog__donut" role="img"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="resource-dialog__ring-track" cx="80" cy="80" r="62" pathLength="100"/><circle class="resource-dialog__ring-fill" cx="80" cy="80" r="62" pathLength="100"/></svg><div class="resource-dialog__donut-value"><strong data-percent>–</strong><span data-count>–</span></div></div><dl class="resource-dialog__legend"><div><dt data-used-label></dt><dd data-used>–</dd></div><div><dt data-available-label></dt><dd data-remaining>–</dd></div></dl></div><p class="resource-dialog__note" data-compact-note></p><details class="resource-dialog__summary" hidden><summary></summary><div></div></details></section>
         <section class="resource-dialog__range resource-dialog__context" data-context-controls hidden>
-          <div><label for="${id}-context" data-context-label></label><output for="${id}-context" data-context-value></output></div>
+          <div><label for="${id}-context" data-context-label></label>
+            <output for="${id}-context" data-context-value></output>
+            <button type="button" class="st-btn st-btn--secondary" data-reset-context></button>
+          </div>
           <input id="${id}-context" type="range" min="0" step="1" data-context-range aria-describedby="${id}-context-note">
           <div class="resource-dialog__context-ticks" data-context-ticks></div>
           <p class="resource-dialog__note" id="${id}-context-note"></p>
@@ -192,12 +196,13 @@
     const range = find("[data-expert-range]"), expertScaleElement = find("[data-expert-scale]");
     const resetPlacement = find("[data-reset-placement]");
     const contextRange = find("[data-context-range]"), applyContext = find("[data-apply-context]");
+    const resetContext = find("[data-reset-context]");
     const contextPresets = [64, 128, 192, 256].map(k => k * 1024);
-    // Allow one extra stop for a non-preset value saved by an API client.
-    const contextTicks = Array.from({length: contextPresets.length + 2}, (_, index) => {
+    // One extra stop for a non-preset size chosen by the engine or an API client.
+    const contextTicks = Array.from({length: contextPresets.length + 1}, (_, index) => {
       const tick = doc.createElement("button");
       tick.type = "button";
-      tick.addEventListener("click", () => selectLimit(index));
+      tick.addEventListener("click", () => selectLimit(limits[index]));
       return find("[data-context-ticks]").appendChild(tick);
     });
     let limits = [], changingContext = false;
@@ -208,12 +213,13 @@
     const {text, number, memoryNumber, memorySize, paint} = memoryDisplay(options);
     const tokens = (n) => text("tokens", {n: number(n)});
     const shortLimit = n => n % 1024 === 0 ? `${n / 1024}K` : tokens(n);
-    function selectLimit(index) {
-      if (kind !== "kv" || contextRange.disabled || limits[index] == null) return;
-      draft = limits[index]; dirty = draft !== cached?.limitSetting?.requested;
+    function selectLimit(value) {
+      if (kind !== "kv" || contextRange.disabled || value == null) return;
+      draft = value; dirty = draft !== cached?.limitSetting?.requested;
       failureText = ""; status = null; render();
     }
-    contextRange.addEventListener("input", () => selectLimit(+contextRange.value));
+    contextRange.addEventListener("input", () => selectLimit(limits[+contextRange.value]));
+    resetContext.addEventListener("click", () => selectLimit("auto"));
     function renderLimit(setting, sample, busy) {
       const visible = setting?.model === model && Number.isSafeInteger(setting.model_limit) &&
         (setting.requested === "auto" || Number.isSafeInteger(setting.requested)) && typeof options.onContext === "function";
@@ -221,30 +227,39 @@
       if (!visible) return;
       const {requested, model_limit: max, allocated_tokens: actual} = setting;
       limits = contextPresets.filter(size => size <= max);
-      if (requested !== "auto" && !limits.includes(requested)) limits.push(requested);
-      limits.sort((a, b) => a - b).unshift("auto");
-      if (!dirty || !limits.includes(draft)) draft = requested;
+      const current = requested === "auto" ? actual : requested;
+      if (current && !limits.includes(current)) {
+        limits.push(current);
+        limits.sort((a, b) => a - b);
+      }
+      if (!dirty || (draft !== "auto" && !limits.includes(draft))) draft = requested;
       dirty = draft !== requested;
+      // Auto is a policy, not a size. Until the engine reloads, only the current
+      // capacity is known (in particular on integrated GPUs).
+      const selected = draft === "auto" ? actual : draft;
       const label = draft !== "auto" ? tokens(draft) : requested === "auto" && actual
         ? text("contextAutomatic", {size: shortLimit(actual)}) : text("contextAuto");
       find("[data-context-label]").textContent = text("contextLimit");
       find("[data-context-value]").textContent = label;
       contextRange.max = String(limits.length - 1);
-      contextRange.value = String(limits.indexOf(draft));
+      contextRange.hidden = !selected;
+      contextRange.value = String(limits.indexOf(selected));
       contextRange.setAttribute("aria-valuetext", label);
       contextRange.disabled = busy || pending || reading || !actual || setting.pending != null;
+      resetContext.textContent = text("contextReset");
+      resetContext.disabled = contextRange.disabled || draft === "auto";
       contextTicks.forEach((tick, index) => {
         const size = limits[index];
-        tick.hidden = size == null;
+        tick.hidden = !selected || size == null;
         if (tick.hidden) return;
         tick.disabled = contextRange.disabled;
-        tick.textContent = size === "auto" ? text("contextAuto") : contextPresets.includes(size) ? shortLimit(size) : text("contextCustom");
-        tick.setAttribute("aria-pressed", String(size === draft));
+        tick.textContent = size % 1024 === 0 ? shortLimit(size) : text("contextCustom");
+        tick.setAttribute("aria-label", tokens(size));
+        tick.setAttribute("aria-pressed", String(size === selected));
       });
-      find(`#${id}-context-note`).textContent = text("contextHint");
+      find(`#${id}-context-note`).textContent = text(draft === "auto" && dirty ? "contextRecalculate" : "contextHint");
       const warning = find("[data-context-warning]");
-      const ceiling = draft === "auto" ? (requested === "auto" ? actual : null) : draft;
-      warning.hidden = !sample || !ceiling || sample.used < ceiling;
+      warning.hidden = !sample || !selected || (draft === "auto" && dirty) || sample.used < selected;
       warning.textContent = warning.hidden ? "" : text("contextOverflow");
       applyContext.disabled = contextRange.disabled || !dirty;
       applyContext.textContent = text("apply");
