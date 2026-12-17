@@ -341,11 +341,35 @@ class IntelServerIntegration(unittest.TestCase):
         with patch("serve.model_switch.threading.Thread") as thread, patch.object(model_setup, "save_settings") as save:
             with self.assertRaisesRegex(intel_capabilities.IntelCapabilityError, "update its model runtime"):
                 control._validate_intel_runtime(QWEN)
+            with self.assertRaisesRegex(intel_capabilities.IntelCapabilityError, "32768"):
+                control.start_context(QWEN, 65536)
             thread.assert_not_called()
             save.assert_not_called()
         svc.engine.unload.assert_not_called()
         svc.engine.close.assert_not_called()
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_context_reload_preserves_intel_device_and_memory_settings(self):
+        svc = self.service()
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        original = server.engine_args(self.cfg)
+
+        def prepare(model, cfg):
+            args = server.engine_args(cfg)
+            expected = original.copy()
+            expected[expected.index("--max-context") + 1] = "65536"
+            self.assertEqual(args, expected)
+            candidate = self.service(cfg)
+            candidate.engine.max_context = 65536
+            return ModelBundle(model, cfg, self.path, candidate)
+
+        with patch.object(control, "_prepare", side_effect=prepare), patch.object(control, "_activate"):
+            control.start_context(QWEN, 65536)
+            control._worker.join(5)
+        info = control.context_settings()
+        self.assertEqual(info["operation"]["state"], "ready", info)
+        self.assertEqual(info["context"]["allocated_tokens"], 65536)
+        self.assertEqual(intel_backend.context_tokens(json.loads(self.path.read_bytes())), 65536)
 
     def test_child_environment_uses_only_intel_runtime_policy(self):
         with patch.dict(os.environ, {"PATH": "parent-path"}, clear=True), \

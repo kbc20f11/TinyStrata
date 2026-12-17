@@ -6324,7 +6324,7 @@ def make_handler(svc: Service):
             try:
                 path = self.path.split("?")[0].rstrip("/")
                 control = path in ("/v1/model/switch", "/v1/model/vision", "/v1/model/expert-placement",
-                                   "/v1/model/intel-memory-reserve",
+                                   "/v1/model/intel-memory-reserve", "/v1/model/context",
                                    "/v1/model/download", "/v1/models", "/models",
                                    "/health", "/api/health")
                 lease = (svc.models.admit(allow_update=True) if path in ("/metrics", "/v1/status", "/status")
@@ -6342,6 +6342,13 @@ def make_handler(svc: Service):
                         self._json(404, {"error": {"message": "proofreading is not configured"}})
                     else:
                         self._json(200, svc.proofreader.status())
+                return
+            if path == "/v1/model/context":
+                if self._authorized():
+                    if svc.models is None:
+                        self._json(404, {"error": {"message": "context settings are not configured"}})
+                    else:
+                        self._json(200, svc.models.context_settings())
                 return
             if path == "/v1/model/expert-placement":
                 if self._authorized():
@@ -6499,7 +6506,7 @@ def make_handler(svc: Service):
             try:
                 path = self.path.split("?")[0].rstrip("/")
                 control = path in ("/v1/model/switch", "/v1/model/vision", "/v1/model/expert-placement",
-                                   "/v1/model/intel-memory-reserve",
+                                   "/v1/model/intel-memory-reserve", "/v1/model/context",
                                    "/v1/model/download", "/v1/model/download/cancel", "/v1/model/delete")
                 lease = (svc.models.admit(allow_update=True) if path in ("/unload", "/v1/unload")
                          else svc.models.admit()) if svc.models is not None and not control else contextlib.nullcontext()
@@ -6573,6 +6580,17 @@ def make_handler(svc: Service):
                             cancel = threading.Event()
                             self._watch_client(cancel)
                             self._json(200, helper.clean(req, cancel.is_set))
+                    return
+                if path == "/v1/model/context":
+                    if not self._own_page("コンテキスト上限の変更"):
+                        return
+                    if set(req) != {"model", "max_context"} or not isinstance(req["model"], str):
+                        raise ValueError("send a JSON object containing only model and max_context")
+                    if svc.models is None:
+                        self._json(404, {"error": {"message": "context settings are not configured"}})
+                    else:
+                        result = svc.models.start_context(req["model"], req["max_context"])
+                        self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/expert-placement":
                     if not self._own_page("Expert の配置変更"):

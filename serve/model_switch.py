@@ -74,6 +74,15 @@ class MemoryReserveChange:
 
 
 @dataclass
+class ContextChange:
+    config: dict
+    requested: int | str
+    previous_profile: object
+    previous_content: bytes | None
+    save_attempted: bool = False
+
+
+@dataclass
 class VisionChange:
     enabled: bool
     previous_profile: object
@@ -121,6 +130,7 @@ class ModelSwitcher:
         self._placement_pending = None
         self._reserve_pending = None
         self._vision_pending = None
+        self._context_pending = None
         if svc.downloads is not None:
             self._downloads[self.active_id] = svc.downloads
 
@@ -199,6 +209,43 @@ class ModelSwitcher:
                 if isinstance(actual, int) and not isinstance(actual, bool) and actual > 0:
                     context['allocated_tokens'] = actual
             return context
+
+    def context_settings(self):
+        with self._lock:
+            operation = self.status()
+            return {'context': {**operation['context'], 'model': self.active_id,
+                                'pending': self._context_pending},
+                    'operation': operation}
+
+    def start_context(self, model, max_context):
+        """Change only the token ceiling. Preserve KV format, growth policy and Expert placement."""
+        if max_context != 'auto' and type(max_context) is not int:
+            raise ValueError('max_context must be an integer token count or "auto"')
+        with self._lock:
+            self._require_idle_reload(model, 'context settings')
+            if not self.svc.model_available:
+                raise ModelControlError(409, 'install the model before changing its context')
+            profile = self.profiles.get(self.active_id)
+            current = self.profiles.context_info(self.active_id)
+            if max_context == current['requested']:
+                return self.context_settings()
+            if max_context != 'auto' and max_context > current['model_limit']:
+                raise ValueError(f"{model} supports at most {current['model_limit']} context tokens")
+            cfg, _ = engine_config.apply(profile.config, {'max_context': max_context})
+            self._validate_intel_runtime(self.active_id, cfg)
+            try:
+                previous_content = profile.path.read_bytes() if profile.path.is_file() else None
+            except OSError as error:
+                raise ModelControlError(409, 'the model settings could not be read') from error
+            change = ContextChange(cfg, max_context, deepcopy(profile), previous_content)
+            self._context_pending = max_context
+            self._busy, self._state, self._phase = True, 'switching', 'preparing'
+            self._target, self._error, self._rollback = self.active_id, None, None
+            self._started, self._finished = time.time(), None
+            self._worker = threading.Thread(target=self._switch, args=(self.active_id,), kwargs={'context': change},
+                                            name='model-context', daemon=True)
+            self._worker.start()
+            return self.context_settings()
 
     def catalog(self):
         with self._lock:
@@ -963,7 +1010,7 @@ class ModelSwitcher:
             self._dispose(candidate.engine, candidate.vision)
             raise
 
-    def _switch(self, target, placement=None, *, reserve=None, vision=None):
+    def _switch(self, target, placement=None, *, reserve=None, vision=None, context=None):
         import serve.frontend as frontend
         svc = self.svc
         bundle = None
@@ -973,13 +1020,13 @@ class ModelSwitcher:
         old_id, old_downloads = self.active_id, svc.downloads
         old_intel_profile = getattr(svc, 'intel_profile', None)
         old_env_to_user = frontend.ENV_TO_USER
-        profile_change = placement if placement is not None else vision
+        profile_change = placement or vision or context
         released, published = False, False
         try:
             with svc.fifo:
                 try:
-                    if placement is not None:
-                        bundle = self._prepare(target, placement.config)
+                    if placement is not None or context is not None:
+                        bundle = self._prepare(target, profile_change.config)
                     elif vision is not None:
                         from serve.model_setup import configure_vision_toggle
                         profile = vision.previous_profile
@@ -992,7 +1039,8 @@ class ModelSwitcher:
                     else:
                         bundle = self._prepare(target)
                     with self._lock:
-                        downloads = old_downloads if vision is not None else self._downloader(target)
+                        downloads = old_downloads if vision is not None or context is not None else self._downloader(target)
+                    keep_images = context is not None and was_loaded and svc.vision_available()
                     self._set_phase('unloading')
                     if target != self.active_id and getattr(svc, 'proofreader', None) is not None:
                         svc.proofreader.unload()
@@ -1004,10 +1052,13 @@ class ModelSwitcher:
                     if old_vision is not None:
                         old_vision.unload()
                     svc.model_available = False
-                    if vision is not None and vision.enabled:
+                    if keep_images or (vision is not None and vision.enabled):
                         self._activate(bundle, require_vision=True)
                     elif was_loaded or (reserve is None and vision is None):
                         self._activate(bundle)
+                    if context is not None and context.requested != 'auto' and bundle.engine.max_context != context.requested:
+                        raise ValueError(f'engine reported {bundle.engine.max_context} context tokens, '
+                                         f'expected {context.requested}')
                     if (reserve is not None and was_loaded and
                             bundle.engine.info.get('os_headroom_bytes') != reserve.gib * 2 ** 30):
                         raise ValueError('The Intel engine did not apply the requested Windows memory reserve')
@@ -1098,6 +1149,7 @@ class ModelSwitcher:
                 self._placement_pending = None
                 self._reserve_pending = None
                 self._vision_pending = None
+                self._context_pending = None
                 if published:
                     self._state, self._phase = 'ready', 'ready'
                     self._finished = time.time()

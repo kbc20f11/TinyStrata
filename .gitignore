@@ -414,6 +414,7 @@ CMakeFiles/
 !/tests/test_vision_startup_resilience.py
 !/benchmark/results/upstream-refresh-20261111.json
 !/tests/test_model_switch_vision_resilience.py
+!/tests/test_model_context_control.py
 !/tests/test_python_unicode_handoff.py
 !/tests/test_ui_batch_bootstrap.py
 !/ui/stdio.py

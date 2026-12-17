@@ -194,6 +194,30 @@ Qwen4 は `qwen4-35b-a3b`、Inkling 2 Mini は `inkling-2-mini` を指定して�
 
 `GET /v1/model/switch` で `state` が `ready` になるまで確認してください。Qwen に戻す場合は、同じ切り替えリクエストに `{"model":"qwen3.6-35b-a3b"}` を指定します。ダウンロード・切り替えの開始時は `202`、生成中の切り替え要求は `409` を返すので、生成終了後に再試行してください。切り替え中の推論リクエストは `503` になります。ポートと認証設定はそのままです。モデルの選択は今回の起動中だけ有効で、再起動時はランチャーで選んだモデルを使用します。
 
+### APIでKVキャッシュの上限を変更する
+
+既定は自動です。使用中のモデルについて、入力と出力を合わせた上限をトークン数で指定できます。KVの精度、必要に応じてメモリを確保する方式、エキスパート配置の設定は変わりません。
+
+以下は、現在のモデルの上限を65,536トークンにする例です。APIキーを設定している場合は各リクエストに認証ヘッダーを付けてください。
+
+```powershell
+$url = 'http://127.0.0.1:18080/v1/model/context'
+$current = (Invoke-RestMethod $url).context
+$body = @{ model = $current.model; max_context = 65536 } | ConvertTo-Json
+$result = Invoke-RestMethod $url -Method Post -ContentType 'application/json' -Body $body
+while ($result.operation.switching) {
+    Start-Sleep -Seconds 1
+    $result = Invoke-RestMethod $url
+}
+$result.context
+if ($result.operation.error) { Write-Warning $result.operation.error }
+```
+
+- 自動に戻すには、同じ例で `max_context = 'auto'` を指定します。通常のチャットリクエストでは変更されません。
+- `GET /v1/model/context` の `context` には、モデル名、設定値 `requested`、モデル上限 `model_limit`、読み込み後の実効上限 `allocated_tokens`、変更中の値 `pending` が入ります。読み込み前や変更中の実効上限は `null` です。実効上限の全量を常にVRAMに確保するわけではありません。
+- 変更時は `202` を返し、モデルを再読み込みします。成功後にモデル別に保存され、APIの再起動後も有効です。このAPIを共有する全クライアントに反映されます。同じ設定なら `200` を返し、再読み込みしません。
+- 範囲外の指定は `400`、生成中や対象モデルが変わった場合は `409` です。再読み込み中の推論は `503` になります。読み込みに失敗した場合は `operation.error` と復元結果 `operation.rolled_back` を確認してください。
+
 ## TinyStrata を開発する理由
 
 PC パーツの価格が上昇するなか、ハイエンド PC を組むことは、多くの人にとってますます難しくなっています。
