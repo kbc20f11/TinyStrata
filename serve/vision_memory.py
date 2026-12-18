@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import os
 
 from serve import qwen4_runtime as qwen4, telemetry
+from serve.stdio import print_diagnostic
 from serve.tinyconfig import single_gpu_index
 from serve.windows_gpu_memory import AdapterMemoryUsage, dxgi_adapters
 
@@ -55,8 +56,8 @@ def preflight(cfg: dict) -> ImagePause | None:
     free = free_vram_mib(cfg)
     if free is None or free >= floor:
         return None
-    print(f"[tinystrata] vision preflight: {arch} {backend} {free} < {floor} MiB; "
-          "VRAM不足のため画像機能を停止して起動します。", flush=True)
+    print_diagnostic(f"[tinystrata] vision preflight: {arch} {backend} {free} < {floor} MiB; "
+                     "VRAM不足のため画像機能を停止して起動します。")
     # Clover's smallest automatic chunk (512) can still leave too little
     # space for text-only staging. 256 saves ~120 MiB on Windows CUDA.
     if arch == "clover_moe" and backend == "cuda" and os.name == "nt" and free < 4800:

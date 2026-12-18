@@ -1,5 +1,7 @@
 """Preload VRAM estimates must not start a process or trust ambiguous devices."""
+from contextlib import redirect_stdout
 import ctypes
+from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import sys
@@ -128,6 +130,12 @@ class VisionMemoryTests(unittest.TestCase):
             read.assert_not_called()
             self.assertFalse(vm.preflight({"backend": "cuda", "arch": "qwen4exp"}))
             read.assert_called_once()
+
+    def test_legacy_output_encoding_cannot_block_a_text_only_start(self):
+        with TextIOWrapper(BytesIO(), encoding="cp1252", errors="strict") as log, redirect_stdout(log), \
+                mock.patch.object(vm, "free_vram_mib", return_value=2048):
+            self.assertIsNotNone(vm.preflight({"arch": "gemma4"}))
+            self.assertIn(b"vision preflight: gemma4 cuda 2048", log.buffer.getvalue())
 
     def test_windows_cuda_boundary_and_clover_auto_chunk(self):
         with mock.patch.object(vm.os, "name", "nt"), mock.patch.object(vm, "free_vram_mib") as read:

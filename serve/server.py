@@ -1428,7 +1428,7 @@ class StrataEngine:
         if encoder is not None:
             encoder.unload()
         self.vision_paused_reason = "low_vram"
-        print("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。", flush=True)
+        print_diagnostic("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。")
         self._start_text_only()
 
     def _start_text_only(self, auto_chunk=None):
