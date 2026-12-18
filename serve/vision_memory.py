@@ -1,7 +1,7 @@
-"""Read dedicated VRAM before starting the model or its image encoder.
+"""Check the selected device's budget before starting the image encoder.
 
-Use independent, short-lived driver/counter handles. Never start a helper
-process or initialize CUDA/HIP in the API process for this estimate.
+CUDA and HIP use short-lived counter handles. Intel reports shared memory
+through the native device probe, keeping driver initialization out of the API.
 """
 from __future__ import annotations
 
@@ -69,6 +69,9 @@ def preflight(cfg: dict, hip: HipAdapter | None = None, gpu_env: dict | None = N
     """Return a text-only start plan only for a clear shortfall."""
     arch = cfg.get("arch", "qwen35moe")
     backend = cfg.get("backend", "cuda")
+    if backend == "sycl":
+        from serve.intel_vision_memory import should_pause
+        return ImagePause() if should_pause(cfg, gpu_env) else None
     floor = _IMAGE_FLOOR_MIB.get(arch)
     if not floor or backend not in ("cuda", "hip"):
         return None

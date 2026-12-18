@@ -577,6 +577,7 @@
   "composer.images": "画像",
   "composer.imagesNote": "このモデルの画像入力を切り替えます",
   "composer.imagesEnable": "画像を送るには「画像」をオンにしてください。",
+  "composer.imagesLowMemory": "メモリ不足のため画像入力を一時停止しています。空きを増やしてモデルを再読み込みすると、画像を使えます。",
   "composer.imagesUpdateFailed": "画像入力を切り替えられませんでした",
   "localTools.title": "チャットツール",
   "drawer.compaction": "コンテキストを自動圧縮",

@@ -1001,11 +1001,44 @@ def bind_image_policy(engine, cfg, vision):
     """Keep the user's image configuration for each new load, including after a live model switch."""
     engine._tinystrata_arch = cfg.get("arch")
     engine._tinystrata_inkling_vision = bool(cfg.get("inkling_vision"))
-    # The Intel runtime manages its own shared-memory budget.
     discrete = cfg.get("backend", "cuda") in ("cuda", "hip")
-    engine._gpu_encoder = vision if discrete and getattr(vision, "gpu", False) else None
+    gpu = getattr(vision, "gpu", False)
+    engine._sycl_images = cfg.get("backend") == "sycl" and gpu
+    engine._gpu_encoder = vision if (discrete and gpu) or engine._sycl_images else None
     engine._native_images = discrete and engine._tinystrata_inkling_vision
     engine._native_image_cfg = cfg if engine._native_images else None
+
+
+def image_memory_shortage(engine, message: str) -> bool:
+    if getattr(engine, "_sycl_images", False):
+        from serve.intel_memory_errors import intel_memory_shortage
+        return intel_memory_shortage(message)
+    return gpu_memory_shortage(message)
+
+
+def image_contract_ready(engine) -> bool:
+    # An intentionally text-only Intel launch omits --vision and reports vision=0.
+    return engine.info.get("vision") == 1 or (
+        getattr(engine, "_sycl_images", False) and engine.vision_paused_reason == "low_vram")
+
+
+def _intel_start_tail(proc):
+    """When logging is off, Intel reports some startup failures only on stderr."""
+    blocks = collections.deque(maxlen=16)
+
+    def drain():
+        with proc.stderr as stream:
+            while block := stream.read(4096):
+                blocks.append(block)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+
+    def tail():
+        reader.join(timeout=1)
+        return "" if reader.is_alive() else "".join(blocks)
+
+    return tail
 
 
 class StrataEngine:
@@ -1023,6 +1056,7 @@ class StrataEngine:
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     vision_paused_reason = None
     _gpu_encoder = None
+    _sycl_images = False
     _native_images = False
     hip_adapter = None
 
@@ -1076,6 +1110,7 @@ class StrataEngine:
         if lazy:
             return
         self.unloaded = False            # `ended` stays True until READY (below): not alive while starting (#344)
+        capture = self._sycl_images and not log
         self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
         loading = threading.Event()                     # set once READY: the narrator below stops
         log_start = os.path.getsize(log) if log else 0  # where this start's lines begin (start_failure_hint)
@@ -1100,7 +1135,8 @@ class StrataEngine:
         spawned_at = time.monotonic()
         try:
             self.proc = popen("TinyStrata エンジン", [exe, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if capture else self.log,
+                              text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
         except BaseException:
             loading.set()
             if narrator is not None:
@@ -1108,6 +1144,7 @@ class StrataEngine:
             if log:
                 self.log.close()
             raise
+        stderr_tail = _intel_start_tail(self.proc) if capture else None
         # The lines come from a thread up to READY so the rest of the stream stays for _pump (one reader at a time).
         # A cold load can exceed the original timeout (#1317) while its log grows or it is still reading weights.
         ready_q: queue.Queue = queue.Queue()
@@ -1186,6 +1223,8 @@ class StrataEngine:
             note = (" 起動待ち時間は STRATA_ENGINE_READY_S で延長できます。" if timeout_reason
                     else start_exit_note(self.proc.returncode))
             tail = start_log_tail(log, log_start)
+            if stderr_tail is not None and image_memory_shortage(self, stderr_tail()):
+                tail = "\n[Intel out of memory]"
             lines = [x for x in tail.split("\n")[2:] if x.strip()]
             if tail and lines and not protocol_error and all(x.strip().startswith("[strata]") for x in lines):
                 tail += "\n  （起動処理の記録のみで、エンジンからのログ出力はありません）"
@@ -1405,20 +1444,24 @@ class StrataEngine:
             self._start_text_only(pause.auto_chunk)
             return
         if encoder is not None and encoder.startup_error:
-            if gpu_memory_shortage(encoder.startup_error):
+            if image_memory_shortage(self, encoder.startup_error):
                 encoder.unload()  # A timed-out child may still be holding its allocations.
                 self.vision_paused_reason = "low_vram"
                 encoder.startup_error = ""  # Retry at the next load, not on each text request.
+                self._start_text_only()
+                return
             self.__init__(*self.spawn)
             return
         try:
             self.__init__(*self.spawn)
         except EngineDied as exc:
-            if not gpu_memory_shortage(str(exc)):
+            if not image_memory_shortage(self, str(exc)):
                 raise
         else:
             # Qwen4's native memory check runs after weights and session allocation.
             # Its INFO reports the effective MTP, while --spec still says what we asked for.
+            if self._sycl_images:
+                return
             if not (self._tinystrata_arch == qwen4.ARCH and encoder is not None
                     and "--mtp" in args and "--mtp-max-t" in args and "--spec" in args
                     and int(args[args.index("--spec") + 1]) >= 2
@@ -1429,12 +1472,15 @@ class StrataEngine:
         if encoder is not None:
             encoder.unload()
         self.vision_paused_reason = "low_vram"
-        print_diagnostic("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。")
+        if self._sycl_images:
+            print_diagnostic("[tinystrata] low memory, released the image encoder and retrying with text only")
+        else:
+            print_diagnostic("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。")
         self._start_text_only()
 
     def _start_text_only(self, auto_chunk=None):
-        # Inkling loads its projector inside the engine. Other models use a
-        # separate process and retain their ability to accept image embeddings.
+        # Inkling takes a projector path. Intel's standalone switch reserves
+        # image workspace even when the separate encoder is no longer running.
         original = self.spawn
         try:
             retry = list(original)
@@ -1442,6 +1488,9 @@ class StrataEngine:
             if self._native_images:
                 index = args.index("--vision")
                 retry[1] = args[:index] + args[index + 2:]
+            elif self._sycl_images and "--vision" in args:
+                index = args.index("--vision")
+                retry[1] = args[:index] + args[index + 1:]
             elif auto_chunk is not None:
                 retry[1] = list(args)
                 if "--chunk" not in args:
@@ -1508,7 +1557,7 @@ class StrataEngine:
                     # Preflight made only one attempt. Preserve the normal retry
                     # for transient non-allocation failures (e.g. after switching).
                     if self.vision_paused_reason and (not self._vision_skipped_before_load
-                                                      or gpu_memory_shortage(str(exc))):
+                                                      or image_memory_shortage(self, str(exc))):
                         raise
                     if self.proc is not None:
                         try:
@@ -2603,7 +2652,7 @@ def network_path(path: str) -> bool:
 
 
 def vision_start_error(line: str, log=None, *, exit_code: int | None = None,
-                       log_start: int = 0, reason: str | None = None, strays=()) -> str:
+                       log_start: int = 0, reason: str | None = None, strays=(), intel=False, stderr_tail=None) -> str:
     """The message when the image encoder answered something other than READY.  #1445: a card in the Exclusive_Process
     compute mode (or one another process holds) refuses the encoder's CUDA context with "busy or unavailable"; that
     cause is named instead of leaving the user the first line of a traceback.  `log` is the encoder's stderr file, whose
@@ -2619,7 +2668,7 @@ def vision_start_error(line: str, log=None, *, exit_code: int | None = None,
                 tail = f.read().decode("utf-8", "replace")
     except (OSError, ValueError):
         pass
-    if "busy or unavailable" in (text + tail + "\n".join(strays)).lower():
+    if not intel and "busy or unavailable" in (text + tail + "\n".join(strays)).lower():
         message = ("the vision encoder did not start: the GPU refused a second CUDA context (\"CUDA-capable device(s) "
                 "is/are busy or unavailable\"). This is usually the compute mode Exclusive_Process: only one process "
                 "may use the card, and the engine already holds it. Check with: nvidia-smi --query-gpu=compute_mode "
@@ -2639,7 +2688,11 @@ def vision_start_error(line: str, log=None, *, exit_code: int | None = None,
         message += f" [{detail}]"
     last_lines = [x.rstrip() for x in tail.splitlines() if x.strip()][-8:]
     # Keep diagnostics brief without losing an allocation failure above the displayed tail.
-    if gpu_memory_shortage(tail) and not gpu_memory_shortage("\n".join(last_lines)):
+    if intel:
+        from serve.intel_memory_errors import intel_memory_shortage
+        if intel_memory_shortage(stderr_tail() if stderr_tail else tail):
+            message += "\n[Intel out of memory]"
+    elif gpu_memory_shortage(tail) and not gpu_memory_shortage("\n".join(last_lines)):
         message += " [GPU out of memory]"
     if last_lines:
         message += "\nthe vision encoder log's last lines from this start:\n" + "\n".join("  " + x for x in last_lines)
@@ -2732,9 +2785,12 @@ class Vision:
         except (OSError, ValueError):
             pass
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
+        intel = getattr(self, "backend", None) == "sycl" and self.gpu
+        stderr = log or (subprocess.PIPE if intel else subprocess.DEVNULL)
         self.proc = popen("画像エンコーダー", args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=log or subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
+                          stderr=stderr, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
                           cwd=self.dir)
+        stderr_tail = _intel_start_tail(self.proc) if intel and not log else None
         strays = []
         try:
             line = self._await_ready(VISION_READY_S, strays)
@@ -2749,7 +2805,8 @@ class Vision:
                 self.proc = None
             # _await_ready killed the timed-out process; that cleanup status is
             # not an encoder failure code. Keep the timeout and its log tail.
-            raise RuntimeError(vision_start_error("", log, log_start=log_start, reason=str(e), strays=strays)) from None
+            raise RuntimeError(vision_start_error("", log, log_start=log_start, reason=str(e), strays=strays,
+                                                 intel=intel, stderr_tail=stderr_tail)) from None
         if self._startup_kind(line) != "READY":
             proc = self.proc
             self.stopped = True
@@ -2770,7 +2827,8 @@ class Vision:
                 pass
             if proc.poll() is not None:
                 self.proc = None
-            raise RuntimeError(vision_start_error(line, log, exit_code=code, log_start=log_start, strays=strays))
+            raise RuntimeError(vision_start_error(line, log, exit_code=code, log_start=log_start, strays=strays,
+                                                 intel=intel, stderr_tail=stderr_tail))
         self.stopped = False
         self._count_pending = None
         self._dimension_counts.clear()
@@ -3979,6 +4037,9 @@ class Service:
 
     def vision_off_reason(self) -> str:
         if self.vision_paused_reason:
+            if getattr(self.engine, "_sycl_images", False):
+                return ("Images are paused because memory is low. Remove the images to send text, "
+                        "or free memory and reload the model to use images.")
             return VISION_PAUSED_VRAM
         if error := self.inkling_vision_error():
             return error
@@ -8058,7 +8119,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                 from serve.intel_gemma_mtp import configured, resolution, validate_actual
                 if configured(updated):
                     validate_actual(candidate.info, resolution(updated)["resolved_mtp"])
-                if image_candidate is not None and candidate.info.get("vision") != 1:
+                if image_candidate is not None and not image_contract_ready(candidate):
                     raise ValueError("この推論エンジンは画像入力に対応していません。画像対応版の TinyStrata を使用してください。")
                 with svc.install_lock:
                     if svc.stopping.is_set() or getattr(owned_download, "closed", False):
@@ -8406,7 +8467,7 @@ def main() -> int:
                     vision.shutdown()
                 raise
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
-        if vision is not None and not lazy and engine.info.get("vision") != 1:
+        if vision is not None and not lazy and not image_contract_ready(engine):
             engine.close()
             vision.shutdown()
             raise SystemExit("[tinystrata] この推論エンジンは画像入力に対応していません。画像対応版の TinyStrata を使用してください。")
@@ -8556,7 +8617,7 @@ def main() -> int:
     svc.start_idle_unload()
     here = "127.0.0.1" if a.host in ("0.0.0.0", "", "::") else a.host
     print(f"ready: http://{here}:{a.port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
-          f"context {engine.max_context} tokens{', images paused (low VRAM)' if svc.vision_paused_reason else ', images on' if svc.vision_available() else ''}"
+          f"context {engine.max_context} tokens{', images paused (low memory)' if svc.vision_paused_reason else ', images on' if svc.vision_available() else ''}"
           f"{', API key required' if svc.api_key else ''})", flush=True)
     print("       Press Ctrl+C to stop the API and engine", flush=True)
     if a.host not in ("127.0.0.1", "localhost", "::1"):

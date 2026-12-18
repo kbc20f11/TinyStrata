@@ -3161,6 +3161,9 @@ function visionPaused() {
   return health.vision_paused_reason === "low_vram";
 }
 function visionPauseMessage() {
+  if (health.backend === "sycl") {
+    return tr("composer.imagesLowMemory", "Images are paused. Free up memory and reload the model to use images.");
+  }
   return "VRAM不足のため画像機能を停止しています。";
 }
 function apiMessages(rows = messages.filter((m) => !(busy && busy.msg === m)), summary = "",

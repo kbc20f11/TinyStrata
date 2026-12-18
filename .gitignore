@@ -417,6 +417,8 @@ CMakeFiles/
 !/tests/test_batch_slot_release.py
 !/tests/test_vision_startup_resilience.py
 !/tests/test_vision_memory.py
+!/tests/test_intel_vision_memory.py
+!/tests/test_intel_memory_errors.py
 !/benchmark/results/upstream-refresh-20261111.json
 !/tests/test_model_switch_vision_resilience.py
 !/tests/test_model_context_control.py

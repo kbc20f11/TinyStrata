@@ -135,7 +135,8 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
                               requested_context=args.context)
     from serve.tokenizer import Tokenizer, extract
     from serve.frontend import ChatTemplate
-    from serve.server import Service, StrataEngine, Vision, vision_config, vision_env, serve
+    from serve.server import (Service, StrataEngine, Vision, bind_image_policy, image_contract_ready,
+                              vision_config, vision_env, serve)
     from serve.tinyconfig import migrate_generation_settings
     work = args.work_dir.resolve()
     tokenizer_path = work / "tokenizer"
@@ -196,19 +197,23 @@ def main(argv=None, *, stop_event: threading.Event | None = None) -> int:
             signal.signal(event, lambda *_: stopping.set())
     try:
         if args.vision_mode != "no":
-            vision = Vision(vision_config(generation, env), env=vision_env(generation, env),
+            vision = Vision(vision_config(generation, env), env=vision_env(generation, env), model_cfg=generation,
                             log=open(work / "vision.log", "a", encoding="utf-8"))
             template = ChatTemplate(tokenizer_path / "chat_template.jinja",
                                     clover_vision=arch == "clover_moe")
         engine = StrataEngine(str(args.exe.resolve()), native_args,
-                             cwd=str(root), log=str(work / "native.log"), env=env)
-        if vision is not None and engine.info.get("vision") != 1:
-            raise RuntimeError("The Intel engine did not enable its image input contract")
+                             cwd=str(root), log=str(work / "native.log"), env=env, lazy=vision is not None)
+        if vision is not None:
+            bind_image_policy(engine, generation, vision)
+            engine.restart(tries=1)
+            if not image_contract_ready(engine):
+                raise RuntimeError("The Intel engine did not enable its image input contract")
         service = Service(engine, tokenizer, template, model_name=selected, vision=vision,
             sampling_defaults=migrate_generation_settings(generation)[0]["sampling"], generation_defaults=generation)
         service.backend = "sycl"
         httpd = serve(service, "127.0.0.1", args.port)
-        print(f"Intel API: http://127.0.0.1:{args.port} ({args.kv_type} KV, MTP={args.mtp}, vision={args.vision_mode})", flush=True)
+        mode = "paused (low memory)" if service.vision_paused_reason else args.vision_mode
+        print(f"Intel API: http://127.0.0.1:{args.port} ({args.kv_type} KV, MTP={args.mtp}, vision={mode})", flush=True)
         stopping.wait()
     finally:
         if httpd is not None:

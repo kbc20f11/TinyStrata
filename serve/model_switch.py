@@ -939,7 +939,7 @@ class ModelSwitcher:
             except (RuntimeError, OSError) as error:
                 bundle.vision.startup_error = str(error)
                 if require_vision and not (getattr(bundle.engine, '_gpu_encoder', None) is not None
-                                           and self.api.gpu_memory_shortage(str(error))):
+                                           and self.api.image_memory_shortage(bundle.engine, str(error))):
                     raise
                 print(f'[tinystrata] images are unavailable: {error}; continuing with text only', flush=True)
             else:
@@ -949,7 +949,7 @@ class ModelSwitcher:
         if bundle.fresh.intel_gemma_mtp:
             from serve.intel_gemma_mtp import validate_actual
             validate_actual(bundle.engine.info, bundle.fresh.intel_gemma_mtp_resolved)
-        if bundle.vision is not None and bundle.engine.info.get('vision') != 1:
+        if bundle.vision is not None and not self.api.image_contract_ready(bundle.engine):
             raise ValueError('the selected engine does not support image embeddings')
         if require_vision and not bundle.fresh.vision_available() and not bundle.fresh.vision_paused_reason:
             raise ValueError(bundle.fresh.vision_off_reason())

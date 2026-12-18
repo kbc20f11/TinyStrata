@@ -154,6 +154,10 @@ async function pausedVisionControls(){
  ok(images.disabled&&!images.checked&&!element('s-images-toggle').hidden,'paused vision remains visible but disabled');
  ok(!note.hidden&&note.textContent.includes('VRAM不足')&&images.getAttribute('aria-describedby')===note.id,
     'the low-memory reason is visible even when only the pause reason changed');
+ ctx.health.backend='sycl';t.controls();
+ ok(note.textContent.includes('Free up memory')&&note.textContent.includes('reload the model')&&images.disabled,
+    'shared memory recovery instructions are visible for Intel');
+ delete ctx.health.backend;
  images.checked=true;await images.onchange();
  ok(!images.checked&&f.calls.length===0,'a disabled image toggle never writes model settings');
  const img={url:'data:image/png;base64,AAAA',kind:'image'};

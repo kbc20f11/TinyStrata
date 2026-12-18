@@ -92,7 +92,7 @@ class ImageLoadPolicy(unittest.TestCase):
     def process(reply):
         failed = reply.startswith("ERR ")
         output = reply + "\n" if failed else f"INFO {reply}\nREADY 65536 stop\n"
-        proc = mock.Mock(stdout=StringIO(output), stdin=StringIO(), pid=-1, returncode=int(failed))
+        proc = mock.Mock(stdout=StringIO(output), stdin=StringIO(), stderr=StringIO(), pid=-1, returncode=int(failed))
         proc.poll.return_value = proc.wait.return_value = proc.returncode
         return proc
 
@@ -165,8 +165,96 @@ class ImageLoadPolicy(unittest.TestCase):
                 self.assertFalse(self.encoder.alive())
                 self.assertEqual(engine.vision_paused_reason, "low_vram")
 
+    def test_intel_preflight_omits_only_the_switch_until_reload(self):
+        cfg = dict(backend="sycl", arch="clover_moe", vision_mode="gpu")
+        args = ["--model", "clover.gguf", "--vision", "--chunk", "512", "--device", "0"]
+        engine = self.engine(cfg["arch"], "sycl", args)
+        with mock.patch("serve.intel_vision_memory.should_pause", side_effect=[True, False]) as check, \
+                mock.patch.object(server.Vision, "_start") as image_start:
+            encoder = server.Vision(dict(exe="vision", mmproj="a", model="b", gpu=True, backend="sycl"),
+                                    model_cfg=cfg)
+            self.addCleanup(encoder.shutdown)
+            server.bind_image_policy(engine, cfg, encoder)
+            self.start.side_effect = [self.process("vision=0"), self.process("vision=1")]
+            engine.restart()
+            image_start.assert_not_called()
+            self.assertEqual(engine.vision_paused_reason, "low_vram")
+            self.assertTrue(server.image_contract_ready(engine))
+            self.assertEqual(self.start.call_args.args[1][2:], args[:2] + args[3:])
+            self.assertEqual(engine.spawn[1], args)
+            engine.unload()
+            self.assertFalse(server.image_contract_ready(engine))
+            encoder.restart()
+            engine.restart()
+            self.assertEqual(check.call_count, 2)
+            image_start.assert_called_once()
+            self.assertEqual(self.start.call_args.args[1][2:], args)
+            self.assertIsNone(engine.vision_paused_reason)
+            self.assertTrue(server.image_contract_ready(engine))
+
+    def test_intel_stderr_only_refusal_releases_encoder_before_retry(self):
+        args = ["--vision", "--device", "0", "--mtp", "1"]
+        engine = self.engine("qwen4exp", "sycl", args)
+        first = self.process("ERR ")
+        first.stdout = StringIO("")
+        first.stderr = StringIO("strata serve: Qwen4 cannot fit all GPU Experts. Available: 12000 MiB")
+
+        def launch(name, argv, **kw):
+            if "--vision" in argv:
+                self.assertTrue(self.encoder.alive())
+                return first
+            self.assertFalse(self.encoder.alive())
+            self.assertEqual(argv[2:], args[1:])
+            return self.process("vision=0 mtp=1")
+
+        self.start.side_effect = launch
+        engine.restart()
+        self.assertEqual(self.start.call_count, 2)
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+        self.assertEqual(engine.spawn[1], args)
+        self.assertEqual(engine.info["mtp"], 1)
+
+    def test_intel_memory_retry_stops_on_second_failure(self):
+        engine = self.engine("gemma4", "sycl", ["--vision", "--device", "0"])
+        self.start.side_effect = [self.process("ERR Intel activation/state allocation refused"),
+                                  self.process("ERR invalid weights")]
+        with self.assertRaisesRegex(server.EngineDied, "invalid weights"):
+            engine.restart()
+        self.assertEqual(self.start.call_count, 2)
+        self.assertFalse(self.encoder.alive())
+        self.assertIn("--vision", engine.spawn[1])
+
+    def test_intel_encoder_failure_is_scoped_to_this_start(self):
+        engine = self.engine("qwen35moe", "sycl", ["--vision", "--device", "0"])
+        error = "ggml_backend_sycl_buffer_type_alloc_buffer: can't allocate 900000000 Bytes of memory on device"
+        self.encoder.startup_error = server.vision_start_error("", intel=True, stderr_tail=lambda: error)
+        self.start.side_effect = [self.process("vision=0")]
+        engine.restart()
+        self.assertEqual(self.start.call_count, 1)
+        self.assertNotIn("--vision", self.start.call_args.args[1])
+        self.assertEqual(self.encoder.startup_error, "")
+        self.assertFalse(self.encoder.alive())
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+
+    def test_intel_switch_accepts_only_an_intentional_text_only_launch(self):
+        switcher = SimpleNamespace(svc=mock.Mock(), api=server, _set_phase=mock.Mock())
+        engine = self.engine("gemma4", "sycl", ["--vision", "--device", "0"])
+        fresh = SimpleNamespace(intel_gemma_mtp=False, vision_available=lambda: False,
+                                vision_paused_reason="low_vram")
+        bundle = SimpleNamespace(vision=self.encoder, engine=engine, fresh=fresh)
+        self.start.side_effect = [self.process("vision=0"), self.process("vision=0")]
+        with mock.patch.object(self.encoder, "restart", side_effect=RuntimeError("UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY")):
+            ModelSwitcher._activate(switcher, bundle, require_vision=True)
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+        self.encoder.can_start = True
+        with self.assertRaisesRegex(ValueError, "does not support image embeddings"):
+            ModelSwitcher._activate(switcher, bundle, require_vision=True)
+        self.assertIsNone(engine.vision_paused_reason)
+
     def test_non_gpu_modes_and_unrelated_errors_do_not_change_image_policy(self):
         for backend, mode, error in (("sycl", "gpu", "GPU out of memory"), ("cuda", "cpu", "GPU out of memory"),
+                                     ("sycl", "cpu", "Intel activation/state allocation refused"),
+                                     ("sycl", "gpu", "invalid projector for Intel GPU"),
                                      ("hip", "no", "GPU out of memory"), ("cuda", "gpu", "host out of memory"),
                                      ("hip", "gpu", "missing weights"), ("cuda", "gpu", "CUDA driver failure")):
             with self.subTest(backend=backend, mode=mode, error=error):
@@ -300,7 +388,8 @@ class ModelSwitchVisionResilience(unittest.TestCase):
                            model_name=OLD, vision=self.old_vision)
         self.svc.downloads = Download()
         api = SimpleNamespace(responses_api=SimpleNamespace(_kept_prompt_tools=(None, None)),
-                              gpu_memory_shortage=server.gpu_memory_shortage)
+                              image_memory_shortage=server.image_memory_shortage,
+                              image_contract_ready=server.image_contract_ready)
         with mock.patch("serve.model_switch.ModelProfiles", return_value=self.profiles):
             self.control = ModelSwitcher(self.svc, self.profiles.get(OLD).config,
                                          self.profiles.get(OLD).path, api)
