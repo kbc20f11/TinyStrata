@@ -41,6 +41,36 @@ for(const target of [{},inside('.think'),inside('.tool-call')]){
  s.clientHeight-=120;resize(s);
  bottom('a taller composer keeps the footer visible');
 }
+for(const target of [inside('.think'),inside('.tool-call'),inside('.st-code')]){
+ const {s,chat,events,resize,bottom}=fixture();
+ for(const key of ['Control','+','=','-','0']){
+  events.keydown({target,ctrlKey:true,key});
+  if(key==='Control')events.wheel({target,ctrlKey:true,deltaY:-100});
+  s.scrollHeight+=650;events.scroll();resize(chat);
+  bottom('zoom shortcuts over a focused disclosure must not release the tail');
+ }
+}
+for(const reading of [false,true]){
+ const {s,chat,events,resize,bottom}=fixture();
+ // The WebView reported the end of the previous layout even though the
+ // transcript and its final controls extended 386 CSS pixels below it.
+ if(reading){events.wheel({target:s,deltaY:-100});s.scrollTop-=100;events.scroll();}
+ const top=s.scrollTop,actual=s.scrollHeight+386;
+ Object.defineProperty(chat,'offsetHeight',{get:()=>actual});
+ let layouts=0;
+ s.style={overflowY:''};
+ Object.defineProperty(s,'offsetHeight',{get(){
+  if(s.style.overflowY==='hidden'){layouts++;s.scrollHeight=actual;}
+  return s.clientHeight;
+ }});
+ resize(chat);
+ assert.equal(s.scrollHeight,actual,'the full answer must be reachable with the wheel');
+ assert.equal(s.style.overflowY,'','restore scrolling after remeasuring');
+ if(reading)assert.equal(s.scrollTop,top,'repairing the range preserves the reading position');
+ else bottom('the stats and actions must be visible when following');
+ resize(s);resize(chat);
+ assert.equal(layouts,1,'do not force layout again for normal updates');
+}
 {
  const {s,chat,events,resize,bottom}=fixture();
  s.scrollHeight+=720;events.scroll();resize(chat);

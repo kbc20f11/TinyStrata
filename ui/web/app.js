@@ -3020,6 +3020,16 @@ function scrollDown(force) {
     const layout = new ResizeObserver(() => {
       if (!s.clientHeight) return;
       width = s.clientWidth; height = s.clientHeight; chatHeight = chat.offsetHeight;
+      // WebView2 can retain the old scroll range after a thought collapses.
+      // Rebuild it only on a real mismatch. A second scrollTop write alone
+      // leaves the mouse wheel clamped to the old end of the transcript.
+      if (chatHeight > s.scrollHeight + 1) {
+        const top = s.scrollTop;
+        s.style.overflowY = "hidden";
+        void s.offsetHeight;
+        s.style.overflowY = "";
+        s.scrollTop = top;
+      }
       if (stickToBottom && !readingToolOutput) scrollDown();
     });
     layout.observe(s);
@@ -3037,6 +3047,8 @@ function scrollDown(force) {
   s.addEventListener("touchmove", inspect, {passive: true});
   s.addEventListener("pointerdown", inspect, {passive: true});
   s.addEventListener("keydown", (e) => {
+    if (e.key === "Control" || e.key === "Meta" ||
+        (e.ctrlKey || e.metaKey) && ["+", "=", "-", "0"].includes(e.key)) return;
     inspect(e);
     if (["PageUp", "ArrowUp", "Home"].includes(e.key) && e.target === s && s.scrollTop > 0) stickToBottom = false;
   });
