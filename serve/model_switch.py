@@ -887,7 +887,7 @@ class ModelSwitcher:
                 vision_config = api.vision_config(cfg, native_env)
                 vision = api.Vision(vision_config,
                                     log=open(cfg['log'], 'a', encoding='utf-8') if cfg.get('log') else None,
-                                    env=api.vision_env(cfg, native_env), lazy=True)
+                                    env=api.vision_env(cfg, native_env), lazy=True, model_cfg=cfg)
             fresh = api.Service(engine, tok, template, model_name=api.default_model_name(cfg),
                                 vision=vision, sampling_defaults=api.sampling_defaults_from_config(cfg),
                                 fit_max_tokens=cfg.get('fit_max_tokens') is True, generation_defaults=cfg)

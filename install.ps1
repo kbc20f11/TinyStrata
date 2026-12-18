@@ -1778,7 +1778,9 @@ finally:c.close()
 function Test-TinyStrataInferenceReady {
     param($Health, $Configuration)
     $requireImages = -not ($Configuration -and ($Configuration.vision_mode -eq 'no' -or $Configuration.arch -eq 'lfm2moe'))
-    return [bool]($Health.loaded -and (-not $requireImages -or $Health.images))
+    # Re-downloading the model cannot fix a temporary VRAM shortage.
+    return [bool]($Health.loaded -and (-not $requireImages -or $Health.images -or
+        ($Health.PSObject.Properties['vision_paused_reason'] -and $Health.vision_paused_reason -ceq 'low_vram')))
 }
 
 function Get-TinyStrataModelFamily {

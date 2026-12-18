@@ -341,6 +341,16 @@ foreach ($mode in @('gpu', 'cpu')) {
     Assert-Entrypoint (-not (Test-TinyStrataInferenceReady ([pscustomobject]@{ loaded = $true; images = $false }) $configuration)) 'Clover image mode requires image readiness'
     Assert-Entrypoint (Test-TinyStrataInferenceReady ([pscustomobject]@{ loaded = $true; images = $true }) $configuration) 'Clover image mode becomes ready with encoder'
 }
+foreach ($arch in @('qwen35moe', 'qwen4exp', 'clover_moe', 'gemma4', 'inkling2_loop')) {
+    $configuration = [pscustomobject]@{ arch = $arch; vision_mode = 'gpu' }
+    $paused = [pscustomobject]@{ loaded = $true; images = $false; vision_paused_reason = 'low_vram' }
+    Assert-Entrypoint (Test-TinyStrataInferenceReady $paused $configuration) "$arch with low VRAM is ready for text without re-downloading"
+    $paused.loaded = $false
+    Assert-Entrypoint (-not (Test-TinyStrataInferenceReady $paused $configuration)) "$arch still requires a loaded engine when images are paused"
+    $paused.loaded = $true
+    $paused.vision_paused_reason = 'encoder_failed'
+    Assert-Entrypoint (-not (Test-TinyStrataInferenceReady $paused $configuration)) "$arch image failures are not low VRAM pauses"
+}
 foreach ($arch in @('clover_moe', 'lfm2moe')) {
     Assert-Entrypoint (Test-TinyStrataInferenceReady ([pscustomobject]@{ loaded = $true; images = $false }) ([pscustomobject]@{ arch = $arch; vision_mode = 'no' })) 'explicit text-only mode remains ready without encoder'
 }

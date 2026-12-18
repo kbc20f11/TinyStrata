@@ -4,7 +4,7 @@ Run with an isolated, prepared CUDA/HIP config and limited free VRAM:
     python tests/qwen4-mtp-fallback.py PATH/TO/config-qwen4.json
 
 Requires managed MTP1 and GPU vision. No memory is reserved by this test.
-It fails if the native memory check did not actually disable the drafter.
+Checks both the pre-load image pause and the native drafter fallback.
 """
 import argparse
 import json
@@ -18,7 +18,7 @@ import run as bench
 from serve import qwen4_runtime as qwen4
 
 
-def check_start(service, log, context, offset):
+def check_start(service, log, context, offset, stdout_offset=0):
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if service.process.poll() is not None:
@@ -34,13 +34,17 @@ def check_start(service, log, context, offset):
         raise TimeoutError("The low-VRAM start did not complete")
     engine = service.json("/metrics")["engine"]
     startup = log.read_bytes()[offset:]
+    output = (service.folder / "api.stdout.log").read_bytes()[stdout_offset:]
+    skipped = b"vision preflight:" in output
+    expected_starts = 1 if skipped else 2
+    if skipped and b"tinystrata-vision: model files loaded" in startup:
+        raise RuntimeError("The image encoder was loaded despite the preflight pause")
     if (engine["max_context"] != context or engine["mtp"] not in (0, 1) or
-            engine["images"] or engine["kv"] != "int8" or health.get("vision_paused_reason") != "low_vram" or
-            b"this start runs without the draft layer" not in startup):
+            engine["images"] or engine["kv"] != "int8" or health.get("vision_paused_reason") != "low_vram"):
         raise RuntimeError(f"Expected {context} tokens and a low-VRAM image pause")
-    if (engine["mtp"] == 0) != (startup.count(b"this start runs without the draft layer") == 2):
-        raise RuntimeError("The retry must keep MTP unless there is still insufficient VRAM")
-    print(f"{context}: images paused, effective MTP {engine['mtp']}")
+    if startup.count(b"this start runs without the draft layer") != expected_starts - engine["mtp"]:
+        raise RuntimeError("Keep MTP unless the native memory check disabled it")
+    print(f"{context}: images paused, effective MTP {engine['mtp']}, preflight={skipped}")
     # A single token reaches the draft-cache update even without a speculative step.
     # Repeat on the same engine to also exercise conversation reuse.
     for _ in range(5):
@@ -50,20 +54,21 @@ def check_start(service, log, context, offset):
         })
         if result["usage"]["completion_tokens"] != 1 or result["choices"][0]["finish_reason"] != "length":
             raise RuntimeError("Expected one token and a length stop")
-    if log.read_bytes()[offset:].count(b"engine started:") != 2:
-        raise RuntimeError("Expected one retry at load time and no restart on the five requests")
+    if log.read_bytes()[offset:].count(b"engine started:") != expected_starts:
+        raise RuntimeError(f"Expected {expected_starts} starts and no restart on the five requests")
 
 
 def check(service, log):
     check_start(service, log, 65536, 0)
     offset = log.stat().st_size
+    stdout_offset = (service.folder / "api.stdout.log").stat().st_size
     service.json("/v1/model/context", {"model": qwen4.MODEL, "max_context": 131072})
     deadline = time.monotonic() + 120
     while service.json("/v1/model/context")["operation"]["switching"]:
         if time.monotonic() >= deadline:
             raise TimeoutError("Context reload did not complete")
         time.sleep(.2)
-    check_start(service, log, 131072, offset)
+    check_start(service, log, 131072, offset, stdout_offset)
 
 
 def main():

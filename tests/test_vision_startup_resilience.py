@@ -133,6 +133,8 @@ class ReadyProtocol(unittest.TestCase):
             log_path = Path(directory) / "image.log"
             log_path.write_text("stale prior failure\n", encoding="utf-8")
             with log_path.open("a+", encoding="utf-8") as log:
+                with log_path.open("a", encoding="utf-8") as text_engine:
+                    text_engine.write("text-only engine started: previous session\n")
                 worker = object.__new__(api.Vision)
                 worker.dir = Path(directory)
                 worker.spawn = ([], log, None)
@@ -148,6 +150,8 @@ class ReadyProtocol(unittest.TestCase):
                         worker._start()
                 self.assertIn("driver banner", str(caught.exception))
                 self.assertIn("current reason", str(caught.exception))
+                self.assertIn("text-only engine started: previous session", log_path.read_text(encoding="utf-8"))
+                self.assertNotIn("previous session", str(caught.exception))
                 self.assertNotIn("stale prior failure", str(caught.exception))
                 self.assertIn("7", str(caught.exception))
                 self.assertIsNone(worker.proc)

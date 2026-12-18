@@ -178,7 +178,60 @@ class ImageLoadPolicy(unittest.TestCase):
                 if self.encoder:
                     self.assertTrue(self.encoder.alive())
 
+    def test_preflight_skips_encoder_and_recovers_on_the_next_load(self):
+        for backend in ("cuda", "hip"):
+            for arch in ("qwen4exp", "qwen35moe", "gemma4", "clover_moe"):
+                cfg = dict(arch=arch, backend=backend, args=[], model_source="managed")
+                engine = self.engine(arch, backend, ["--vision"])
+                with self.subTest(arch=arch, backend=backend), \
+                        mock.patch.object(server.vision_memory, "free_vram_mib", side_effect=[2900, 10000]), \
+                        mock.patch.object(server.Vision, "_start") as image_start:
+                    encoder = server.Vision(dict(exe="vision", mmproj="a", model="b", gpu=True), model_cfg=cfg)
+                    self.addCleanup(encoder.shutdown)
+                    server.bind_image_policy(engine, cfg, encoder)
+                    self.start.reset_mock()
+                    self.start.side_effect = [self.process("vision=1"), self.process("vision=1")]
+                    engine.restart(tries=1)
+                    image_start.assert_not_called()
+                    self.assertEqual(engine.vision_paused_reason, "low_vram")
+                    self.assertEqual(self.start.call_count, 1)
+                    engine.unload()
+                    encoder.restart()
+                    engine.restart(tries=1)
+                    image_start.assert_called_once()
+                    self.assertEqual(self.start.call_count, 2)
+                    self.assertIsNone(engine.vision_paused_reason)
+
+    def test_tight_clover_load_only_shrinks_automatic_chunks_for_this_start(self):
+        for chunk, expected in (("auto", "256"), ("1024", "1024")):
+            args = ["--chunk", chunk, "--vision"]
+            engine = self.engine("clover_moe", "cuda", args)
+            self.encoder.preflight_pause = server.vision_memory.ImagePause(auto_chunk=256)
+            self.start.side_effect = [self.process("vision=1"), self.process("vision=1")]
+            self.start.reset_mock()
+            engine.restart(tries=1)
+            self.assertEqual(self.start.call_args.args[1][2:], ["--chunk", expected, "--vision"])
+            self.assertEqual(engine.spawn[1], args)
+            engine.unload()
+            self.encoder.preflight_pause = None
+            engine.restart(tries=1)
+            self.assertEqual(self.start.call_args.args[1][2:], args)
+
+    def test_inkling_preflight_preserves_projector_and_respects_transient_retry(self):
+        args = ["--vision", "projector.gguf", "--max-context", "65536"]
+        engine = self.engine("inkling2_loop", "hip", args)
+        engine.RESTART_RETRY_S = 0
+        self.start.side_effect = [self.process("ERR transient"), self.process("images=0"), self.process("images=1")]
+        with mock.patch.object(server.vision_memory, "free_vram_mib", side_effect=[2500, 2500, 8192]):
+            engine.restart(tries=2)
+            self.assertEqual(engine.vision_paused_reason, "low_vram")
+            engine.unload()
+            engine.restart(tries=1)
+        self.assertIsNone(engine.vision_paused_reason)
+        self.assertEqual([call.args[1][2:] for call in self.start.call_args_list], [args[2:], args[2:], args])
+
     def test_inkling_drops_only_the_projector_for_this_load(self):
+        self.enterContext(mock.patch.object(server.vision_memory, "free_vram_mib", return_value=None))
         args = ["--vision", "projector.gguf", "--max-context", "65536"]
         engine = self.engine("inkling2_loop", "cuda", args)
         self.start.side_effect = [self.process("ERR CUDA out of memory"), self.process("images=0"),

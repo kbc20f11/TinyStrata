@@ -63,6 +63,7 @@ from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve import PRODUCT_VERSION, USER_AGENT, config  # noqa: E402
 from serve.stdio import print_diagnostic
 from serve import inkling_vision  # noqa: E402
+from serve import vision_memory  # noqa: E402
 from serve.tinyconfig import clover_vision_enabled, single_gpu_index  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
 from serve.winjob import start_contained  # noqa: E402
@@ -1004,6 +1005,7 @@ def bind_image_policy(engine, cfg, vision):
     discrete = cfg.get("backend", "cuda") in ("cuda", "hip")
     engine._gpu_encoder = vision if discrete and getattr(vision, "gpu", False) else None
     engine._native_images = discrete and engine._tinystrata_inkling_vision
+    engine._native_image_cfg = cfg if engine._native_images else None
 
 
 class StrataEngine:
@@ -1384,14 +1386,23 @@ class StrataEngine:
         self.vision_paused_reason = None
 
     def _start_with_image_policy(self):
-        """If GPU vision prevents a text load or costs Qwen4 its drafter, retry once without the encoder."""
+        """Prefer one load. Retain one text-only retry for uncertain or changing VRAM."""
         self.vision_paused_reason = None
+        self._vision_skipped_before_load = False
         encoder = self._gpu_encoder
         if encoder is None and not self._native_images:
             self.__init__(*self.spawn)
             return
 
         args = self.spawn[1]
+        pause = getattr(encoder, "preflight_pause", None)
+        if self._native_images and "--vision" in args:
+            pause = vision_memory.preflight(self._native_image_cfg)
+        if pause is not None:
+            self._vision_skipped_before_load = True
+            self.vision_paused_reason = "low_vram"
+            self._start_text_only(pause.auto_chunk)
+            return
         if encoder is not None and encoder.startup_error:
             if gpu_memory_shortage(encoder.startup_error):
                 encoder.unload()  # A timed-out child may still be holding its allocations.
@@ -1418,14 +1429,24 @@ class StrataEngine:
             encoder.unload()
         self.vision_paused_reason = "low_vram"
         print("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。", flush=True)
+        self._start_text_only()
+
+    def _start_text_only(self, auto_chunk=None):
         # Inkling loads its projector inside the engine. Other models use a
         # separate process and retain their ability to accept image embeddings.
         original = self.spawn
         try:
             retry = list(original)
+            args = original[1]
             if self._native_images:
                 index = args.index("--vision")
                 retry[1] = args[:index] + args[index + 2:]
+            elif auto_chunk is not None:
+                retry[1] = list(args)
+                if "--chunk" not in args:
+                    retry[1].extend(["--chunk", str(auto_chunk)])
+                elif args[args.index("--chunk") + 1] == "auto":
+                    retry[1][args.index("--chunk") + 1] = str(auto_chunk)
             self.__init__(*retry)
         finally:
             self.spawn = original
@@ -1482,9 +1503,12 @@ class StrataEngine:
                     break
                 except EngineStuck:
                     raise  # Keep the still-running child's handle and do not start a second engine.
-                except RuntimeError:
-                    if self.vision_paused_reason:
-                        raise  # Already tried the lower-memory configuration.
+                except RuntimeError as exc:
+                    # Preflight made only one attempt. Preserve the normal retry
+                    # for transient non-allocation failures (e.g. after switching).
+                    if self.vision_paused_reason and (not self._vision_skipped_before_load
+                                                      or gpu_memory_shortage(str(exc))):
+                        raise
                     if self.proc is not None:
                         try:
                             self.proc.wait(timeout=60)
@@ -2650,10 +2674,13 @@ class Vision:
                 pass
         return Path(tempfile.mkdtemp(prefix="strata-vision-"))
 
-    def __init__(self, cfg: dict, log=None, env: dict | None = None, lazy: bool = False):
+    def __init__(self, cfg: dict, log=None, env: dict | None = None, lazy: bool = False,
+                 *, model_cfg: dict | None = None):
         absolute = lambda p: os.path.abspath(p) if os.path.dirname(str(p)) else p   # the encoder runs in its own dir (#480)  # noqa: E731
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
         self.gpu = bool(cfg.get("gpu"))
+        self.model_cfg = model_cfg
+        self.preflight_pause = None
         self.backend = cfg.get("backend")
         self.input_protocol = cfg.get("input_protocol", "enc")
         self.count_dimensions_enabled = self.backend == "sycl" and cfg.get("count_dimensions") is True
@@ -2695,6 +2722,11 @@ class Vision:
             if name:
                 log.flush()
                 log_start = os.path.getsize(name)
+                # A paused encoder can retain this handle across a complete
+                # text-only session. Windows children inherit its old offset,
+                # not Python's append semantics, so preserve that session's log.
+                if os.name == "nt" and log.seekable():
+                    log.seek(0, os.SEEK_END)
         except (OSError, ValueError):
             pass
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
@@ -2961,9 +2993,13 @@ class Vision:
 
     def restart(self):
         """Start the encoder again after an unload (or if it died); the cache of encoded images is kept."""
+        self.preflight_pause = None
         try:
             self.close()
-            self._start()
+            if self.gpu and self.model_cfg:
+                self.preflight_pause = vision_memory.preflight(self.model_cfg)
+            if self.preflight_pause is None:
+                self._start()
         except (RuntimeError, OSError) as error:
             self.startup_error = str(error)
             raise
@@ -7926,7 +7962,8 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                             cfg.clear()
                             cfg.update(updated)
                     return
-                if cfg.get("vision_mode") != "no" and svc.vision_available():
+                if cfg.get("vision_mode") != "no" and (svc.vision_available() or
+                        (svc.vision_paused_reason == "low_vram" and svc.loaded())):
                     return
             else:
                 raise ValueError(f'the downloaded model is verified; restart run.py --model "{path}" '
@@ -7989,7 +8026,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
         candidate.silence_s = engine_silence_s(updated)
         image_candidate = (Vision(vision_config(updated, env),
                                   log=open(updated["log"], "a", encoding="utf-8") if updated.get("log") else None,
-                                  env=vision_env(updated, env), lazy=True)
+                                  env=vision_env(updated, env), lazy=True, model_cfg=updated)
                            if updated.get("vision") else None)
         bind_image_policy(candidate, updated, image_candidate)
         if getattr(svc, "telemetry", None) is not None and hasattr(candidate, "gpu_busy"):
@@ -8326,7 +8363,7 @@ def main() -> int:
                   "vision encoder unloaded; it starts with the model ...", flush=True)
             vcfg = vision_config(cfg, env)
             vision = Vision(vcfg, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None,
-                            env=vision_env(cfg, env), lazy=lazy)
+                            env=vision_env(cfg, env), lazy=lazy, model_cfg=cfg)
         print("model unloaded; the first request loads it ..." if lazy else
               "loading the model (the first start takes a minute or two) ...", flush=True)
         warn_budget_over_ram(engine_args(cfg) if "args" in cfg else [])      # #1080
