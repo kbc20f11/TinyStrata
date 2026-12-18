@@ -1281,6 +1281,10 @@ public:
             // Account for resident vision weights before fitting KV and Experts to the device.
             std::string vision_error;
             if (!load_vision_gpu(opts.vision_path, vision_error)) {
+                if (vision_device_oom(vision_error)) {
+                    err = "GPU out of memory loading Inkling vision: " + vision_error;
+                    return false;
+                }
                 std::fprintf(stderr, "[inkling2-vision] HIP startup fell back to CPU: %s\n", vision_error.c_str());
             }
         }
@@ -3001,7 +3005,8 @@ public:
         if (!vision_gpu_enabled_) return false;
         const auto started = std::chrono::steady_clock::now();
         if (!encode_image_gpu(img, out_embeds, err)) {
-            std::fprintf(stderr, "[inkling2-vision] HIP encode fell back to CPU: %s\n", err.c_str());
+            if (!vision_device_oom(err))
+                std::fprintf(stderr, "[inkling2-vision] HIP encode fell back to CPU: %s\n", err.c_str());
             return false;
         }
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

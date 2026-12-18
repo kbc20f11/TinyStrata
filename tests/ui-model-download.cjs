@@ -134,6 +134,40 @@ function assertExternalSelection(f,model,label){
  ok(!rows.get(IDS[3]).remove.disabled&&rows.get(IDS[3]).status.textContent==='Downloaded',label+': old Clover is eligible and no longer in use');
  ok(posts(f,'v1/model/switch').length===0,label+': synchronization never posts a model switch');
 }
+async function pausedVisionControls(){
+ const f=externalSwitchFixture(),{ctx,element,t}=f;
+ const model=ctx.health.model;
+ const images=element('s-images'),note=element('s-images-note');
+ Object.assign(ctx.health,{images:false,vision_supported:true,vision_enabled:false});
+ let paused=true;
+ ctx.modelControl=async path=>{
+  assert.equal(path,'v1/models');
+  const data=catalogSnapshot(f,model);
+  data.find(row=>row.active).vision={supported:true,enabled:!paused,paused_reason:paused?'low_vram':null};
+  return {data};
+ };
+ ctx.fetch=async()=>({ok:true,json:async()=>({status:'ok',model,images:!paused,vision_supported:true,
+  vision_enabled:!paused,vision_paused_reason:paused?'low_vram':null})});
+ t.controls();
+ ok(!images.disabled&&note.hidden,'manual image OFF can still be reversed');
+ await t.refresh();
+ ok(images.disabled&&!images.checked&&!element('s-images-toggle').hidden,'paused vision remains visible but disabled');
+ ok(!note.hidden&&note.textContent.includes('VRAM不足')&&images.getAttribute('aria-describedby')===note.id,
+    'the low-memory reason is visible even when only the pause reason changed');
+ images.checked=true;await images.onchange();
+ ok(!images.checked&&f.calls.length===0,'a disabled image toggle never writes model settings');
+ const img={url:'data:image/png;base64,AAAA',kind:'image'};
+ ctx.messages.push({role:'assistant',tools:[{vision:true,images:[img]}]});
+ ctx.attachments.push(img);t.controls();
+ ok(note.textContent.includes('履歴の画像は送信しません')&&note.textContent.includes('添付画像を外し'),
+    'history and draft handling are disclosed');
+ ok(element('send-btn').disabled&&!ctx.canUseModelImages([],ctx.attachments)&&ctx.attachments[0]===img,
+    'image draft is retained but cannot be submitted');
+ ctx.attachments.pop();t.controls();
+ ok(!element('send-btn').disabled&&!element('input').disabled&&ctx.canUseModelImages(),'text chat can continue');
+ paused=false;await t.refresh();
+ ok(note.hidden&&images.checked&&!images.disabled&&ctx.canUseModelImages([],[img]),'same-model recovery restores image input');
+}
 async function externalSwitchRegressions(){
  let f=externalSwitchFixture();f.backend.model=IDS[1];await f.t.refresh();await drain();
  assertExternalSelection(f,IDS[1],'external API switch');
@@ -350,6 +384,7 @@ async function proofreadControls(){
 }
 (async()=>{
  await proofreadControls();
+ await pausedVisionControls();
  const html=fs.readFileSync(path.join(webDirectory,'index.html'),'utf8');
  ok(html.includes('id="tab-btn-models"')&&html.includes('id="view-models"'),'Models has an explicit tab and panel');
  ok(!html.includes('<option value="tiel-coder-35b-a3b">'),'composer no longer embeds uninstalled model options');

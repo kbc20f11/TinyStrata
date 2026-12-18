@@ -5,7 +5,9 @@ Run: python -m unittest discover -s tests -p test_vision_startup_resilience.py -
 """
 import base64
 from contextlib import redirect_stdout
+import http.client
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -25,6 +27,48 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReadyProtocol(unittest.TestCase):
+    def test_device_limits_reported_by_managed_model_engines(self):
+        for message in ("no VRAM for K cache (64 MiB more)", "global KV allocation in VRAM failed",
+                        "Inkling device KV does not fit in available VRAM",
+                        "not enough free VRAM for the 2x prefill staging buffers required by host experts",
+                        "the GPU has too little free VRAM for the prompt path",
+                        "the routed experts (3600 MiB) do not fit in VRAM"):
+            with self.subTest(message=message):
+                self.assertTrue(api.gpu_memory_shortage(message))
+
+    def test_inkling_image_outgrows_workspace_and_text_survives(self):
+        engine = api.StrataEngine("inkling", [], lazy=True)
+        engine.proc = SimpleNamespace(stdout=StringIO("ERR image: Inkling GPU out of memory\nT 77\n"))
+        engine.lines, engine.slot_q = api.queue.Queue(), []
+        engine._pump()
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+        self.assertIn("VRAM不足", engine.lines.get_nowait())
+        self.assertEqual(engine.lines.get_nowait(), "T 77\n")
+
+    def test_gpu_memory_errors_exclude_host_allocations_per_line(self):
+        for message in ("cudaMallocHost failed: out of memory",
+                        "CUDA failed to allocate pinned host memory: out of memory",
+                        "ggml_cuda_host_malloc: out of memory", "hipHostMalloc: out of memory"):
+            with self.subTest(message=message):
+                self.assertFalse(api.gpu_memory_shortage(message))
+                self.assertTrue(api.gpu_memory_shortage(message + "\ncudaMalloc failed: out of memory"))
+
+    def test_gpu_memory_diagnostic_retained_only_from_this_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vision.log"
+            path.write_bytes(b"cudaMalloc failed: out of memory\n" + b"cleanup\n" * 12)
+            with path.open("rb") as log:
+                report = api.vision_start_error("ERR cannot load", log)
+                self.assertTrue(api.gpu_memory_shortage(report))
+                self.assertNotIn("cudaMalloc", report)
+                report = api.vision_start_error("ERR cannot load", log, log_start=path.stat().st_size)
+                self.assertFalse(api.gpu_memory_shortage(report))
+
+    def test_nonfatal_cache_warnings_do_not_mask_unrelated_errors(self):
+        self.assertFalse(api.gpu_memory_shortage(
+            "strata generate: short of GPU memory: the cache (38 slots) is too small to lend\n"
+            "optional CUDA allocation ran out of memory\nmissing weights"))
+
     def child(self, body):
         proc = subprocess.Popen([sys.executable, "-u", "-c", body], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -477,6 +521,130 @@ class ServiceResilience(unittest.TestCase):
                 self.assertEqual(value["data"][0]["architecture"]["input_modalities"], ["text"])
             else:
                 self.assertFalse(value["modalities"]["vision"])
+
+
+class PausedVisionHTTP(unittest.TestCase):
+    """A loaded text engine can keep its GPU image worker deliberately stopped."""
+
+    def setUp(self):
+        self.events = []
+        tok = api.ByteTokenizer()
+        engine = RecoveringEngine(tok, self.events, loaded=True)
+        engine.vision_paused_reason = "low_vram"
+        self.cfg = {"arch": api.qwen4.ARCH, "backend": "cuda", "vision_mode": "gpu", "vision": {"gpu": True}}
+        self.svc = api.Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"),
+                               model_name=api.qwen4.MODEL, vision=FakeVision(self.events, fail=False),
+                               generation_defaults=self.cfg)
+        self.http = api.Server(("127.0.0.1", 0), api.make_handler(self.svc))
+        worker = api.threading.Thread(target=self.http.serve_forever, args=(.01,), daemon=True)
+        worker.start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(worker.join, 3)
+        self.addCleanup(self.http.shutdown)
+
+    def request(self, path, body=None, status=200):
+        conn = http.client.HTTPConnection(*self.http.server_address, timeout=5)
+        try:
+            if body is None:
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path, json.dumps({"model": self.svc.model, **body}),
+                             {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            data = response.read()
+            self.assertEqual(response.status, status, data[:500])
+            return json.loads(data)
+        finally:
+            conn.close()
+
+    def test_text_stays_available_without_retrying_or_persisting_the_pause(self):
+        health = self.request("/health")
+        self.assertTrue(health["loaded"])
+        self.assertFalse(health["images"])
+        self.assertEqual(health["vision_paused_reason"], "low_vram")
+        vision = self.request("/v1/status")["vision"]
+        self.assertTrue(vision["configured"])
+        self.assertFalse(vision["available"])
+        self.assertEqual(vision["paused_reason"], "low_vram")
+        self.assertEqual(self.request("/v1/models")["data"][0]["architecture"]["input_modalities"], ["text"])
+        self.assertFalse(self.request("/props")["modalities"]["vision"])
+        with mock.patch("serve.model_setup.save_settings") as save:
+            for turn in ("hello", "next question"):
+                answer = self.request("/v1/chat/completions", {"messages": [{"role": "user", "content": turn}],
+                                                                "reasoning_effort": "none"})
+                self.assertEqual(answer["choices"][0]["message"]["content"], "text remains available")
+            save.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.svc.vision.alive())
+        self.assertEqual(self.cfg["vision_mode"], "gpu")
+        self.assertTrue(self.cfg["vision"]["gpu"])
+
+    def test_subsequent_load_can_restore_the_configured_image_worker(self):
+        engine = self.svc.engine
+        self.request("/v1/unload", {})
+
+        def restart():
+            self.events.append("engine.restart")
+            engine.running = True
+            engine.vision_paused_reason = None
+
+        self.events.clear()
+        with mock.patch.object(engine, "restart", side_effect=restart):
+            self.request("/v1/load", {})
+        self.assertEqual(self.events, ["vision.restart", "engine.restart"])
+        health = self.request("/health")
+        self.assertTrue(health["images"])
+        self.assertIsNone(health.get("vision_paused_reason"))
+        self.assertEqual(self.request("/v1/models")["data"][0]["architecture"]["input_modalities"], ["text", "image"])
+
+    def test_images_are_rejected_before_sse_download_or_tool_image_substitution(self):
+        url = "https://example.invalid/image.png"
+        image = {"type": "image_url", "image_url": {"url": url}}
+        picture = {"role": "user", "content": [image]}
+        text = {"role": "user", "content": "What color is it?"}
+        history = [picture, {"role": "assistant", "content": "A ball."}, text]
+        call = {"role": "assistant", "tool_calls": [{"id": "read", "type": "function",
+                                                     "function": {"name": "read", "arguments": "{}"}}]}
+        tool = {"role": "tool", "tool_call_id": "read", "content": [image]}
+        anthropic = {"type": "image", "source": {"type": "url", "url": url}}
+        result = {"type": "tool_result", "tool_use_id": "read", "content": [anthropic]}
+        response_image = {"type": "input_image", "image_url": url}
+        with mock.patch.object(api.Vision, "download") as download:
+            for path, body in [
+                ("/v1/chat/completions", {"messages": [picture], "stream": True}),
+                ("/v1/chat/completions", {"messages": history}),
+                ("/v1/chat/completions", {"messages": [text, call, tool]}),
+                ("/v1/chat/token-count", {"messages": [picture]}),
+                ("/v1/messages", {"messages": [{"role": "user", "content": [anthropic]}], "max_tokens": 32}),
+                ("/v1/messages", {"messages": [text, {"role": "user", "content": [result]}], "max_tokens": 32}),
+                ("/v1/messages/count_tokens", {"messages": [{"role": "user", "content": [anthropic]}]}),
+                ("/v1/responses", {"input": [{"role": "user", "content": [response_image]}]}),
+                ("/v1/responses", {"input": [text, {"type": "function_call", "name": "read", "call_id": "read"},
+                                              {"type": "function_call_output", "call_id": "read", "output": [response_image]}]}),
+            ]:
+                with self.subTest(path=path, body=body):
+                    response = self.request(path, body, 400)
+                    self.assertIn("VRAM不足", response["error"]["message"])
+            download.assert_not_called()
+        self.assertEqual(self.svc.engine.last_prompt, [])
+        self.assertEqual(self.events, [])
+
+    def test_lazy_start_can_pause_vision_after_an_image_was_attached(self):
+        engine = self.svc.engine
+        engine.running = False
+        engine.vision_paused_reason = None
+
+        def restart():
+            engine.running = True
+            self.svc.vision.unload()
+            engine.vision_paused_reason = "low_vram"
+
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+        with mock.patch.object(engine, "restart", side_effect=restart):
+            result = self.request("/v1/chat/completions", {"messages": [{"role": "user", "content": [image]}]}, 400)
+        self.assertIn("VRAM不足", result["error"]["message"])
+        self.assertTrue(self.svc.loaded())
+        self.assertEqual(engine.last_prompt, [])
 
 
 class StartupGuards(unittest.TestCase):

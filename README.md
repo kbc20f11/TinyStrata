@@ -571,6 +571,10 @@ TinyStrata のチャット画面では、自動調整が標準で有効です。
 
 CUDA・HIP 版の Qwen と Clover では `run-api.bat --vision gpu` で GPU（新規構成の既定）、`--vision cpu` で CPU による画像処理を選べます。`--vision no` は画像を無効にし、`--vision-tokens N` は画像トークン数の上限（既定 4096）を指定します。選択は保存され、次回以降は省略しても維持されます。
 
+CUDA・HIP 版で GPU メモリが足りず画像処理と文章生成を同時に起動できない場合、画像機能を一時停止します。Qwen4 では、空き容量の不足で MTP が自動的に外れた場合も、画像用のメモリを解放して一度だけ読み込み直します。それでも MTP が収まらなければ、MTP なしで文章を生成します。CPU へ自動で切り替えることはありません。画像設定は保存したまま、次回のモデル読み込み時に再判定します。
+
+一時停止中はチャット欄に理由が表示され、画像を添付できません。過去の画像は履歴に残り、モデルには文章だけを送ります。API では `GET /health` が `"images": false` と `"vision_paused_reason": "low_vram"` を返します。`GET /v1/models` の使用中のモデルは `architecture.input_modalities` が `["text"]` になり、`vision.paused_reason` にも `"low_vram"` が入ります。履歴を含め画像付きのリクエストは HTTP 400 になります。
+
 API はモデルファイルをインストールする前でも起動できます。Qwen を選択している場合、`POST /v1/model/download` に空の JSON ボディ（`{}`）を指定すると、固定の [Unsloth Qwen3.6-35B-A3B MTP UD-IQ3_XXS 言語モデル](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf)（MTP の重みを含む 14.1 GB）と、その[ビジョンプロジェクタ](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/mmproj-F16.gguf)（0.9 GB）、合計約 **15.0 GB** をダウンロードします。両方のファイルの SHA-256 チェックサムを検証し、トークナイザーを抽出して読み込みます。`GET /v1/model/download` で進捗を確認でき、中断したダウンロードは再開できます。ダウンロードを繰り返し要求した場合は、実行中のジョブを再利用します。`POST /v1/model/download/cancel` で転送や検証をキャンセルできます。ダウンロード完了は推論の準備完了を意味しません。ダウンロード状態が `ready` になり、`/health` が `loaded: true`（画像が有効なら `images: true` も）を返すまで待ってください。
 
 Qwen4 対応のランタイムでは、同じダウンロード API に `{"model":"qwen4-35b-a3b"}` を送ると Qwen4 を取得できます。単独で起動する場合は `run-api.bat --model-family qwen4` を使います。`--vision no` でテキスト専用に、`--mtp 0` で MTP を無効にできます。

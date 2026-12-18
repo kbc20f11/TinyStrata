@@ -719,6 +719,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 auto encoded = std::make_shared<ImageEmbedding>(ImageEmbedding{digests[k], rec.grid_h, rec.grid_w, {}});
                 std::string verr;
                 if (!backend.encode_image(rec, encoded->values, verr)) {
+                    if (vision_device_oom(verr)) {
+                        err = "image: Inkling GPU out of memory";
+                        rq.active = false;
+                        return false;
+                    }
                     if (!cpu_vit.loaded && !cpu_vit.load(cfg.vision_path, err)) { rq.active = false; return false; }
                     if (!cpu_vit.encode(rec, encoded->values, err)) { rq.active = false; return false; }
                 }

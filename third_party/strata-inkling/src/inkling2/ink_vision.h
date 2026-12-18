@@ -32,6 +32,17 @@
 
 namespace ink2 {
 
+// A GPU allocation error must reach the API before the CPU ViT is loaded.
+// An explicitly selected CPU encoder returns false with an empty diagnostic.
+inline bool vision_device_oom(const std::string& error) {
+    return error.find("out of memory") != std::string::npos ||
+           error.find("hipErrorOutOfMemory") != std::string::npos ||
+           error.find("cudaErrorMemoryAllocation") != std::string::npos ||
+           error.find("CUBLAS_STATUS_ALLOC_FAILED") != std::string::npos ||
+           error.find("exceed free device memory") != std::string::npos ||
+           error.find("exceeds free device memory") != std::string::npos;
+}
+
 struct VitCfg {
     int hidden = 1024;
     int inter = 4096;

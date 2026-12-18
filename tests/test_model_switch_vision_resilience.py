@@ -15,10 +15,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from serve import frontend, model_download, tinyconfig
+from serve import frontend, model_download, server, tinyconfig
 from serve.frontend import ChatTemplate
 from serve.model_profiles import ModelProfile
-from serve.model_switch import ModelBundle, ModelSwitcher
+from serve.model_switch import ModelBundle, ModelControlError, ModelSwitcher
 from serve.server import ByteTokenizer, MockEngine, Service, make_handler
 
 
@@ -83,6 +83,114 @@ class Vision:
         self.running = False
 
 
+class ImageLoadPolicy(unittest.TestCase):
+    """Feed native startup replies through the real restart and READY handling."""
+
+    draft = ["--spec", "2", "--mtp", "pack", "--mtp-max-t", "2"]
+
+    @staticmethod
+    def process(reply):
+        failed = reply.startswith("ERR ")
+        output = reply + "\n" if failed else f"INFO {reply}\nREADY 65536 stop\n"
+        proc = mock.Mock(stdout=StringIO(output), stdin=StringIO(), pid=-1, returncode=int(failed))
+        proc.poll.return_value = proc.wait.return_value = proc.returncode
+        return proc
+
+    def setUp(self):
+        self.start = self.enterContext(mock.patch.object(server, "popen"))
+        self.enterContext(redirect_stdout(StringIO()))
+
+    def engine(self, arch, backend, args, mode="gpu"):
+        cfg = {"arch": arch, "backend": backend, "vision_mode": mode}
+        self.encoder = None
+        if arch == "inkling2_loop":
+            cfg["inkling_vision"] = "projector.gguf"
+        elif mode != "no":
+            self.encoder = Vision([], "test")
+            self.encoder.gpu = mode == "gpu"
+            self.encoder.running = True
+        engine = server.StrataEngine("test-engine", args, lazy=True)
+        self.addCleanup(engine.close)
+        server.bind_image_policy(engine, cfg, self.encoder)
+        return engine
+
+    def test_failed_encoder_must_exit_before_text_only_start(self):
+        engine = self.engine("qwen35moe", "cuda", ["--vision"])
+        self.encoder.startup_error = "CUDA out of memory"
+        with mock.patch.object(self.encoder, "unload", side_effect=server.EngineStuck("still running")):
+            with self.assertRaises(server.EngineStuck):
+                engine.restart(tries=1)
+        self.start.assert_not_called()
+        self.assertIsNone(engine.vision_paused_reason)
+        self.assertTrue(self.encoder.startup_error)
+        self.start.side_effect = [self.process("vision=1")]
+        engine.restart(tries=1)
+        self.assertFalse(self.encoder.alive())
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+
+    def test_qwen4_retries_once_only_when_requested_mtp_was_dropped(self):
+        for backend, final in (("cuda", 1), ("hip", 0)):
+            with self.subTest(backend=backend):
+                engine = self.engine("qwen4exp", backend, self.draft + ["--vision"])
+                self.start.side_effect = [self.process("vision=1 mtp=0"), self.process(f"vision=1 mtp={final}")]
+                engine.restart()
+                self.assertEqual(engine.info["mtp"], final)
+                self.assertEqual(engine.vision_paused_reason, "low_vram")
+                self.assertEqual(self.encoder.events, ["test.vision.unload"])
+
+    def test_normal_and_explicitly_disabled_mtp_keep_images(self):
+        for args, info in ((self.draft, "vision=1 mtp=1"), (self.draft, "vision=1"),
+                           (["--spec", "2"], "vision=1 mtp=0"), (self.draft + ["--draft", "dflash2"], "mtp=0")):
+            with self.subTest(args=args, info=info):
+                engine = self.engine("qwen4exp", "cuda", args + ["--vision"])
+                self.start.side_effect = [self.process(info)]
+                engine.restart(tries=1)
+                self.assertIsNone(engine.vision_paused_reason)
+                self.assertTrue(self.encoder.alive())
+
+    def test_external_gpu_encoder_only_yields_to_device_memory_failures(self):
+        for model, arch, backend, error in (
+            (OLD, "qwen35moe", "cuda", "not enough VRAM left for the hybrid experts' buffers and slots"),
+            ("tiel-coder-35b-a3b", "qwen35moe", "hip", "hipErrorOutOfMemory"),
+            ("clover-35b-a3b-preview", "clover_moe", "hip", "HIP error: out of memory"),
+            ("clover-35b-a3b-preview", "clover_moe", "cuda",
+             "tinystrata: KV cannot grow to 16384 rows: 240 MiB fresh backing needed "
+             "(240 MiB mapped demand), 170 MiB available for fresh allocation"),
+            (NEW, "gemma4", "cuda", "cudaErrorMemoryAllocation"),
+        ):
+            with self.subTest(model=model):
+                engine = self.engine(arch, backend, ["--vision"])
+                self.start.side_effect = [self.process("ERR " + error), self.process("vision=1")]
+                engine.restart(tries=1)
+                self.assertFalse(self.encoder.alive())
+                self.assertEqual(engine.vision_paused_reason, "low_vram")
+
+    def test_non_gpu_modes_and_unrelated_errors_do_not_change_image_policy(self):
+        for backend, mode, error in (("sycl", "gpu", "GPU out of memory"), ("cuda", "cpu", "GPU out of memory"),
+                                     ("hip", "no", "GPU out of memory"), ("cuda", "gpu", "host out of memory"),
+                                     ("hip", "gpu", "missing weights"), ("cuda", "gpu", "CUDA driver failure")):
+            with self.subTest(backend=backend, mode=mode, error=error):
+                engine = self.engine("qwen35moe", backend, [] if mode == "no" else ["--vision"], mode)
+                self.start.side_effect = [self.process("ERR " + error)]
+                with self.assertRaisesRegex(server.EngineDied, error):
+                    engine.restart(tries=1)
+                self.assertIsNone(engine.vision_paused_reason)
+                if self.encoder:
+                    self.assertTrue(self.encoder.alive())
+
+    def test_inkling_drops_only_the_projector_for_this_load(self):
+        args = ["--vision", "projector.gguf", "--max-context", "65536"]
+        engine = self.engine("inkling2_loop", "cuda", args)
+        self.start.side_effect = [self.process("ERR CUDA out of memory"), self.process("images=0"),
+                                  self.process("images=1")]
+        engine.restart(tries=1)
+        self.assertEqual(engine.vision_paused_reason, "low_vram")
+        engine.unload()
+        engine.restart(tries=1)
+        self.assertIsNone(engine.vision_paused_reason)
+        self.assertEqual([call.args[1][2:] for call in self.start.call_args_list], [args, args[2:], args])
+
+
 class Download:
     def status(self):
         return {"state": "idle"}
@@ -138,7 +246,8 @@ class ModelSwitchVisionResilience(unittest.TestCase):
         self.svc = Service(self.old_engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"),
                            model_name=OLD, vision=self.old_vision)
         self.svc.downloads = Download()
-        api = SimpleNamespace(responses_api=SimpleNamespace(_kept_prompt_tools=(None, None)))
+        api = SimpleNamespace(responses_api=SimpleNamespace(_kept_prompt_tools=(None, None)),
+                              gpu_memory_shortage=server.gpu_memory_shortage)
         with mock.patch("serve.model_switch.ModelProfiles", return_value=self.profiles):
             self.control = ModelSwitcher(self.svc, self.profiles.get(OLD).config,
                                          self.profiles.get(OLD).path, api)
@@ -330,6 +439,21 @@ class ModelSwitchVisionResilience(unittest.TestCase):
         with self.control.admit(), self.assertRaisesRegex(RuntimeError, "request is preparing"):
             self.control.start_vision(OLD, False)
         self.assertIsNone(self.control.vision()["vision"]["pending"])
+
+    def test_low_vram_pause_is_scoped_to_the_active_model_and_never_saved(self):
+        self.old_engine.vision_paused_reason = "low_vram"
+        state = self.control.vision()["vision"]
+        self.assertTrue(state["supported"])
+        self.assertFalse(state["enabled"])
+        self.assertEqual(state["paused_reason"], "low_vram")
+        with self.assertRaisesRegex(ModelControlError, "VRAM不足") as error:
+            self.control.start_vision(OLD, True)
+        self.assertEqual(error.exception.status, 409)
+        self.assertEqual(self.control.start_vision(OLD, False)["vision"], state)
+        self.assertEqual(self.switch()["state"], "ready")
+        self.assertNotIn("paused_reason", self.control.vision()["vision"])
+        self.assertTrue(self.control._vision_state(self.profiles.get(OLD))["enabled"])
+        self.assert_profiles_unchanged()
 
     def test_explicit_text_only_requires_local_projector_for_a_toggle(self):
         projector = self.set_active_projector()

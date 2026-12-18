@@ -220,6 +220,16 @@ async function main() {
     equal(B.messages[0].text, "B source", "B's source message is intact");
   }
   {
+    const {ctx, A, input} = fixture();
+    const image = {kind: "image", url: "data:image/png;base64,AA=="};
+    ctx.pending = {text: "Queued photo", images: [image], files: [], mode: "queue", chat: A, chatId: "A"};
+    ctx.canUseModelImages = () => false;
+    ctx.settlePending(false, true, A);
+    equal(ctx.chatDraft(A).text, "Queued photo", "an image blocked after enqueue restores the question");
+    equal(ctx.chatDraft(A).attachments[0], image, "the image is not silently discarded");
+    equal(input.value, "B unsent draft", "another draft remains intact");
+  }
+  {
     const {ctx, A, B, removed, input} = fixture();
     ctx.busy = {chat: A, chatId: "A", messages: A.messages, msg: {role: "assistant"}};
     const before = JSON.stringify(B);

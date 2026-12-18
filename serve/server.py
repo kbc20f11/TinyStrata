@@ -972,6 +972,40 @@ def fatal_gpu_error(line: str) -> bool:
     return _GPU_CONTEXT_FAULT.search(text) is not None
 
 
+VISION_PAUSED_VRAM = "VRAM不足のため画像機能を停止しています。画像を外すか、GPUメモリを空けてモデルを再読み込みしてください。"
+
+
+def gpu_memory_shortage(message: str) -> bool:
+    """Use device allocation failures only. Missing files, host OOM and driver errors must stay visible."""
+    explicit_vram = re.compile(
+        r"(?:not enough|insufficient|out of|too little) (?:free )?(?:VRAM|GPU memory|device memory)|"
+        r"KV cannot grow to \d+ rows: \d+ MiB fresh backing needed|"
+        r"no VRAM for .+ \(\d+ MiB(?: more)?\)|KV allocation in VRAM failed|"
+        r"(?:device KV|routed experts .+) (?:does|do) not fit in (?:available )?VRAM|"
+        r"the draft head does not fit|VRAM が不足", re.I)
+    device_oom = re.compile(
+        r"cudaErrorMemoryAllocation|hipErrorOutOfMemory|(?:CUDA|HIP)_ERROR_OUT_OF_MEMORY|"
+        r"(?:CUDA|HIP|GPU|device|VRAM)[^\n]{0,60}(?:out of memory|insufficient memory)", re.I)
+    host_allocation = re.compile(r"malloc_?host|host_?(?:alloc|malloc|register|memory)|"
+                                 r"\b(?:host|pinned|system RAM|CPU memory)\b", re.I)
+    # A smaller cache or skipped optional allocation can also be reported
+    # shortly before an unrelated failure. Neither is a failed model load.
+    return bool(explicit_vram.search(message)) or any(
+        device_oom.search(line) and not host_allocation.search(line)
+        and "optional CUDA allocation ran out of memory" not in line
+        for line in message.splitlines())
+
+
+def bind_image_policy(engine, cfg, vision):
+    """Keep the user's image configuration for each new load, including after a live model switch."""
+    engine._tinystrata_arch = cfg.get("arch")
+    engine._tinystrata_inkling_vision = bool(cfg.get("inkling_vision"))
+    # The Intel runtime manages its own shared-memory budget.
+    discrete = cfg.get("backend", "cuda") in ("cuda", "hip")
+    engine._gpu_encoder = vision if discrete and getattr(vision, "gpu", False) else None
+    engine._native_images = discrete and engine._tinystrata_inkling_vision
+
+
 class StrataEngine:
     """The resident engine: `strata --serve` reads `GEN <max_new> <ids>` lines and streams `T <id>` lines, then
     `DONE ...`.  Requests are serialized by the service's FIFO, so one pipe is enough.
@@ -985,6 +1019,9 @@ class StrataEngine:
     gpu_busy = None                      # #1317: () -> bool, "the GPU is working" (the telemetry's reading); a GPU at work is not frozen
     last_err = None                      # #997: an ERR that was its last stdout line (death_note says it)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
+    vision_paused_reason = None
+    _gpu_encoder = None
+    _native_images = False
 
     # `last`: the figures of the engine's last DONE line.  With batch slots several requests run at once, each on its
     # own thread, so each one reads its own request's figures (Service.run records them); one at a time, the one dict.
@@ -1220,6 +1257,10 @@ class StrataEngine:
         line = None
         terminal = False
         for line in proc.stdout:
+            if line.rstrip() == "ERR image: Inkling GPU out of memory" and self.proc is proc:
+                # The projector fits at startup but this image needs more workspace.
+                self.vision_paused_reason = "low_vram"
+                line = "ERR " + VISION_PAUSED_VRAM + "\n"
             # checked before batch routing: a fatal line is never a slot's own
             if line.startswith(FATAL_PREFIXES) or fatal_gpu_error(line):
                 terminal = True
@@ -1340,6 +1381,54 @@ class StrataEngine:
         """Release GPU/RAM between requests, retaining the spawn config for automatic reloading."""
         self.close()
         self.unloaded = True
+        self.vision_paused_reason = None
+
+    def _start_with_image_policy(self):
+        """If GPU vision prevents a text load or costs Qwen4 its drafter, retry once without the encoder."""
+        self.vision_paused_reason = None
+        encoder = self._gpu_encoder
+        if encoder is None and not self._native_images:
+            self.__init__(*self.spawn)
+            return
+
+        args = self.spawn[1]
+        if encoder is not None and encoder.startup_error:
+            if gpu_memory_shortage(encoder.startup_error):
+                encoder.unload()  # A timed-out child may still be holding its allocations.
+                self.vision_paused_reason = "low_vram"
+                encoder.startup_error = ""  # Retry at the next load, not on each text request.
+            self.__init__(*self.spawn)
+            return
+        try:
+            self.__init__(*self.spawn)
+        except EngineDied as exc:
+            if not gpu_memory_shortage(str(exc)):
+                raise
+        else:
+            # Qwen4's native memory check runs after weights and session allocation.
+            # Its INFO reports the effective MTP, while --spec still says what we asked for.
+            if not (self._tinystrata_arch == qwen4.ARCH and encoder is not None
+                    and "--mtp" in args and "--mtp-max-t" in args and "--spec" in args
+                    and int(args[args.index("--spec") + 1]) >= 2
+                    and int(args[args.index("--mtp-max-t") + 1]) >= 2
+                    and "--draft" not in args and self.info.get("mtp") == 0):
+                return
+        self.close()
+        if encoder is not None:
+            encoder.unload()
+        self.vision_paused_reason = "low_vram"
+        print("[tinystrata] VRAM不足のため画像機能を停止し、テキスト用に再読み込みします。", flush=True)
+        # Inkling loads its projector inside the engine. Other models use a
+        # separate process and retain their ability to accept image embeddings.
+        original = self.spawn
+        try:
+            retry = list(original)
+            if self._native_images:
+                index = args.index("--vision")
+                retry[1] = args[:index] + args[index + 2:]
+            self.__init__(*retry)
+        finally:
+            self.spawn = original
 
     RESTART_RETRY_S = 15.0   # between the tries of restart(): a dying engine's VRAM may take a while to come back
 
@@ -1389,11 +1478,13 @@ class StrataEngine:
                 # (0)".  __init__ clears `ended` itself once READY (before its pump thread can set it again).
                 self.ended = True
                 try:
-                    self.__init__(*self.spawn)
+                    self._start_with_image_policy()
                     break
                 except EngineStuck:
                     raise  # Keep the still-running child's handle and do not start a second engine.
                 except RuntimeError:
+                    if self.vision_paused_reason:
+                        raise  # Already tried the lower-memory configuration.
                     if self.proc is not None:
                         try:
                             self.proc.wait(timeout=60)
@@ -2522,6 +2613,9 @@ def vision_start_error(line: str, log=None, *, exit_code: int | None = None,
                 detail += ": " + _WIN_CRASH[code]
         message += f" [{detail}]"
     last_lines = [x.rstrip() for x in tail.splitlines() if x.strip()][-8:]
+    # Keep diagnostics brief without losing an allocation failure above the displayed tail.
+    if gpu_memory_shortage(tail) and not gpu_memory_shortage("\n".join(last_lines)):
+        message += " [GPU out of memory]"
     if last_lines:
         message += "\nthe vision encoder log's last lines from this start:\n" + "\n".join("  " + x for x in last_lines)
     if strays:
@@ -3596,8 +3690,7 @@ class Service:
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
         # Keep the configured family on the engine bundle so live model switches
         # cannot leave request validation using the previous model's family.
-        engine._tinystrata_arch = (generation_defaults or {}).get("arch")
-        engine._tinystrata_inkling_vision = bool((generation_defaults or {}).get("inkling_vision"))
+        bind_image_policy(engine, generation_defaults or {}, vision)
         self.template_tokens = dict(getattr(tokenizer, "template_tokens", {}))
         self.call_format = getattr(template, "call_format", "function")
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
@@ -3801,14 +3894,24 @@ class Service:
 
     def _vision_down(self) -> bool:
         """The configured encoder stopped and should start before the next model load."""
+        if self.vision_paused_reason:
+            return self.vision is not None and not self.loaded()
         return (self.vision is not None and not self.vision_error and hasattr(self.vision, "alive")
                 and not self.vision.alive())
 
     @property
+    def vision_paused_reason(self):
+        return getattr(self.engine, "vision_paused_reason", None)
+
+    @property
     def vision_error(self) -> str:
+        if self.vision_paused_reason:
+            return ""
         return getattr(self.vision, "startup_error", "") if self.vision is not None else ""
 
     def vision_available(self) -> bool:
+        if self.vision_paused_reason:
+            return False
         return (self.vision is not None and not self.vision_error) or self.inkling_vision_available()
 
     def inkling_vision_configured(self) -> bool:
@@ -3816,10 +3919,12 @@ class Service:
                 getattr(self.engine, "_tinystrata_inkling_vision", False))
 
     def inkling_vision_available(self) -> bool:
-        return (self.inkling_vision_configured() and self.loaded() and
+        return (not self.vision_paused_reason and self.inkling_vision_configured() and self.loaded() and
                 (getattr(self.engine, "info", {}) or {}).get("images") == 1)
 
     def inkling_vision_error(self) -> str:
+        if self.vision_paused_reason:
+            return ""
         if self.inkling_vision_configured() and self.loaded() and not self.inkling_vision_available():
             return "the native Inkling image encoder is unavailable; see the engine log"
         return ""
@@ -3835,6 +3940,8 @@ class Service:
         return inkling_vision.tile_count(*dimensions)
 
     def vision_off_reason(self) -> str:
+        if self.vision_paused_reason:
+            return VISION_PAUSED_VRAM
         if error := self.inkling_vision_error():
             return error
         return (f"images are unavailable: {self.vision_error}; retry loading the model to retry the image encoder"
@@ -4380,6 +4487,7 @@ class Service:
                             "requested": max(1, int(getattr(self.engine, "batch", 0) or 0))},
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "configured": self.vision is not None or self.inkling_vision_configured(),
+                       **({"paused_reason": self.vision_paused_reason} if self.vision_paused_reason else {}),
                        "available": images, "error": self.vision_error or self.inkling_vision_error() or None},
             "activity": {"requests": totals["requests"] + int(busy), "in_flight": int(busy) + int(s.get("queued") or 0),
                          "last_request_at": int(last_at) if last_at else None},
@@ -4435,6 +4543,8 @@ class Service:
         message's text is encoded as the text it is, not as the model's reasoning markers (the template's own are).
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens."""
+        if self.vision_paused_reason and images_of(messages):
+            raise ValueError(self.vision_off_reason())
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
         prompt = self.render_prompt(marked, marked_tools, kwargs)
         if not changed:
@@ -4775,6 +4885,10 @@ class Service:
             max_new = self.default_max_tokens
         flexible_limit = default_limit or max_new <= 0 or self.allow_token_fit(req)
         self.embeddings.clover_limit_flexible = False
+        # A paused encoder must reject tool results too, before any download
+        # or the usual replacement of unreadable tool images with a note.
+        if self.vision_paused_reason and images_of(messages):
+            raise ValueError(self.vision_off_reason())
         fetched = self._note_unreadable_tool_images(messages, cancel)
         ids = self.encode_prompt(messages, tools, kwargs)
         if force and kwargs.get("enable_thinking") is False:
@@ -6455,6 +6569,8 @@ def make_handler(svc: Service):
                 vision = status.get("vision", {})
                 vision_flags = {"vision_supported": vision.get("supported", False),
                                 "vision_enabled": vision.get("enabled", False)}
+                if svc.vision_paused_reason:
+                    vision_flags.update(vision_enabled=False, vision_paused_reason=svc.vision_paused_reason)
                 if control.get("switching"):
                     self._json(200, {"status": "switching", "model": control["model"], "target": control["target"],
                                      "phase": control["phase"], "loaded": False, "images": False,
@@ -7870,13 +7986,12 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
             memory_budget_supported = allocation_budget_supported(proof)
         candidate = StrataEngine(str(exe), engine_args(updated) + (effort or []), cwd=updated.get("cwd"),
                                  log=updated.get("log"), env=env, lazy=True)
-        candidate._tinystrata_arch = updated.get("arch")
-        candidate._tinystrata_inkling_vision = bool(updated.get("inkling_vision"))
         candidate.silence_s = engine_silence_s(updated)
         image_candidate = (Vision(vision_config(updated, env),
                                   log=open(updated["log"], "a", encoding="utf-8") if updated.get("log") else None,
                                   env=vision_env(updated, env), lazy=True)
                            if updated.get("vision") else None)
+        bind_image_policy(candidate, updated, image_candidate)
         if getattr(svc, "telemetry", None) is not None and hasattr(candidate, "gpu_busy"):
             candidate.gpu_busy = lambda: (svc.telemetry.snapshot()["now"].get("gpu_util") or 0) >= 10
         # In bootstrap, requests remain 503 until the native process is ready.
@@ -7940,7 +8055,7 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                     image_candidate.shutdown()
                 raise
         svc.start_idle_unload()
-        print("[tinystrata] verified model" + (" and image encoder" if image_candidate is not None else "") +
+        print("[tinystrata] verified model" + (" and image encoder" if svc.vision_available() else "") +
               " loaded; inference API ready", flush=True)
 
     from serve.intel_gemma_mtp import wants_assistant
@@ -8227,7 +8342,15 @@ def main() -> int:
         except ValueError as e:
             raise SystemExit(f"[strata] config {e}")
         engine = StrataEngine(exe, engine_args(cfg) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
-                              env=env, lazy=lazy)
+                              env=env, lazy=True)
+        bind_image_policy(engine, cfg, vision)
+        if not lazy:
+            try:
+                engine.restart(tries=1)
+            except BaseException:
+                if vision is not None:
+                    vision.shutdown()
+                raise
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
         if vision is not None and not lazy and engine.info.get("vision") != 1:
             engine.close()
@@ -8377,7 +8500,7 @@ def main() -> int:
     svc.start_idle_unload()
     here = "127.0.0.1" if a.host in ("0.0.0.0", "", "::") else a.host
     print(f"ready: http://{here}:{a.port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
-          f"context {engine.max_context} tokens{', images on' if vision else ''}"
+          f"context {engine.max_context} tokens{', images paused (low VRAM)' if svc.vision_paused_reason else ', images on' if svc.vision_available() else ''}"
           f"{', API key required' if svc.api_key else ''})", flush=True)
     print("       Press Ctrl+C to stop the API and engine", flush=True)
     if a.host not in ("127.0.0.1", "localhost", "::1"):

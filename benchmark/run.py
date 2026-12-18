@@ -1114,6 +1114,8 @@ class Service:
                 raise RuntimeError(f'Benchmark API exited; see{self.folder / "api.stderr.log"}')
             try:
                 health = self.json('/health', timeout=1)
+                if health.get('loaded') and health.get('vision_paused_reason') == 'low_vram' and image_encoder(self.cfg):
+                    raise ValueError('VRAM不足で画像機能が停止しています。画像ありのベンチマークは実行できません。')
                 if health.get('loaded') and (not image_encoder(self.cfg) or health.get('images')):
                     return self.vision_identity()
             except (OSError, RuntimeError):

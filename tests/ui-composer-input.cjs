@@ -56,5 +56,34 @@ vm.runInContext(slice(app, "function unknownFileType(", "async function addFiles
   }
   const typed = new File(["GIF89a"], "notes.txt", {type: "text/plain"});
   assert.equal(await ctx.imageAttachment(typed), typed);
-  console.log("PASS composer and rename IME controls, untyped image files");
+  const notices=[], added=[];
+  Object.assign(ctx, {
+    health: {images:false, vision_supported:true, vision_enabled:false, vision_paused_reason:"low_vram"},
+    toast: (...args) => notices.push(args.join(" ")), saveComposerDraft:()=>({}),
+    addDraftAttachment:(_, a)=>added.push(a),
+    FileReader:class {
+      readAsText(){ this.result="text"; this.onload(); }
+      readAsDataURL(){ this.result="data:image/png;base64,AAAA"; this.onload(); }
+    }
+  });
+  input.classList={remove(){}, add(){}};
+  vm.runInContext(slice(app, "function visionTurnedOff(", "function apiMessages("), ctx);
+  vm.runInContext(slice(app, "const TEXT_EXT =", "// ------------------------------------------------------------------ the model settings drawer"), ctx);
+  const photo=new File(["GIF89a"], "photo.gif", {type:"image/gif"});
+  const untyped=new File(["GIF89a"], "photo.gif");
+  let blocked=0;
+  const preventDefault=()=>{blocked++;};
+  input.files=[photo,typed];
+  input.onchange();
+  handlers.drop({dataTransfer:{files:[untyped]},preventDefault});
+  handlers.paste({clipboardData:{files:[photo],types:["Files"]},preventDefault});
+  handlers.paste({clipboardData:{files:[],types:["text/plain"]},preventDefault});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(blocked,2,"only drop and picture paste are consumed");
+  assert.equal(notices.filter(s=>s.includes("VRAM不足")).length,3,"picker, drop and paste explain the pause");
+  assert.deepEqual(added.map(a=>a.name),["notes.txt"],"a mixed selection still attaches the text file");
+  Object.assign(ctx.health,{images:true, vision_enabled:true, vision_paused_reason:null});
+  await ctx.addFiles([photo]);
+  assert.equal(added.at(-1).kind,"image","images can be attached after recovery");
+  console.log("PASS composer, rename IME, untyped image files and low-memory image suspension");
 })().catch(error => { console.error(error); process.exitCode = 1; });

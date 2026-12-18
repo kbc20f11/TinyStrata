@@ -35,6 +35,17 @@ def controlled(model):
 
 
 class BenchmarkProfileMigration(unittest.TestCase):
+    def test_low_vram_is_not_a_pending_image_start(self):
+        for cfg in ({"vision": {"gpu": True}}, {"arch": bench.INKLING_MODEL[1], "inkling_vision": "encoder"}):
+            service = object.__new__(bench.Service)
+            service.cfg = cfg
+            service.process = Mock()
+            service.process.poll.return_value = None
+            service.json = Mock(return_value={"loaded": True, "images": False, "vision_paused_reason": "low_vram"})
+            with self.assertRaisesRegex(ValueError, "VRAM不足"):
+                service.ready(1)
+            service.json.assert_called_once()
+
     def test_saved_profile_starts_unactivated_models_without_changing_source(self):
         for model in bench.benchmark_models('all', saved_profile=True):
             with self.subTest(model=model):

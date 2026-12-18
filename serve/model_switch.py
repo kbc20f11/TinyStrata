@@ -303,8 +303,10 @@ class ModelSwitcher:
         enabled = check_vision_options(cfg) != 'no'
         supported = (projector is not None and (not self._intel or configured_images(cfg)) and
                      (enabled or wants_vision_assets(cfg) or installed_projector_available(cfg, profile.path, projector)))
+        paused = getattr(self.svc.engine, 'vision_paused_reason', None) if profile.id == self.active_id else None
         return {'model': profile.id, 'supported': supported,
-                'enabled': supported and enabled,
+                'enabled': supported and enabled and not paused,
+                **({'paused_reason': paused} if paused else {}),
                 'pending': self._vision_pending if profile.id == self.active_id else None}
 
     def vision(self):
@@ -318,6 +320,10 @@ class ModelSwitcher:
             self._require_idle_reload(model, 'image settings')
             profile = self.profiles.get(self.active_id)
             state = self._vision_state(profile)
+            if state.get('paused_reason'):
+                if enabled:
+                    raise ModelControlError(409, self.svc.vision_off_reason())
+                return self.vision()
             if not state['supported']:
                 raise ModelControlError(400, 'this model runtime does not support image input')
             if not self.svc.model_available:
@@ -930,7 +936,8 @@ class ModelSwitcher:
                 bundle.vision.restart()
             except (RuntimeError, OSError) as error:
                 bundle.vision.startup_error = str(error)
-                if require_vision:
+                if require_vision and not (getattr(bundle.engine, '_gpu_encoder', None) is not None
+                                           and self.api.gpu_memory_shortage(str(error))):
                     raise
                 print(f'[tinystrata] images are unavailable: {error}; continuing with text only', flush=True)
             else:
@@ -942,7 +949,7 @@ class ModelSwitcher:
             validate_actual(bundle.engine.info, bundle.fresh.intel_gemma_mtp_resolved)
         if bundle.vision is not None and bundle.engine.info.get('vision') != 1:
             raise ValueError('the selected engine does not support image embeddings')
-        if require_vision and not bundle.fresh.vision_available():
+        if require_vision and not bundle.fresh.vision_available() and not bundle.fresh.vision_paused_reason:
             raise ValueError(bundle.fresh.vision_off_reason())
 
     def _publish(self, bundle):

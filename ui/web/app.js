@@ -1281,6 +1281,14 @@ function activeModelNeedsDownload() {
 function syncComposerInput(on = !!busy) {
   const missing = activeModelNeedsDownload();
   const imageDraftBlocked = visionTurnedOff() && attachments.some((attachment) => attachment.kind === "image");
+  const note = $("s-images-note");
+  note.hidden = missing || !visionPaused();
+  if (!note.hidden) {
+    const history = messages.some(m => m.images?.some(i => i.url) || m.tools?.some(t => t.vision && t.images?.length));
+    const reason = visionPauseMessage() + (history ? "履歴の画像は送信しません。" : "") +
+      (imageDraftBlocked ? "送信するには添付画像を外してください。" : "");
+    if (note.textContent !== reason) note.textContent = reason;
+  }
   $("send-btn").disabled = missing || imageDraftBlocked || modelSwitching || !!resourceOperation || (on && (!generatingChat() || !parksWhileBusy())) || !!panel;
   $("input").disabled = missing || modelSwitching || (!!resourceOperation && resourceOperation !== "vision") || !!panel;
   $("input").placeholder = resourceOperation === "placement" ? tr("resources.applying", "Reloading model…")
@@ -1290,7 +1298,7 @@ function syncComposerInput(on = !!busy) {
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
     : resourceOperation === "vision" ? tr("resources.applying", "Reloading model…")
     : modelSwitching ? tr("model.switching", "Switching model…") : missing ? "" : on ? busyHint()
-    : imageDraftBlocked ? tr("composer.imagesEnable", "Turn on Images to send pictures.") : tr("composer.newline", "Shift+Enter: new line");
+    : imageDraftBlocked && !visionPaused() ? tr("composer.imagesEnable", "Turn on Images to send pictures.") : tr("composer.newline", "Shift+Enter: new line");
 }
 function syncModelOptions(select) {
   const rows = modelCatalog.filter(modelIsSelectable);
@@ -1459,11 +1467,11 @@ $("model-delete-cancel").onclick = dismissModelDelete;
 $("model-delete-confirm").onclick = deleteModel;
 $("model-delete-dialog").oncancel = (event) => { event.preventDefault(); dismissModelDelete(); };
 function canUseModelImages(rows = messages, extra = []) {
-  if (health.images) return true;
+  if (health.images && !visionPaused()) return true;
   const attachingImage = extra.some((image) => image.url);
   if (visionTurnedOff()) {
     if (!attachingImage) return true;
-    toast("warn", tr("composer.imagesEnable", "Turn on Images to send pictures."));
+    toast("warn", visionPaused() ? visionPauseMessage() : tr("composer.imagesEnable", "Turn on Images to send pictures."));
     return false;
   }
   if (!attachingImage && !rows.some((m) => (m.images || []).some((image) => image.url))) return true;
@@ -1565,9 +1573,15 @@ function syncComposerControls() {
   $("s-apply").disabled = $("sampling-btn").disabled || sharedLoading || toolSettingsSaving;
   $("s-web-search").disabled = modelSwitching || toolSettingsSaving || !!resourceOperation;
   const images = $("s-images"), available = health.vision_supported === true && !activeModelNeedsDownload();
-  $("s-images-toggle").hidden = !available;
-  images.checked = imageTogglePending ?? (health.vision_enabled === true);
-  images.disabled = !available || locked || !!modelDeleting;
+  const toggle = $("s-images-toggle"), paused = visionPaused();
+  toggle.hidden = !available;
+  images.checked = !paused && (imageTogglePending ?? (health.vision_enabled === true));
+  images.disabled = !available || paused || locked || !!modelDeleting;
+  if (paused !== (images.getAttribute("aria-describedby") === "s-images-note")) {
+    toggle.title = paused ? visionPauseMessage() : "このモデルの画像入力を切り替えます";
+    if (paused) images.setAttribute("aria-describedby", "s-images-note");
+    else images.removeAttribute("aria-describedby");
+  }
   syncProofreadControl(locked || !!modelDeleting);
   syncComposerInput();
   syncChatModelGate();
@@ -1644,7 +1658,7 @@ function modelOperationBusy() {
 }
 $("s-images").onchange = async () => {
   const enabled = $("s-images").checked, model = health.model;
-  if (!health.vision_supported || activeModelNeedsDownload() || modelOperationBusy() || modelDeleting) {
+  if (!health.vision_supported || visionPaused() || activeModelNeedsDownload() || modelOperationBusy() || modelDeleting) {
     syncComposerControls();
     return;
   }
@@ -1950,7 +1964,8 @@ async function refreshModelCatalog() {
     const rows = Array.isArray(data.data) ? data.data : [];
     const active = rows.find((row) => row.active);
     const visionChanged = active?.vision && active.vision.pending == null &&
-      (active.vision.enabled !== health.vision_enabled || active.vision.supported !== health.vision_supported);
+      (active.vision.enabled !== health.vision_enabled || active.vision.supported !== health.vision_supported ||
+       (active.vision.paused_reason ?? null) !== (health.vision_paused_reason ?? null));
     if (active && (active.id !== health.model || visionChanged) && !modelSwitching) {
       if (!await loadHealth()) return;
       if (epoch !== modelCatalogEpoch) return;
@@ -3140,7 +3155,13 @@ function apiMessageSerializer(model = health.model) {
   return (rows, summary) => apiMessages(rows, summary, runtimeModel, dateContext, includeImages);
 }
 function visionTurnedOff() {
-  return health.vision_supported === true && health.vision_enabled === false;
+  return visionPaused() || (health.vision_supported === true && health.vision_enabled === false);
+}
+function visionPaused() {
+  return health.vision_paused_reason === "low_vram";
+}
+function visionPauseMessage() {
+  return "VRAM不足のため画像機能を停止しています。";
 }
 function apiMessages(rows = messages.filter((m) => !(busy && busy.msg === m)), summary = "",
                      runtimeModel = runtimeModelId(), dateContext = runtimeDateContext(), includeImages = !visionTurnedOff()) {
@@ -3416,7 +3437,11 @@ async function send(payload, targetChat = chat) {
                         files: attachments.filter((a) => a.kind === "file")};
   if (!p.text && !p.images.length && !p.files.length) return;
   if (panel && targetChat === chat) return;            // something is open above (an edit): finish it first
-  if (!canUseModelImages([], p.images)) return;
+  if (!canUseModelImages([], p.images)) {
+    // The engine may have lost vision while this message was queued.
+    if (!own) { pending = p; releasePending(); }
+    return;
+  }
   if (busy) { if (targetChat.id === busy.chatId) park(p, own); return; }
   if (targetChat === chat) {
     if (typeof StrataCodeRunner !== "undefined") StrataCodeRunner.cancelAll();
@@ -3808,6 +3833,7 @@ async function addFiles(files) {
     try { f = await imageAttachment(original); }
     catch (_) { toast("warn", "ファイルを読み込めません", original.name); continue; }
     if (f.type.startsWith("image/")) {
+      if (visionPaused()) { toast("warn", visionPauseMessage()); continue; }
       if (!health.images) {
         toast("warn", tr("file.picturesOff", "Pictures are off"), visionTurnedOff()
           ? tr("composer.imagesEnable", "Turn on Images to send pictures.")
@@ -3816,7 +3842,10 @@ async function addFiles(files) {
       }
       if (f.size > 20e6) { toast("warn", tr("file.pictureBig", "Picture too large"), tr("file.pictureBigText", "{name} is over 20 MB.", {name: f.name})); continue; }
       const r = new FileReader();
-      r.onload = () => addDraftAttachment(owner, {kind: "image", name: f.name || tr("file.pasted", "pasted image"), url: r.result});
+      r.onload = () => {
+        if (visionPaused()) { toast("warn", visionPauseMessage()); return; }
+        addDraftAttachment(owner, {kind: "image", name: f.name || tr("file.pasted", "pasted image"), url: r.result});
+      };
       r.readAsDataURL(f);
       continue;
     }
@@ -3880,7 +3909,7 @@ for (const id of ["chat", "composer"]) {
 }
 $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
 $("input").addEventListener("paste", (e) => {
-  if (!health.images) return;
+  if (!health.images && !visionPaused()) return;
   const data = e.clipboardData;
   if (!data) return;
   const files = [...data.files].filter(f => f.type.startsWith("image/") ||

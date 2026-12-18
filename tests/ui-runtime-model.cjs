@@ -180,6 +180,16 @@ async function main() {
     "turning images off leaves saved history and earlier snapshots intact");
   f.health.vision_enabled = true;
   check(f.apiMessageSerializer()(rows)[1].content[1].type === "image_url", "turning images back on restores prior images to requests");
+  const mixed = copy(rows);
+  Object.assign(mixed[1].tools[0], {vision: true, images: [{data_url: "data:image/png;base64,AAAA"}]});
+  const saved = JSON.stringify(mixed);
+  f.health.vision_paused_reason = "low_vram";
+  const paused = f.apiMessageSerializer()(mixed, "前の要約");
+  check(paused[1].content.includes("前の要約") && paused[2].content.includes("担当: 田中") &&
+    !JSON.stringify(paused).includes("image_url"), "low VRAM sends the summary, text and documents without user or tool images");
+  delete f.health.vision_paused_reason;
+  check(f.apiMessageSerializer()(mixed).filter(row => row.content?.[1]?.type === "image_url").length === 2 &&
+    JSON.stringify(mixed) === saved, "the same saved history can supply both images after recovery");
 
   // Use the actual compaction implementation and provided UI wrapper. Change
   // health between asynchronous steps to detect accidental late rebinding.
