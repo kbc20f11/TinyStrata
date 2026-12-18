@@ -18,8 +18,11 @@ main { flex: 1; min-height: 0; display: flex; }
 #drawer-close .st-icon { transform: rotate(-90deg); }
 
 /* ---------------------------------------------------------------- chat */
-.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.chat { max-width: min(100%, 1100px); margin: 0 auto; padding: var(--st-s-8) var(--st-s-6) var(--st-s-6); display: flex;
+/* Size the scroll track from the whole transcript, including the final stats.
+   Keep the text width stable when a thought folds and the scrollbar disappears. */
+.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
+               display: grid; grid-template: max-content / minmax(0, 1fr); }
+.chat { width: 100%; max-width: min(100%, 1100px); margin: 0 auto; padding: var(--st-s-8) var(--st-s-6) var(--st-s-6); display: flex;
         flex-direction: column; gap: var(--st-s-6); }
 .chat-empty { margin: 12vh auto 0; text-align: center; }
 .chat-empty__title { font-weight: var(--st-fw-black); font-size: var(--st-fs-display); line-height: var(--st-lh-tight);
