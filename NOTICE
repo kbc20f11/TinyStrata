@@ -474,3 +474,7 @@ timing checks and paired GDN dispatch follow Niko1221/Strata 7b92161d2
 and d38ee7c4d (MIT). The prompt indexer adapts the reduce-scatter in
 simplexai-labs/PolyStrata d2dc48dcb (MIT, copyright 2026 Niko1221 and
 the Strata contributors, VecSzn and the PolyStrata contributors).
+
+The Intel Qwen4 prompt indexer adapts the XMX products and Xe intrinsics
+from simplexai-labs/PolyStrata 854b23a6c (MIT, copyright 2026 Niko1221 and
+the Strata contributors, VecSzn and the PolyStrata contributors).

@@ -1,6 +1,7 @@
 // Standalone Qwen4 SYCL test. Compile with the engine flags and its
 // engine/sycl/src/kernels/cuda include path, with no additional kernel objects.
-// Compare the actual prompt and single-query scorers, including the live tail.
+// Compare FP32 and packed XMX prompt scores, selected IDs and boundary writes.
+// Define TINYSTRATA_QSA_IDX_XMX for the ptl-h build to exercise the XMX path.
 #include "qsa_select.dp.cpp"
 #include <algorithm>
 #include <cmath>
@@ -25,7 +26,9 @@ template <class T> struct Buffer {
     void download() { q.memcpy(host.data(), ptr, sizeof(T) * host.size()).wait_and_throw(); }
 };
 
-void check(sycl::queue& q, int ctx, int rows, int padding = 0) {
+enum class Workspace { Normal, Disabled, Short, Misaligned };
+
+void check(sycl::queue& q, int ctx, int rows, int padding = 0, Workspace mode = Workspace::Normal) {
     const int active = ctx / 4 + 1;
     const int stride = active + padding;
     const auto shape = k::qsa_real_shapes();
@@ -50,33 +53,85 @@ void check(sycl::queue& q, int ctx, int rows, int padding = 0) {
     steps.upload();
     Buffer<float> a(q, size_t(rows) * stride + 32), b(q, a.host.size());
     Buffer<int32_t> ia(q, size_t(rows) * cap + 32), ib(q, ia.host.size());
-    for (auto* buf : {&a, &b})
-        q.memset(buf->ptr, 0xff, buf->host.size() * 4);
+    // Invalid scores will be reused on the next tile. Poison them differently
+    // so an accidental read by top-k cannot silently pass the ID comparison.
+    constexpr uint32_t poison = 0x71717171u;
+    q.memset(a.ptr, 0xff, a.host.size() * sizeof(float));
+    q.memset(b.ptr, 0x71, b.host.size() * sizeof(float));
     for (auto* buf : {&ia, &ib})
-        q.memset(buf->ptr, 0xff, buf->host.size() * 4);
+        q.memset(buf->ptr, 0xff, buf->host.size() * sizeof(int32_t));
+
+    const size_t needed = (size_t((rows + 7) / 8 * 8) * 4 + (active + 15) / 16 * 16) * 128;
+    Buffer<float> work(q, needed + 64);
+    q.memset(work.ptr, 0x71, work.host.size() * sizeof(float));
+    const size_t offset = 16 + ((64 - uintptr_t(work.ptr) % 64) % 64) / sizeof(float) +
+                          (mode == Workspace::Misaligned);
+    float* scratch = mode == Workspace::Disabled ? nullptr : work.ptr + offset;
+    const size_t available = needed - (mode == Workspace::Short);
+    bool expect_xmx = false;
+#if defined(TINYSTRATA_QSA_IDX_XMX)
+    expect_xmx = rows >= 64 && rows <= 256 && mode == Workspace::Normal;
+#endif
     k::qsa_block_scores(pool.ptr, dead.ptr, query.ptr, steps.ptr, rows, stride, shape, a.ptr, &q, active);
     k::qsa_prompt_block_scores(pool.ptr, dead.ptr, query.ptr, steps.ptr, rows, stride, shape, b.ptr, &q,
-                               active);
+                               active, scratch, available);
     k::qsa_block_topk(a.ptr, steps.ptr, rows, stride, cap, shape, ia.ptr, &q, active);
     k::qsa_block_topk(b.ptr, steps.ptr, rows, stride, cap, shape, ib.ptr, &q, active);
     a.download();
     b.download();
     ia.download();
     ib.download();
+    work.download();
+    bool wrote = false;
+    for (size_t i = 0; i < work.host.size(); ++i) {
+        if (sycl::bit_cast<uint32_t>(work.host[i]) == poison) continue;
+        if (i < offset || i >= offset + available)
+            throw std::runtime_error("scratch guard overwritten");
+        wrote = true;
+    }
+    if (wrote != expect_xmx)
+        throw std::runtime_error("unexpected XMX dispatch");
+
+    double diff = 0.0, norm = 0.0, max_diff = 0.0;
     for (size_t i = 0; i < a.host.size(); ++i) {
         const size_t row = i / stride;
         const bool live =
             row < size_t(rows) && int(i % stride) <= steps.host[row * k::kStepCount + k::kStepNBid];
-        if (std::memcmp(&a.host[i], &b.host[i], sizeof(float)) ||
-            (live ? !std::isfinite(a.host[i]) : !std::isnan(a.host[i]))) {
-            std::fprintf(stderr, "DIFF ctx=%d rows=%d score[%zu]=%g vs %g\n", ctx, rows, i, a.host[i],
-                         b.host[i]);
-            throw std::runtime_error("score parity failed");
+        const float x = a.host[i], y = b.host[i];
+        if (!live) {
+            if (!std::isnan(x) || sycl::bit_cast<uint32_t>(y) != poison)
+                throw std::runtime_error("inactive score overwritten");
+            continue;
         }
+        if (!std::isfinite(x) || !std::isfinite(y))
+            throw std::runtime_error("nonfinite score");
+        if (!expect_xmx || x >= 1e8f) {
+            if (std::memcmp(&x, &y, sizeof(float)))
+                throw std::runtime_error("fallback or partial block score changed");
+            continue;
+        }
+        // Exclude the 1e9 partial-block bonuses from both norms.
+        const double d = double(x) - y;
+        diff += d * d;
+        norm += double(x) * x;
+        max_diff = std::max(max_diff, std::abs(d));
     }
+    const double rel = std::sqrt(diff / std::max(norm, 1e-30));
+    if (rel > 1e-5 || max_diff > 5e-4)
+        throw std::runtime_error("XMX score tolerance exceeded");
     if (ia.host != ib.host)
         throw std::runtime_error("selected IDs differ");
+    for (int row = 0; row < rows; ++row) {
+        const auto* st = steps.host.data() + row * k::kStepCount;
+        const auto* ids = ib.host.data() + size_t(row) * cap;
+        for (int i = 0; i < st[k::kStepWidth]; ++i) {
+            if (ids[i] < 0 || ids[i] >= st[k::kStepNKv] || (i && ids[i] <= ids[i - 1]))
+                throw std::runtime_error("invalid selected cell");
+        }
+    }
+    std::printf("ctx=%d rows=%d xmx=%d rel_l2=%.4g max_abs=%.4g\n", ctx, rows, int(wrote), rel, max_diff);
 }
+
 int main() try {
     sycl::queue q(sycl::gpu_selector_v, sycl::property::queue::in_order{});
     for (auto [context, rows] : std::vector<std::pair<int, int>>{{7, 7},
@@ -86,6 +141,9 @@ int main() try {
                                                                  {63, 16},
                                                                  {2051, 17},
                                                                  {2052, 33},
+                                                                 {4093, 63},
+                                                                 {4094, 64},
+                                                                 {4095, 65},
                                                                  {4093, 127},
                                                                  {4094, 250},
                                                                  {4095, 255},
@@ -93,9 +151,11 @@ int main() try {
                                                                  {65537, 75}}) {
         check(q, context, rows, 19);
     }
+    for (auto mode : {Workspace::Disabled, Workspace::Short, Workspace::Misaligned})
+        check(q, 4093, 255, 19, mode);
     for (int context : {2048, 4096, 8192, 16384, 32768, 65536, 131072})
         check(q, context, 256);
-    std::puts("Qwen4 prompt scores and top-k IDs match");
+    std::puts("Qwen4 prompt scores, boundaries and top-k IDs passed");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
