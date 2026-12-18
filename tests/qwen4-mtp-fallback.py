@@ -1,0 +1,82 @@
+"""Real GPU regression for Qwen4 dropping MTP at startup.
+
+Run with an isolated, prepared CUDA/HIP config and limited free VRAM:
+    python tests/qwen4-mtp-fallback.py PATH/TO/config-qwen4.json
+
+Requires managed MTP1 and GPU vision. No memory is reserved by this test.
+It fails if the native memory check did not actually disable the drafter.
+"""
+import argparse
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmark"))
+import run as bench
+from serve import qwen4_runtime as qwen4
+
+
+def check_start(service, log, context, offset):
+    service.ready(120)
+    engine = service.json("/metrics")["engine"]
+    startup = log.read_bytes()[offset:]
+    if (engine["max_context"] != context or engine["mtp"] != 0 or
+            not engine["images"] or engine["kv"] != "int8" or
+            b"this start runs without the draft layer" not in startup):
+        raise RuntimeError(f"Expected {context} tokens, GPU vision and an automatic low-VRAM fallback")
+    # A single token reaches the draft-cache update even without a speculative step.
+    # Repeat on the same engine to also exercise conversation reuse.
+    for _ in range(5):
+        result = service.json("/v1/chat/completions", {
+            "model": qwen4.MODEL, "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1, "stream": False,
+        })
+        if result["usage"]["completion_tokens"] != 1 or result["choices"][0]["finish_reason"] != "length":
+            raise RuntimeError("Expected one token and a length stop")
+    if log.read_bytes()[offset:].count(b"engine started:") != 1:
+        raise RuntimeError("Expected one engine process for all five requests")
+
+
+def check(service, log):
+    check_start(service, log, 65536, 0)
+    offset = log.stat().st_size
+    service.json("/v1/model/context", {"model": qwen4.MODEL, "max_context": 131072})
+    deadline = time.monotonic() + 120
+    while service.json("/v1/model/context")["operation"]["switching"]:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Context reload did not complete")
+        time.sleep(.2)
+    check_start(service, log, 131072, offset)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    cfg = json.loads(parser.parse_args().config.read_bytes())
+    if (cfg.get("backend") not in ("cuda", "hip") or cfg.get("arch") != qwen4.ARCH
+            or not qwen4.managed_mtp(cfg)
+            or qwen4.mtp_depth(cfg) != 1 or cfg.get("vision_mode") != "gpu"):
+        parser.error("Use a prepared Qwen4 CUDA/HIP profile with MTP1 and GPU vision")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        log = folder / "engine.log"
+        if "--max-context" in cfg["args"]:
+            cfg["args"][cfg["args"].index("--max-context") + 1] = "65536"
+        else:
+            cfg["args"].extend(["--max-context", "65536"])
+        cfg.update(host="127.0.0.1", port=bench.free_port(), log=str(log))
+        bench.save(folder / "config.json", cfg)
+        service = bench.Service(cfg, folder, 120)
+        try:
+            check(service, log)
+        finally:
+            service.close()
+        if not service.cleanup["graceful_unloaded"] or service.cleanup["forced_fallback"]:
+            raise RuntimeError("Engine did not unload gracefully")
+    print("Qwen4 automatic MTP fallback: 64K -> 128K, 5 one-token requests passed per start")
+
+
+if __name__ == "__main__":
+    main()
