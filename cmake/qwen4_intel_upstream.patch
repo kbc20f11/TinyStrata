@@ -917,7 +917,7 @@ index 8ca300bd3..f5e5658ed 100644
    std::fprintf(stderr,"strata: skipping trunk Q8_0 SoA cache (need %.1f MiB, free %.1f MiB)\n",
                 total/1048576.0,free_b/1048576.0);
 diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/generate.cpp
-index 43c568e1e..b5b6e33b5 100644
+index 43c568e1e..f00bc0cd2 100644
 --- a/engine/sycl/src/program/generate.cpp
 +++ b/engine/sycl/src/program/generate.cpp
 @@ -35,6 +35,12 @@
@@ -1415,6 +1415,15 @@ index 43c568e1e..b5b6e33b5 100644
          if (kvg.cells < target + 2 * kvg.step || kvg.lo >= kvg.top) return true;
          strata::core::qsa_kv_elastic_shrink(target, [&](strata::core::VmmChunk h) { kvg.spare.push_back(h); });
          kvg.cells = strata::core::qsa_kv_elastic_cells();
+@@ -7965,7 +8262,7 @@ int main(int argc, char **argv) try {
+             // the prompt's rows are not given to the drafter (its first drafts are poor), which attributes the drafter's share of the prompt read time
+             sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
+                 static const bool skip = std::getenv("STRATA_DF2_NO_PROMPT_CTX") != nullptr;
+-                static const bool timing = std::getenv("STRATA_DF2_TIMING") != nullptr;
++                static const bool timing = [] { const char* v = std::getenv("STRATA_DF2_TIMING"); return v && *v == '1'; }();
+                 if (skip) return true;
+                 const Clock::time_point t = Clock::now();
+                 const bool ok = df2.context(taps, rows, pos0, e);
 @@ -8264,6 +8561,11 @@ int main(int argc, char **argv) try {
                      {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                      {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
@@ -1710,8 +1719,12 @@ index 43c568e1e..b5b6e33b5 100644
                      std::printf("ERR the K/V cannot grow: no VRAM is left\n");
                      return 1;
                  }
-@@ -12976,8 +13384,16 @@ int main(int argc, char **argv) try {
-                     static const bool ctx_timing = std::getenv("STRATA_DF2_TIMING") != nullptr;
+@@ -12973,11 +13381,19 @@ int main(int argc, char **argv) try {
+                 if (use_df2 && (eos || produced_n >= max_new)) {
+                     const Clock::time_point tctx = Clock::now();
+                     if (!df2.context(ver.tap_dev(), a + 1, p, err)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
+-                    static const bool ctx_timing = std::getenv("STRATA_DF2_TIMING") != nullptr;
++                    static const bool ctx_timing = [] { const char* v = std::getenv("STRATA_DF2_TIMING"); return v && *v == '1'; }();
                      if (ctx_timing) std::fprintf(stderr, "strata serve: DFlash2: the request-end context update (%d rows) took %.1f ms\n", a + 1, std::chrono::duration<double, std::milli>(Clock::now() - tctx).count());
                  }
 -                const bool drafted = !draft_on || eos || produced_n >= max_new ||
@@ -2111,3 +2124,217 @@ index 6645251b3..f2043edde 100644
      m.cache.init(0);
      m.threaded = false;
      m.stop = false;
+diff --git a/engine/sycl/include/strata/kernels/tinystrata_kv_q8.hpp b/engine/sycl/include/strata/kernels/tinystrata_kv_q8.hpp
+new file mode 100644
+--- /dev/null
++++ b/engine/sycl/include/strata/kernels/tinystrata_kv_q8.hpp
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include <sycl/sycl.hpp>
++
++namespace strata::kernels {
++
++// The scale is stored as half. 65504 / 127 rounds up to 516, and
++// half(516 * 127) overflows when a KV page is gathered. 515.5 is the
++// largest half scale safe for every code. Leave non-finite inputs visible.
++inline float finite_kv_input(float x) {
++    constexpr float limit = 515.5f * 127.0f;
++    return sycl::isfinite(x) ? sycl::clamp(x, -limit, limit) : x;
++}
++
++} // namespace strata::kernels
+diff --git a/engine/sycl/src/kernels/cuda/kv_q8.dp.cpp b/engine/sycl/src/kernels/cuda/kv_q8.dp.cpp
+--- a/engine/sycl/src/kernels/cuda/kv_q8.dp.cpp
++++ b/engine/sycl/src/kernels/cuda/kv_q8.dp.cpp
+@@ -4,6 +4,7 @@
+ #include "strata/kprof.hpp"
+ #include <dpct/dpct.hpp>
+ #include "strata/sycl_queue.hpp"
++#include "strata/kernels/tinystrata_kv_q8.hpp"
+ #include "strata/kernels/kv_q8.hpp"
+ #include "strata/kernels/f16_bits.hpp"
+
+@@ -57,7 +58,7 @@
+     const bool is_v =
+         MULTI ? (item_ct1.get_group(0) & 1) == 1 : item_ct1.get_group(0) == 1;
+     const int groups = head_dim / KV_Q8_GROUP;
+-    const float x = (is_v ? vcur : kcur)[h * head_dim + g * KV_Q8_GROUP + t];
++    const float x = strata::kernels::finite_kv_input((is_v ? vcur : kcur)[h * head_dim + g * KV_Q8_GROUP + t]);
+     // max |x| over the 64 values: two warps, then combine through shared memory in a fixed order
+     float a = sycl::fabs(x);
+     /*
+diff --git a/engine/sycl/src/prefill/kernels.dp.cpp b/engine/sycl/src/prefill/kernels.dp.cpp
+index 64ae457a6..3139ba1b6 100644
+--- a/engine/sycl/src/prefill/kernels.dp.cpp
++++ b/engine/sycl/src/prefill/kernels.dp.cpp
+@@ -5,6 +5,7 @@
+ #include "strata/kprof.hpp"
+ #include <dpct/dpct.hpp>
+ #include "strata/sycl_queue.hpp"
++#include "strata/kernels/tinystrata_kv_q8.hpp"
+ #include "strata/prefill/kernels.hpp"
+ #include "strata/prefill/gdn_xe.hpp"
+ #include "strata/kernels/mrope.hpp"
+@@ -2071,7 +2072,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+     const int kvh = item_ct1.get_group(1), g = item_ct1.get_group(0) >> 1;
+     const bool is_v = (item_ct1.get_group(0) & 1) != 0;
+     const int d = g * 64 + item_ct1.get_local_id(2);
+-    const float x = (is_v ? V : K)[t * (NKVH * 256) + kvh * 256 + d];
++    const float raw = (is_v ? V : K)[t * (NKVH * 256) + kvh * 256 + d];
+     const int64_t pos = pos0 + t;
+     const int64_t page = table[pos / page_size];
+     const int64_t row = (page * 2 + kvh) * page_size + pos % page_size;
+@@ -2081,7 +2082,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+     // (kv_append: 161 ms a layer for 4,096 tokens, 2 s of a 4K prompt), the same bytes in 4-byte stores are a few ms.
+     const int lid = (int) item_ct1.get_local_id(2);
+     if (k_pool != nullptr) {
+-        const uint16_t h = hf(x);
++        const uint16_t h = hf(raw);
+         if (page >= 0) (is_v ? v_pool : k_pool)[row * 256 + d] = h;
+         if (wide_host && (host.k_pool != nullptr || stage.k_pool != nullptr)) {
+             auto &s16 = *sycl::ext::oneapi::group_local_memory_for_overwrite<uint16_t[64]>(
+@@ -2101,6 +2102,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+         if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * 256 + d] = h;
+         return;
+     }
++    const float x = strata::kernels::finite_kv_input(raw);
+     float a = sycl::fabs(x);
+     /*
+ DPCT1108: '__shfl_xor_sync' was migrated with the experimental feature
+@@ -2797,8 +2799,14 @@ static bool gdn_xe_device(void* stream) {
+     const bool sg16 = std::find(subgroups.begin(), subgroups.end(), size_t(16)) != subgroups.end();
+     return sg16 && device.is_gpu() && device.get_info<sycl::info::device::vendor_id>() == 0x8086;
+ }
+-// Paired register loads require the Flash-Next head geometry and a subgroup of 16.
++// Paired register loads require a supported head geometry and a subgroup of 16.
+ static bool gdn_use_paired_inputs(void* stream, int64_t tokens) {
++    if constexpr (S == 128 && HK == 16 && HV == 32) {
++        if (tokens < 32) return false;
++        const auto& q = *strata::q_of(stream);
++        return q.get_backend() == sycl::backend::ext_oneapi_level_zero &&
++               strata::intel_gpu_xe3(q.get_device()) && gdn_xe_device(stream);
++    }
+     if (S != 128 || HK != 16 || HV != 48 || tokens < 128) return false;
+     const auto& queue = *strata::q_of(stream);
+     if (queue.get_backend() != sycl::backend::ext_oneapi_level_zero) return false;
+diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefill.cpp
+index 4e8a832f8..e8cbcca0c 100644
+--- a/engine/sycl/src/prefill/prefill.cpp
++++ b/engine/sycl/src/prefill/prefill.cpp
+@@ -67,6 +67,7 @@
+ #include <oneapi/mkl.hpp>   // SYCL port: the QSA block scores as GEMM tiles
+ #endif
+ namespace strata::kernels {   // SYCL port, kept out of the shared headers: qsa_select.dp.cpp, qsa_decode_attn.dp.cpp
++decltype(qsa_block_scores) qsa_prompt_block_scores;
+ void qsa_block_scores_reduce(const float* S, int64_t ld, int64_t b0, int64_t nb, const float* dead, const float* q_idx,
+                              const int32_t* steps, int64_t nq, int64_t max_blocks, float* scores, void* stream);
+ void qsa_prompt_attn_percell(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
+@@ -1951,7 +1952,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
+     int32_t* ident = q8 ? (int32_t*) carve((size_t) B * g.hc * 4) : nullptr;
+     int32_t* bnd = q8 ? (int32_t*) carve(16) : nullptr;
+     if ((uint64_t) (q - m.region) > m.region_bytes) return decline("the batch buffers do not fit the scratch region");
+-    static const bool timing = std::getenv("STRATA_DRAFT_TIMING") != nullptr;   // debug: where this pass's time goes
++    static const bool timing = [] { const char* v = std::getenv("STRATA_DRAFT_TIMING"); return v && *v == '1'; }();   // debug: where this pass's time goes
+     if (timing) m.cs->wait();
+     const auto ti0 = Clock::now();
+     if (!mtp.idle(err)) return false;   // the drafter's own stream (its graph uploads) before this writes its K/V
+@@ -3737,7 +3738,7 @@ bool Prefill::run_impl(const int64_t *tokens, int64_t n, int64_t pos0,
+                         if (!sel_done && (old_sel || !strata::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
+                                                                              steps0, nb, m.max_blocks, s, m.sel_scores,
+                                                                              m.cs, active)))
+-                            strata::kernels::qsa_block_scores(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW, steps0, nb,
++                            strata::kernels::qsa_prompt_block_scores(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW, steps0, nb,
+                                                               m.max_blocks, s, m.sel_scores, m.cs, active);
+                         strata::kernels::qsa_block_topk(m.sel_scores, steps0, nb, m.max_blocks, m.cap, s,
+                                                         m.sel_ids + t0 * m.cap, m.cs, active);
+diff --git a/engine/sycl/src/kernels/cuda/qsa_select.dp.cpp b/engine/sycl/src/kernels/cuda/qsa_select.dp.cpp
+index 960a08db0..4ef089b27 100644
+--- a/engine/sycl/src/kernels/cuda/qsa_select.dp.cpp
++++ b/engine/sycl/src/kernels/cuda/qsa_select.dp.cpp
+@@ -1622,6 +1622,85 @@ void qsa_block_scores_reduce(const float* S, int64_t ld, int64_t b0, int64_t nb,
+     });
+ }
+
++// Prompt tiles follow the eight-query reduce-scatter in PolyStrata d2dc48dcb.
++// This scorer keeps Strata's raw scores, per-query dead keys and partial-block bonus.
++// With four heads per query each of the 32 lanes ends up owning one dot product.
++static inline void score_prompt_tile(sycl::nd_item<3> item, const float* pooled, const float* dead,
++                                     const float* queries, const int32_t* steps, int nq, int reach,
++                                     int64_t stride, float* scores) {
++    constexpr int tile = 32 / IDX_HEADS;
++    const auto sg = item.get_sub_group();
++    const int lane = int(sg.get_local_linear_id());
++    const int block = int(item.get_group(2)) * SCORE_WARPS + int(sg.get_group_linear_id());
++    if (block >= reach) return;
++    const int first = int(item.get_group(1)) * tile;
++    const int last = sycl::min(first + tile - 1, nq - 1);
++    // Prompt queries are consecutive. Only blocks completed by the last query
++    // can be read from the pool. The last block may have no storage at all.
++    const int last_bid = steps[last * kStepCount + kStepNBid];
++    if (block > last_bid) return;
++    const float* key = block < last_bid ? pooled + size_t(block) * IDX_DIM : dead;
++    const auto shared_key = *reinterpret_cast<const sycl::float4*>(key + lane * 4);
++    const bool boundary = block >= steps[first * kStepCount + kStepNBid];
++    float dots[32];
++#pragma unroll
++    for (int t = 0; t < tile; ++t) {
++        const int row = sycl::min(first + t, last);
++        const auto k = boundary && block == steps[row * kStepCount + kStepNBid]
++                         ? *reinterpret_cast<const sycl::float4*>(dead + lane * 4) : shared_key;
++        const float* q = queries + row * IDX_HEADS * IDX_DIM + lane * 4;
++#pragma unroll
++        for (int h = 0; h < IDX_HEADS; ++h) {
++            const auto v = *reinterpret_cast<const sycl::float4*>(q + h * IDX_DIM);
++            dots[t * IDX_HEADS + h] = k.x() * v.x() + k.y() * v.y() + k.z() * v.z() + k.w() * v.w();
++        }
++    }
++    // Distribute the dot products while reducing with the original XOR tree.
++    // At distance d, lane i keeps the half selected by bit d of i and sends
++    // its partner the other half, so only 31 exchanges are needed for 32 dots.
++#pragma unroll
++    for (int d = 16; d; d >>= 1) {
++        const bool high = (lane & d) != 0;
++#pragma unroll
++        for (int j = 0; j < d; ++j) {
++            const float a = dots[j], b = dots[j + d];
++            const float other = sycl::permute_group_by_xor(sg, high ? a : b, d);
++            dots[j] = (high ? b : a) + other;
++        }
++    }
++    const float relu = dots[0] > 0.0f ? dots[0] : 0.0f;
++    float score = 0.0f;
++#pragma unroll
++    for (int h = 0; h < IDX_HEADS; ++h)
++        score += sycl::select_from_group(sg, relu, sycl::id<1>((lane & ~3) + h));
++    const int row = first + lane / IDX_HEADS;
++    if ((lane & 3) || row >= nq) return;
++    const int32_t* st = steps + row * kStepCount;
++    if (block > st[kStepNBid]) return;
++    if (block == st[kStepNBid] && st[kStepNKv] % R != 0) score += 1e9f;
++    scores[row * stride + block] = score;
++}
++
++// Only prefill supplies consecutive rows from a single sequence. The general
++// scorer must also handle callers whose step records are out of order.
++void qsa_prompt_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
++                      int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks) {
++    if (nq < 8 || nq > 65535 || active_blocks <= 0 || active_blocks > max_blocks ||
++        s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R) {
++        qsa_block_scores(pooled, dead, q_idx, steps, nq, max_blocks, s, scores, stream, active_blocks);
++        return;
++    }
++    const int64_t reach = active_blocks;
++    const sycl::range<3> local(1, 1, SCORE_WARPS * 32);
++    const sycl::range<3> groups(1, (nq + 7) / 8, (reach + SCORE_WARPS - 1) / SCORE_WARPS);
++    strata::kprof::kp(strata::q_of(stream), __FILE__, __func__, __LINE__)
++        ->template parallel_for<dpct_kernel_name<class tinystrata_qsa_prompt_tile>>(
++            sycl::nd_range<3>(groups * local, local),
++            [=](sycl::nd_item<3> it) [[sycl::reqd_sub_group_size(32)]] {
++                score_prompt_tile(it, pooled, dead, q_idx, steps, int(nq), int(reach), max_blocks, scores);
++            });
++}
++
+ void qsa_block_scores(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
+                       int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks) {
+     if (nq <= 0) return;

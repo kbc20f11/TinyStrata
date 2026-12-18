@@ -467,3 +467,10 @@ Niko1221/Strata #10061 by yarik1390 (MIT). Handling of server-inserted
 thinking delimiters follows the failure case in Niko1221/Strata #9998
 by macintog. QSA failure reporting follows jesdga95/basalt #2970 and
 uses the existing Strata device error protocol.
+
+Intel Qwen4's int8 KV range handling follows jesdga95/basalt commits
+85eb1f151 and 399e680a2 (MIT, copyright 2026 Jesús Gulfo). The draft
+timing checks and paired GDN dispatch follow Niko1221/Strata 7b92161d2
+and d38ee7c4d (MIT). The prompt indexer adapts the reduce-scatter in
+simplexai-labs/PolyStrata d2dc48dcb (MIT, copyright 2026 Niko1221 and
+the Strata contributors, VecSzn and the PolyStrata contributors).

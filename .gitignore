@@ -199,6 +199,8 @@
 !/tests/qwen4-cache-ple-recovery.cpp
 !/tests/qwen4-mtp-fallback.py
 !/tests/qwen4-sycl-ple-recovery.cpp
+!/tests/qwen4-sycl-kv-finite.cpp
+!/tests/qwen4-sycl-prompt-scores.cpp
 !/tests/mmq-ids-margin.cpp
 !/tests/native-iq-vnni.cpp
 !/tests/native-kq-grouped-parity.cu
