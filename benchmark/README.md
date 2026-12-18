@@ -74,7 +74,7 @@ $python = "$env:LOCALAPPDATA\TinyStrata-Intel-work\runtime\.venv\Scripts\python.
 
 Inkling 2 Mini は、導入済みの `config-inkling2.json` を使って `--model inkling` で個別に測定できます。**`tinystrata-bench-v3-inkling`** は同じ計時方法で、4起動、短文3件を各2回、正確な4K／16K入力、規定画像を測ります。現行の Inkling は投機生成なし、KV 自動選択が既定です。画像には CPU も使用できる内蔵エンコーダーを使います。結果には `standard: false` と `kv_policy: application-default` を記録します。旧 `tinystrata-bench-v2-inkling`（`kv_policy: engine-auto`）は `--protocol v2 --model inkling` で再現できます。計画の確認は `--prepare-only`、保存済み設定での計測は `--saved-profile --model inkling` を使います。
 
-Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx1200`／`gfx1201`）で、導入済みの `config-qwen4.json` を指定元として `--model qwen4` で測定します。2つのGGUFと検証済みのパックが必要です。**`tinystrata-bench-v3-qwen4`** は通常プロファイルの設定で、APIを4回新規起動し、生成3課題を各2回、正確な4K／16K入力を測ります。実効 KV が INT8 であること、MTPの深さ、ドラフトの提案数と採用数を確認します。新規導入時はMTP1とGPU画像処理が有効で、標準の画像・テキスト課題の両方で画像エンコーダーを常駐させます。テキスト課題ではエンジンのMTP位置上限を使います。画像課題は因果生成で処理します。計画だけを確認するには `--prepare-only`、別の導入先を使うには `--config-dir` を指定します。
+Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx1200`／`gfx1201`）で、導入済みの `config-qwen4.json` を指定元として `--model qwen4` で測定します。2つのGGUFと検証済みのパックが必要です。**`tinystrata-bench-v3-qwen4`** は通常プロファイルの設定で、APIを4回新規起動し、生成3課題を各2回、正確な4K／16K入力を測ります。実効 KV が INT8 であること、MTPの深さ、ドラフトの提案数と採用数を確認します。新規導入時はMTP1とGPU画像処理が有効で、標準の画像・テキスト課題の両方で画像エンコーダーを常駐させます。テキスト課題ではエンジンが報告する MTP の位置上限を確認します。CUDA と HIP の管理版で長文 MTP が有効なときは、設定したコンテキスト上限（最大 262,144）まで提案できます。提案時に参照するのは既定で直近 32,768 トークンです。32K 以降の動作は標準 v3 の測定範囲を超えるため、長文入力後の提案数と採択数を別途確認します。画像課題は因果生成で処理します。計画だけを確認するには `--prepare-only`、別の導入先を使うには `--config-dir` を指定します。
 
 [RTX 3060でのInkling 2 Miniブランチ版の測定結果](results/inkling2-rtx3060-route-parity-20261125.md)
 

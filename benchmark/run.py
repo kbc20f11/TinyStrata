@@ -942,6 +942,10 @@ def validate_qwen4_engine(info, health, cfg):
 
 def qwen4_mtp_position_limit(info):
     limits = qwen4_runtime.MTP_POSITION_LIMITS if info['mtp'] else (0,)
+    capacity = info.get('max_context')
+    if (info['mtp'] and info.get('backend', 'cuda') in qwen4_runtime.BACKENDS
+            and type(capacity) is int and 0 < capacity <= qwen4_runtime.CONTEXT_LIMIT):
+        limits += (capacity,)
     # Earlier engines did not advertise the limit and drafted only in the dense prefix.
     limit = info.get('mtp_position_limit', limits[0])
     if type(limit) is not int or limit not in limits:

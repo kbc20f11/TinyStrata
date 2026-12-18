@@ -304,7 +304,7 @@ index cb47523..0b5f4a2 100644
 +    const bool q4_lite_mtp = q4_lite_requested && !o.mtp.empty();
 +    const char* q4_long_mtp_env = std::getenv("TINYSTRATA_QWEN4_LONG_MTP");
 +    const bool q4_long_mtp = q4_lite_mtp && q4_long_mtp_env && std::strcmp(q4_long_mtp_env, "1") == 0;
-+    const int64_t q4_draft_limit = q4_long_mtp ? 32768 : g.idx_top_k;
++    const int64_t q4_draft_limit = q4_long_mtp ? std::min<int64_t>(o.max_context, 262144) : g.idx_top_k;
 +    const int64_t q4_draft_prefill_limit = q4_long_mtp && o.mtp_window > 0
 +        ? std::min(g.idx_top_k, o.mtp_window) : g.idx_top_k;
 +    const char* q4_mtp_sample_env = std::getenv("TINYSTRATA_QWEN4_MTP_SAMPLE");

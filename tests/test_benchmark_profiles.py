@@ -225,6 +225,28 @@ class BenchmarkProfileMigration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'MTP position limit'):
             bench.qwen4_mtp_position_limit({**extended, 'mtp': 0})
 
+    def test_qwen4_mtp_may_follow_reported_context_only_on_cuda_and_hip(self):
+        for backend in ('cuda', 'hip'):
+            for capacity in (65536, 131072, 196608, 262144):
+                with self.subTest(backend=backend, capacity=capacity):
+                    info = dict(backend=backend, mtp=1, mtp_max=2, max_context=capacity,
+                                mtp_position_limit=capacity)
+                    self.assertEqual(bench.qwen4_mtp_position_limit(info), capacity)
+                    self.assertTrue(bench.qwen4_case_allows_drafts(info, 'generation', capacity - 2))
+                    self.assertFalse(bench.qwen4_case_allows_drafts(info, 'generation', capacity - 1))
+                    self.assertFalse(bench.qwen4_case_allows_drafts(info, 'image', 4096))
+                    self.assertEqual(bench.qwen4_mtp_position_limit({**info, 'mtp_position_limit': 32768}), 32768)
+        info = dict(backend='hip', mtp=1, mtp_max=2, max_context=262144, mtp_position_limit=262144)
+        self.assertEqual(bench.qwen4_mtp_position_limit(
+            {k: v for k, v in info.items() if k != 'backend'}), 262144)
+        for change in ({'backend': 'sycl'}, {'backend': 'unknown'}, {'mtp': 0},
+                       {'max_context': 65536}, {'mtp_position_limit': 131072},
+                       {'max_context': 524288, 'mtp_position_limit': 524288},
+                       {'max_context': True, 'mtp_position_limit': True},
+                       {'max_context': '262144'}, {'mtp_position_limit': '262144'}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'MTP position limit'):
+                bench.qwen4_mtp_position_limit({**info, **change})
+
     def test_qwen4_v3_keeps_the_installed_vision_mode_and_image_defaults(self):
         for mode in ('gpu', 'cpu'):
             with self.subTest(mode=mode):
