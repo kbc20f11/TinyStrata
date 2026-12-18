@@ -48,10 +48,14 @@ _MAX_HEADER_CHARS = 128
 _MAX_THINK_ACC = 65536
 
 
+class ToolFrame(str):
+    """A complete call constructed from an invocation channel, distinct from literal output."""
+
+
 def _safe_json_call(name: str, arguments) -> str:
     """Serialize a tool call as `<tool_call>\\n{...}\\n</tool_call>` with `</` escaped as `<\\/` so literal `</tool_call>` in args never breaks framing."""
     payload = json.dumps({"name": name, "arguments": arguments}, ensure_ascii=False).replace("</", "<\\/")
-    return f"<tool_call>\n{payload}\n</tool_call>"
+    return ToolFrame(f"<tool_call>\n{payload}\n</tool_call>")
 
 
 def _parse_tool_body(header_name: str, body: str, kind: str) -> str:
@@ -79,13 +83,13 @@ def _parse_tool_body(header_name: str, body: str, kind: str) -> str:
                     return _safe_json_call(name, args)
         except ValueError:
             pass
-    if "<function=" in raw:
-        return f"<tool_call>\n{raw}\n</tool_call>"
+    if raw.startswith("<function=") and raw.endswith("</function>"):
+        return ToolFrame(f"<tool_call>\n{raw}\n</tool_call>")
     if "<tool_call" in raw or "<invoke" in raw:
-        m_call = re.search(r'<(?:tool_call|invoke)\b[^>]*\bname=["\']([^"\']+)["\'][^>]*>(.*?)</(?:tool_call|invoke)>', raw, re.S)
+        m_call = re.fullmatch(r'<(tool_call|invoke)\b[^>]*\bname=["\']([^"\']+)["\'][^>]*>(.*?)</\1>', raw, re.S)
         if m_call:
-            xname = m_call.group(1).strip()
-            xbody = m_call.group(2)
+            xname = m_call.group(2).strip()
+            xbody = m_call.group(3)
             xargs = {
                 pm.group(1).strip(): pm.group(2)
                 for pm in re.finditer(r'<(?:param|parameter)\b[^>]*\bname=["\']([^"\']+)["\'][^>]*>(.*?)</(?:param|parameter)>', xbody, re.S)
@@ -110,6 +114,7 @@ class InklingDialect:
         self._emitted_visible = False
         self.calls = 0
         self._in_think = False
+        self._quotes = None
 
     def _tags_for(self):
         if self.state == "idle":
@@ -177,13 +182,40 @@ class InklingDialect:
         if self.buf:
             pending, self.buf = self.buf, ""
             self._emit_typed(pending, out)
-        if is_special and piece in ALL_CHANNEL_TAGS:
-            if piece in self._tags_for():
+        # A real end_message normally closes the channel even without the next
+        # message_model. Inside a quote keep the usual lookahead instead, so a
+        # quoted terminator cannot turn subsequent reasoning into visible text.
+        control = is_special and piece in ALL_CHANNEL_TAGS
+        if self.state in ("think_end", "text_end") and piece.strip():
+            if self._quotes is None:
+                self._close_channel_typed(out)
+                self.state = "idle"
+            elif piece not in (END_SAMPLING, ENDOFTEXT):
+                # The quoted example may contain both ends of a transition.
+                control = False
+        if control and self.state in ("text", "think"):
+            quoted = self._quotes is not None and (self._quotes._in_code() or self._quotes._in_quoted_text())
+            if quoted and piece == END_MSG:
                 self._handle_tag_typed(piece, out)
-            else:
-                self._emit_typed(piece, out)
+                return out
+            if quoted and piece not in (END_SAMPLING, ENDOFTEXT):
+                control = False
+            elif piece not in self._tags_for():
+                # A genuine channel opener can also omit the preceding
+                # end_message. Never do this inside a tool's arguments.
+                self._close_channel_typed(out)
+                self.state = "idle"
+        if control and piece in self._tags_for():
+            self._quotes = None
+            self._handle_tag_typed(piece, out)
             return out
         self._emit_typed(piece, out)
+        if self.state in ("text", "think"):
+            if self._quotes is None:
+                # Share the frontend's Markdown fence, inline-code and quote rules.
+                from serve.frontend import OutputParser
+                self._quotes = OutputParser(allow_tool_calls=False)
+            self._quotes._track(piece)
         return out
 
     def feed(self, text: str = "", final: bool = False, reason: str | None = None) -> str:
@@ -262,7 +294,7 @@ class InklingDialect:
         if self.state in ("tool_json", "tool_text"):
             rendered = _parse_tool_body(self.header_acc, self.tool_acc, self.state)
             if rendered:
-                if "<tool_call>" in rendered:
+                if isinstance(rendered, ToolFrame):
                     self.calls += 1
                 out.append(("content", rendered))
                 self._emitted_visible = True
@@ -345,7 +377,7 @@ class InklingDialect:
             rendered = (_parse_tool_body(self.header_acc, self.tool_acc, self.state)
                         if reason in (None, "stop") else self.tool_acc)
             if rendered:
-                if "<tool_call>" in rendered:
+                if isinstance(rendered, ToolFrame):
                     self.calls += 1
                 out.append(("content", rendered))
                 self._emitted_visible = True
@@ -353,6 +385,7 @@ class InklingDialect:
         self.tool_acc = ""
         self._think_acc = ""
         self._end_ws = ""
+        self._quotes = None
         self.state = "idle"
 
 

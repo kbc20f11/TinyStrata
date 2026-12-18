@@ -1381,6 +1381,28 @@ class OutputParser:
         self._line_parts = [text] if text else []
         self._line_blocks = None
 
+    def _inline_ticks(self, line: str) -> int:
+        """Width of the unmatched inline code delimiter at the end of this line."""
+        width = self.ticks
+        if "`" in line:
+            for run in re.finditer(r"`+", line):
+                size = run.end() - run.start()
+                if not width:
+                    width = size
+                elif width == size:
+                    width = 0
+        return width
+
+    @staticmethod
+    def _fence_line(line: str, closing: bool) -> str:
+        """A Markdown fence can start inside a block quote or a list item."""
+        line = line.lstrip()
+        if line.startswith(">"):
+            line = re.sub(r"^(?:>[ \t]*)+", "", line)
+        if not closing:
+            line = re.sub(r"^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+", "", line)
+        return line
+
     def _track(self, text: str) -> str:
         """Follow the reasoning text that has gone out: the open code fence, the current line, and the backticks of
         the current paragraph.  Returns the text."""
@@ -1403,7 +1425,7 @@ class OutputParser:
                 line = self.line + part if self._line_parts or self._line_blocks else part
                 self._line_parts.clear()
                 self._line_blocks = None
-                s = line.lstrip()
+                s = self._fence_line(line, bool(self.fence))
                 run = len(s) - len(s.lstrip(s[0])) if s else 0
                 was_fenced = bool(self.fence)
                 if self.fence:
@@ -1416,7 +1438,10 @@ class OutputParser:
                 elif not s:
                     self.ticks = 0
                 else:
-                    self.ticks += line.count("`")
+                    self.ticks = self._inline_ticks(line)
+                    # Mentioning a fence marker in prose does not start a block on the next line.
+                    if self.ticks >= 3:
+                        self.ticks = 0
                 # #4703: indentation starts code after a blank line and continues an existing code block.
                 if was_fenced or self.fence:
                     self._prev_blank = self._indented = False
@@ -1435,7 +1460,7 @@ class OutputParser:
     def _opener_ok(self) -> bool:
         """The reasoning text so far puts a `<tool_call>` at the start of a line, outside a code fence and outside
         inline code."""
-        return not self.fence and not self.line.strip() and self.ticks % 2 == 0 and not self._in_indented_block()
+        return not self.fence and not self.line.strip() and not self.ticks and not self._in_indented_block()
 
     def _in_indented_block(self) -> bool:
         """Four spaces or a tab after a blank line, or another indented code line."""
@@ -1453,7 +1478,7 @@ class OutputParser:
 
     def _in_code(self) -> bool:
         """The next character is inside a code fence, inline code or an indented code block."""
-        return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
+        return bool(self.fence or self._inline_ticks(self.line)) or self._in_indented_block()
 
     def _in_quoted_text(self) -> bool:
         line = self.line
@@ -1461,9 +1486,23 @@ class OutputParser:
             return True
         quotes = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』", "«": "»"}
         closing, escaped = "", False
+        width, end = self.ticks, 0
         for index, char in enumerate(line):
+            if index < end:
+                continue
             if escaped:
                 escaped = False
+                continue
+            if char == "`":
+                end = index + 1
+                while end < len(line) and line[end] == "`":
+                    end += 1
+                if not width:
+                    width = end - index
+                elif width == end - index:
+                    width = 0
+                continue
+            if width:
                 continue
             if char == "\\":
                 escaped = True
@@ -1497,50 +1536,63 @@ class OutputParser:
     def _quoted_think_end(self, i: int) -> bool | None:
         """Tell a quoted tag from a real `</think>` even when Qwen writes an answer on the same line."""
         # Adapted from Strata dd22221e6, a2497178b and a16119dac5 (MIT, see NOTICE).
-        head = self.line + self.buf[:i]
-        before = head[-1:]
-        after = self.buf[i + len(THINK_END):]
-        unquoted_prefix = before not in ('"', "'", "`")
-        if unquoted_prefix or head.endswith("```"):
-            # Include fences in this chunk as well as those already emitted.
-            snap = self._snap()
-            self._track(self.buf[:i])
-            fence, line, ticks = self.fence, self.line, self.ticks
+        # Inspect exactly the same Markdown state for whole and fragmented tags.
+        snap = self._snap()
+        self._track(self.buf[:i])
+        try:
+            return self._quoted_end_here(self.buf[i + len(THINK_END):])
+        finally:
             self._restore(snap)
-            closing = line.strip()
-            if fence.startswith("`") and closing.startswith(fence) and not closing.rstrip("`"):
-                # A closing fence can directly precede the tag and the answer's opening fence.
-                return False
-        if unquoted_prefix:
-            # A tag on its own line can be enclosed by a backtick span across lines.
-            if (line.rstrip().endswith("`") or not line.strip()) and (ticks + line.count("`")) % 2 == 1:
-                if not after.strip():
+
+    def _quoted_end_here(self, after: str) -> bool | None:
+        line = self.line
+        if self.fence:
+            # The delimiter can immediately follow a matching closing fence.
+            closing = self._fence_line(line, closing=True).rstrip()
+            return not (closing.startswith(self.fence) and not closing.rstrip(self.fence[0]))
+        if self._in_indented_block() or line.lstrip().startswith(">"):
+            return True
+        before = line[-1:]
+        ticks = self._inline_ticks(line)
+        if before == "`":
+            # A closed span may end in punctuation or whitespace. Its final
+            # character alone cannot distinguish a closing tick from an opener.
+            return bool(ticks) or self._in_quoted_text() or line.endswith("\\`")
+        if before not in ('"', "'"):
+            if "`" in line and ticks in (1, 2):
+                return True
+            # An isolated tick can quote a tag across lines. Mentioning a
+            # triple-backtick marker in prose does not open a fenced block.
+            if ticks or self._in_quoted_text():
+                rest = after.lstrip()
+                if rest.startswith(CALL_START):
+                    return True
+                if CALL_START.startswith(rest):
                     return None
-                return after.lstrip().startswith("`")
+                if ticks in (1, 2) and not line.strip():
+                    if len(rest) < ticks and not rest.strip("`"):
+                        return None
+                    return rest.startswith("`" * ticks)
             return False
         if not after:
             return None
         if after[0] == before:
             return True
-        prev = head[-2:-1]
+        prev = line[-2:-1]
         if prev and not prev.isspace() and prev not in "([{<=:,;":
-            if before == "`" or after[0] in "\r\n":
+            if after[0] in "\r\n":
                 return False
             # Keep an escaped quote or a quote in code from opening the answer or dispatching a tool.
-            quote_prefix = head[:-1]
+            quote_prefix = line[:-1]
             if (len(quote_prefix) - len(quote_prefix.rstrip("\\"))) % 2:
                 return True
-            snap = self._snap()
-            self._track(self.buf[:i])
-            in_code = self._in_code()
-            self._restore(snap)
-            return in_code
+            return self._in_code()
         return after[0] not in "\r\n"
 
     def _joined_call_after_quote(self, i: int) -> bool | None:
         """Use the stricter call lookahead when a closing quote leads directly to a tool tag."""
         before = self.buf[i - 1] if i else self.line[-1:]
-        if self.schemas and before in ('"', "'"):
+        if self.schemas and before in ('"', "'", "`"):
             after = self.buf[i + len(THINK_END):]
             if after.startswith(CALL_START):
                 return True
@@ -1926,14 +1978,16 @@ class OutputParser:
                 end, think = call_end(body, hold=False), body.find(THINK_END)
                 if end >= 0 and (think < 0 or think >= end):
                     call = None
+                    # Keep the same validation for every call after a quoted boundary.
+                    strict = joined or bool(self.pending and self.pending[0][0].startswith(THINK_END))
                     try:
                         block = body[:end].strip()
                         name = block[len(FUNC_START):].split(">", 1)[0].strip()
                         schema = self.schemas.get(name)
                         complete = block.startswith(FUNC_START) and block.endswith(FUNC_END)
-                        if schema is not None and (not joined or complete):
+                        if schema is not None and (not strict or complete):
                             call = parse_tool_call(body[:end], schema)
-                            if joined:
+                            if strict:
                                 required = (schema.get("parameters") or {}).get("required")
                                 if isinstance(required, list) and not all(key in call.arguments for key in required):
                                     call = None
@@ -1942,6 +1996,8 @@ class OutputParser:
                     raw = self.buf[:start + end + len(CALL_END)]
                     if call is not None or self.pending:
                         self.pending.append([raw, call])    # settled by what follows it (see __init__)
+                        if strict and call is None:
+                            out += self._release(False)
                     else:
                         out.append(Event("reasoning", self._track(raw)))
                     self.buf = body[end + len(CALL_END):]
@@ -2282,10 +2338,12 @@ class InklingOutputParser:
         return self._dialect.buf
 
     def _events(self, chunks) -> list[Event]:
+        from serve.inkling_dialect import ToolFrame
+
         events = []
         for kind, text in chunks:
             call = None
-            if kind == "content" and text.startswith(CALL_START) and text.endswith(CALL_END):
+            if kind == "content" and isinstance(text, ToolFrame):
                 body = text[len(CALL_START):-len(CALL_END)].strip()
                 if body.startswith(FUNC_START) and function_end(body) == len(body):
                     name = body[len(FUNC_START):].partition(">")[0].strip()

@@ -301,6 +301,13 @@ class Tokenizer:
         return [s for s in parts if s is not None]
 
     PIECE_CACHE_MAX = 200_000    # pre-tokenizer pieces remembered (an agent resends its whole history every turn)
+    PIECE_CACHE_MAX_CHARS = 128
+
+    def _remember_piece(self, piece: str, ids: list[int]) -> None:
+        # One piece can be a whole line in Gemma, or an unbroken run of
+        # letters or whitespace in byte BPE. Bound both cache keys and ID lists.
+        if len(piece) <= self.PIECE_CACHE_MAX_CHARS and len(self._piece_ids) < self.PIECE_CACHE_MAX:
+            self._piece_ids[piece] = ids
 
     def _encode_raw(self, text: str) -> list[int]:
         out: list[int] = []
@@ -318,8 +325,7 @@ class Tokenizer:
                             got.append(index)
                         else:
                             got.extend(self.ids["<0x%02X>" % byte] for byte in token.encode("utf-8"))
-                if len(cache) < self.PIECE_CACHE_MAX:
-                    cache[piece] = got
+                self._remember_piece(piece, got)
             out.extend(got)
         return out
 
@@ -343,8 +349,7 @@ class Tokenizer:
                         if i is None:
                             raise KeyError("BPE produced a token outside the vocabulary: %r" % tok)
                         got.append(i)
-                if len(cache) < self.PIECE_CACHE_MAX:
-                    cache[piece] = got
+                self._remember_piece(piece, got)
             out.extend(got)
         return out
 

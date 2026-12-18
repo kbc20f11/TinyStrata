@@ -71,6 +71,9 @@
 !/tests/test_fit_max_tokens.py
 !/tests/test_thinking_budget_reserve.py
 !/tests/test_parser_think_end_quotes.py
+!/tests/test_reasoning_boundary.py
+!/tests/test_inkling_boundaries.py
+!/tests/test_tokenizer_piece_cache.py
 !/tests/test_ui_startup.py
 !/tests/test_package_windows_api.py
 !/tests/test_windows_release.py
