@@ -15,7 +15,7 @@ class GroundingTools(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_interactive_cards_input_and_history(self):
         for script in ("ui-ask-user.cjs", "ui-visualization.cjs", "ui-math-copy.cjs", "ui-composer-input.cjs",
-                       "ui-homepage.cjs"):
+                       "ui-homepage.cjs", "ui-zoom-follow.cjs"):
             with self.subTest(script=script):
                 subprocess.run([shutil.which("node"), str(ROOT / "tests" / script)], check=True, timeout=20)
 
