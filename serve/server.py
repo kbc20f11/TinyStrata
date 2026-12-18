@@ -1024,6 +1024,7 @@ class StrataEngine:
     vision_paused_reason = None
     _gpu_encoder = None
     _native_images = False
+    hip_adapter = None
 
     # `last`: the figures of the engine's last DONE line.  With batch slots several requests run at once, each on its
     # own thread, so each one reads its own request's figures (Service.run records them); one at a time, the one dict.
@@ -1397,7 +1398,7 @@ class StrataEngine:
         args = self.spawn[1]
         pause = getattr(encoder, "preflight_pause", None)
         if self._native_images and "--vision" in args:
-            pause = vision_memory.preflight(self._native_image_cfg)
+            pause = vision_memory.preflight(self._native_image_cfg, self.hip_adapter, self.spawn[4])
         if pause is not None:
             self._vision_skipped_before_load = True
             self.vision_paused_reason = "low_vram"
@@ -2675,11 +2676,12 @@ class Vision:
         return Path(tempfile.mkdtemp(prefix="strata-vision-"))
 
     def __init__(self, cfg: dict, log=None, env: dict | None = None, lazy: bool = False,
-                 *, model_cfg: dict | None = None):
+                 *, model_cfg: dict | None = None, hip_adapter: vision_memory.HipAdapter | None = None):
         absolute = lambda p: os.path.abspath(p) if os.path.dirname(str(p)) else p   # the encoder runs in its own dir (#480)  # noqa: E731
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
         self.gpu = bool(cfg.get("gpu"))
         self.model_cfg = model_cfg
+        self.hip_adapter = hip_adapter
         self.preflight_pause = None
         self.backend = cfg.get("backend")
         self.input_protocol = cfg.get("input_protocol", "enc")
@@ -2997,7 +2999,7 @@ class Vision:
         try:
             self.close()
             if self.gpu and self.model_cfg:
-                self.preflight_pause = vision_memory.preflight(self.model_cfg)
+                self.preflight_pause = vision_memory.preflight(self.model_cfg, self.hip_adapter, self.spawn[2])
             if self.preflight_pause is None:
                 self._start()
         except (RuntimeError, OSError) as error:
@@ -4357,6 +4359,7 @@ class Service:
                                        gpu_processes=self._gpu_processes,
                                        amd=getattr(self, "backend", None) == "hip",
                                        gpu_env=getattr(self, "telemetry_env", None),
+                                       hip_devices=getattr(self, "hip_devices", None),
                                        intel_info=dict(getattr(self.engine, "info", {}) or {})
                                        if getattr(self, "backend", None) == "sycl" else None)
             if getattr(self, "engine", None) is not None and hasattr(self.engine, "gpu_busy"):
@@ -8023,10 +8026,12 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
             memory_budget_supported = allocation_budget_supported(proof)
         candidate = StrataEngine(str(exe), engine_args(updated) + (effort or []), cwd=updated.get("cwd"),
                                  log=updated.get("log"), env=env, lazy=True)
+        candidate.hip_adapter = getattr(svc, "hip_adapter", None)
         candidate.silence_s = engine_silence_s(updated)
         image_candidate = (Vision(vision_config(updated, env),
                                   log=open(updated["log"], "a", encoding="utf-8") if updated.get("log") else None,
-                                  env=vision_env(updated, env), lazy=True, model_cfg=updated)
+                                  env=vision_env(updated, env), lazy=True, model_cfg=updated,
+                                  hip_adapter=candidate.hip_adapter)
                            if updated.get("vision") else None)
         bind_image_policy(candidate, updated, image_candidate)
         if getattr(svc, "telemetry", None) is not None and hasattr(candidate, "gpu_busy"):
@@ -8340,6 +8345,17 @@ def main() -> int:
             print("[tinystrata] migrated API configuration and automatic available-VRAM allocation; "
                   "other settings were retained and the earlier config was backed up.", flush=True)
 
+    # Move the telemetry probe ahead of the first load. Live switches share
+    # its identity only while the HIP runtime and device selection match.
+    telemetry_env = child_env(cfg) if cfg.get("backend") == "hip" and os.name == "nt" else None
+    hip_devices = None
+    if telemetry_env is not None:
+        try:
+            from serve.windows_amd_telemetry import hip_cards
+            hip_devices = hip_cards(telemetry_env)
+        except Exception:  # Missing telemetry must not prevent startup.
+            hip_devices = []
+    hip_adapter = vision_memory.selected_hip_adapter(telemetry_env, hip_devices)
     if bootstrap:
         effort_end = None
         engine, vision = UnavailableEngine(), None
@@ -8348,7 +8364,7 @@ def main() -> int:
               flush=True)
     elif a.engine == "tinystrata":
         vision = None
-        env = child_env(cfg)
+        env = telemetry_env if telemetry_env is not None else child_env(cfg)
         if cfg.get("backend") == "sycl":
             from serve.intel_backend import canonical_model
             from serve.intel_memory_reserve import environment
@@ -8363,7 +8379,7 @@ def main() -> int:
                   "vision encoder unloaded; it starts with the model ...", flush=True)
             vcfg = vision_config(cfg, env)
             vision = Vision(vcfg, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None,
-                            env=vision_env(cfg, env), lazy=lazy, model_cfg=cfg)
+                            env=vision_env(cfg, env), lazy=lazy, model_cfg=cfg, hip_adapter=hip_adapter)
         print("model unloaded; the first request loads it ..." if lazy else
               "loading the model (the first start takes a minute or two) ...", flush=True)
         warn_budget_over_ram(engine_args(cfg) if "args" in cfg else [])      # #1080
@@ -8380,6 +8396,7 @@ def main() -> int:
             raise SystemExit(f"[strata] config {e}")
         engine = StrataEngine(exe, engine_args(cfg) + (effort_end or []), cwd=cfg.get("cwd"), log=cfg.get("log"),
                               env=env, lazy=True)
+        engine.hip_adapter = hip_adapter
         bind_image_policy(engine, cfg, vision)
         if not lazy:
             try:
@@ -8511,7 +8528,9 @@ def main() -> int:
     svc.gpu_indices = gpu_list(cfg)
     svc.gpu_index = (svc.gpu_indices or [0])[0]
     svc.backend = cfg.get("backend")                    # "hip": the AMD cards' readings come from sysfs (#301)
-    svc.telemetry_env = child_env(cfg) if svc.backend == "hip" and os.name == "nt" else None
+    svc.telemetry_env = telemetry_env
+    svc.hip_devices = hip_devices
+    svc.hip_adapter = hip_adapter
     if a.config:                                        # the shared inference defaults shared with other apps, from last time
         svc.shared_path = str(Path(a.config).with_suffix("")) + ".shared-settings.json"
         try:

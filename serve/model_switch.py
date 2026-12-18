@@ -880,6 +880,7 @@ class ModelSwitcher:
         effort = api.effort_end_args(cfg, str(exe), tok)
         engine = api.StrataEngine(str(exe), api.engine_args(cfg) + (effort or []),
                                   cwd=cfg.get('cwd'), log=cfg.get('log'), env=native_env, lazy=True)
+        engine.hip_adapter = getattr(svc, 'hip_adapter', None)
         engine.silence_s = api.engine_silence_s(cfg)
         vision = None
         try:
@@ -887,7 +888,8 @@ class ModelSwitcher:
                 vision_config = api.vision_config(cfg, native_env)
                 vision = api.Vision(vision_config,
                                     log=open(cfg['log'], 'a', encoding='utf-8') if cfg.get('log') else None,
-                                    env=api.vision_env(cfg, native_env), lazy=True, model_cfg=cfg)
+                                    env=api.vision_env(cfg, native_env), lazy=True, model_cfg=cfg,
+                                    hip_adapter=engine.hip_adapter)
             fresh = api.Service(engine, tok, template, model_name=api.default_model_name(cfg),
                                 vision=vision, sampling_defaults=api.sampling_defaults_from_config(cfg),
                                 fit_max_tokens=cfg.get('fit_max_tokens') is True, generation_defaults=cfg)

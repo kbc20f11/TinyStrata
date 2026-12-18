@@ -407,7 +407,7 @@ class _CpuRamFallback:
 # ------------------------------------------------------------------------------------------------ the sampler
 class Telemetry:
     def __init__(self, extra=None, gpu_index=0, gpu_indices=None, amd=False, gpu_env=None, intel_info=None,
-                 gpu_processes=None):
+                 gpu_processes=None, hip_devices=None):
         """`extra()` -> dict of more series to record each second (the server's tok/s).  `gpu_index`: the card the
         engine runs on, numbered as nvidia-smi and NVML number them (by PCI bus); `gpu_indices`: all of them when
         the model is split across several (issue #112) - the gpu_* readings are then their total (memory, power,
@@ -431,7 +431,7 @@ class Telemetry:
         elif amd and os.name == "nt":
             try:
                 from serve.windows_amd_telemetry import hip_cards, WindowsAmdCard
-                cards = hip_cards(gpu_env)
+                cards = hip_cards(gpu_env) if hip_devices is None else hip_devices
                 # child_env has already applied HIP_VISIBLE_DEVICES. Like the
                 # native engine, use its visible ordinal, not registry order.
                 by_index = {card["index"]: card for card in cards}
