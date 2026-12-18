@@ -97,6 +97,20 @@ async function main() {
   result = await run({messages: messages.slice(-4), count: async () => ({prompt_tokens: 15000, max_context: 16384}), summarize: async () => {summaries++; return "unused";}});
   check(!result.changed && summaries === 0 && result.reason === "no_older_turns", "a giant recent question is never silently discarded");
   await rejection(run({messages: messages.slice(-4), count: async () => ({prompt_tokens: 16000, max_context: 16384})}), "recent_context_too_large", "an overflowing recent-only prompt is refused without deletion");
+  const fit = {model: "qwen4-35b-a3b", max_tokens: 32000, fit_max_tokens: true};
+  const recent = {messages: messages.slice(-2), request: fit};
+  result = await run({...recent, count: async () => ({prompt_tokens: 35508, max_context: 65536})});
+  check(!result.changed && result.request.fit_max_tokens && result.request.max_tokens === 32000,
+    "the server can fit a recent-only prompt without changing the user's preferred cap");
+  await rejection(run({...recent, count: async () => ({prompt_tokens: 65528, max_context: 65536})}),
+    "recent_context_too_large", "the input still needs one output token and the eight-token margin");
+  result = await run({...recent, count: async () => ({prompt_tokens: 66000, max_context: 65536, exact: false})});
+  check(!result.changed, "an estimated image budget is checked again using actual encoded rows");
+  const sizes = [57000, 35508];
+  result = await run({request: fit, count: async () => ({prompt_tokens: sizes.shift(), max_context: 65536})});
+  check(result.changed && result.request.fit_max_tokens && result.afterTokens === 35508,
+    "automatic compaction keeps the opt-in and allows a reduced output cap");
+  check(C.summarySettings(fit.model, 2048).fit_max_tokens === true, "summary turns also opt in");
   result = await run({messages: messages.slice(-2), request: {model: "clover"}, count: async () => ({prompt_tokens: 16375, max_context: 16384})});
   check(!result.changed && result.reason === "no_older_turns", "without an explicit output limit, a fitting recent turn can use the remaining context");
   await rejection(run({messages: messages.slice(-2), request: {model: "clover"}, count: async () => ({prompt_tokens: 16376, max_context: 16384})}), "recent_context_too_large", "a recent-only prompt reserves one output token and the engine's eight-token margin");

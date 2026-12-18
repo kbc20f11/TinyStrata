@@ -3185,7 +3185,7 @@ async function summarizeContext(history, maxTokens, body, signal) {
     "Merge any previous summary, without inventing details. Write only the summary in the user's conversational language."}),
     ...StrataContextCompaction.summarySettings(body.model, maxTokens)};
   const counted = await contextJson("v1/chat/token-count", request, signal);
-  if (counted.model !== body.model || counted.prompt_tokens + maxTokens + 8 > counted.max_context)
+  if (counted.model !== body.model || (counted.exact !== false && counted.prompt_tokens + 1 + 8 > counted.max_context))
     throw new Error(tr("context.tooLarge", "The latest messages or attachments exceed the context budget. Shorten them or start a new chat."));
   const result = await contextJson("v1/chat/completions", request, signal);
   const choice = result.choices?.[0];
@@ -3498,7 +3498,8 @@ async function generateReply(targetChat = chat) {
   const model = health.model, serialize = apiMessageSerializer(model);
   const proofread = model === "qwen4-35b-a3b" && owner.settings.proofread !== false &&
     proofreadRow()?.management.proofread_installed === true;
-  const body = {model, messages: serialize(owner.messages.filter((row) => row !== m)), stream: true, return_progress: true, return_live_stats: true,
+  const body = {model, messages: serialize(owner.messages.filter((row) => row !== m)), fit_max_tokens: true,
+                stream: true, return_progress: true, return_live_stats: true,
                 ...thinkingPayload()};
   if (!samplingUntouched(settings)) {
     if (!(settings.temperature > 0)) body.temperature = 0;
@@ -3582,6 +3583,8 @@ async function generateReply(targetChat = chat) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
       if (r.status === 401) msg = tr("toast.keyNeeded", "Enter the API key in Settings > Connection.");
+      if (r.status === 400 && msg.startsWith("request exceeds the context window"))
+        msg = tr("context.tooLarge", "The latest messages or attachments exceed the context budget. Shorten them or start a new chat.");
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();

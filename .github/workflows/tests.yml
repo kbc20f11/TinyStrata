@@ -154,7 +154,11 @@ jobs:
           TMP: ${{ runner.temp }}
         run: |
           export PYTHONPATH="$PWD"
+          # The fallback test needs a real GPU under memory pressure and a prepared model.
+          # Check its entry point here without starting an engine on a CPU-only runner.
+          python tests/qwen4-mtp-fallback.py --help
           skip=" q36-prefill-cancel.py test_native_command_inbox.py test_unicode_paths.py test_native_utf8_args.py intel-gemma-normal.py intel-lfm-q4-dp4a-reference.py intel-lfm-q4-reference.py intel-projection-fixture.py intel-quant-reference.py "
+          skip="$skip qwen4-mtp-fallback.py "
           if [ "$RUNNER_OS" = "Linux" ]; then
             skip="$skip test_hip_runtime_integration.py test_vision_startup_resilience.py "
           fi

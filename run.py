@@ -374,6 +374,8 @@ def main() -> int:
     ap.add_argument("--host", help="API bind address (default: 127.0.0.1)")
     ap.add_argument("--api-key", type=config.explicit_api_key,
                     help="save an API key for clients (overrides TINYSTRATA_API_KEY on this launch)")
+    ap.add_argument("--fit-max-tokens", action="store_true",
+                    help="limit output to the remaining context for this server session")
     ap.add_argument("--configure-only", action="store_true")
     a = ap.parse_args()
     from serve.install_guard import assert_installation_ready
@@ -395,6 +397,8 @@ def main() -> int:
         return 0
     command = [sys.executable, "-B", "-m", "serve.server", "--engine", "tinystrata", "--config", str(path),
                "--port", str(cfg.get("port", 18080))]
+    if a.fit_max_tokens:
+        command.append("--fit-max-tokens")
     try:
         # prepare() persisted the explicit key. Never repeat it in the child
         # command line or let an inherited environment override it on this run.

@@ -5,7 +5,7 @@ const resourcePlacementSettings = new Map();
 let resourceIntelMemory = null, chatContextCount = null;
 
 function resourceChatRequest() {
-  const body = {model: health.model, stream: false, ...thinkingPayload()};
+  const body = {model: health.model, stream: false, fit_max_tokens: true, ...thinkingPayload()};
   if (settings.max) body.max_tokens = +settings.max;
   const tools = StrataLocalTools.definitions(settings);
   if (tools.length) body.tools = tools;

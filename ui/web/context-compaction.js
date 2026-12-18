@@ -14,7 +14,7 @@
   }
   function summarySettings(model, maxTokens) {
     const lfm = model === "lfm2.5-24b-a2b";
-    return {stream: false, temperature: 0, max_tokens: maxTokens, reasoning_effort: lfm ? "low" : "none",
+    return {stream: false, temperature: 0, max_tokens: maxTokens, fit_max_tokens: true, reasoning_effort: lfm ? "low" : "none",
       reasoning_budget_tokens: lfm ? Math.max(1, Math.min(256, Math.floor(maxTokens / 4))) : 0,
       tool_choice: "none", strata_mcp: false,
       ...(model === "gemma-4-26b-a4b-it" ? {chat_template_kwargs: {enable_thinking: false}} : {})};
@@ -111,13 +111,18 @@
     if (initial.model != null && initial.model !== request.model)
       throw failure("トークン数を確認する前にモデルが切り替わりました。", "model_changed");
     const limits = budget(initial.max_context, request.max_tokens);
+    // Keep the normal compaction trigger. A flexible cap is not a minimum
+    // answer size, and estimated image rows can exceed their actual size.
+    const fits = (counted, reserve) => request.fit_max_tokens === true
+      ? counted.exact === false || counted.prompt_tokens + 1 + 8 <= limits.context
+      : counted.prompt_tokens + reserve + 8 <= limits.context;
     const unchanged = (reason) => ({request: original, checkpoint: projection.checkpoint, changed: false,
       beforeTokens: initial.prompt_tokens, afterTokens: initial.prompt_tokens, reason, targetMet: initial.prompt_tokens + limits.outputReserve <= limits.target});
     if (force !== true && initial.prompt_tokens + limits.outputReserve < limits.trigger) return unchanged("below_threshold");
     const selected = plan(messages, {checkpoint: projection.checkpoint, keepUserTurns});
     if (!selected) {
       const actualMinimum = positive(request.max_tokens) ? Math.ceil(request.max_tokens) : 1;
-      if (initial.prompt_tokens + actualMinimum + 8 > limits.context)
+      if (!fits(initial, actualMinimum))
         throw failure("直近のメッセージや添付ファイルがコンテキスト容量を超えています。短くするか、新しいチャットを始めてください。", "recent_context_too_large");
       return unchanged("no_older_turns");
     }
@@ -138,7 +143,7 @@
     if (final?.max_context !== initial.max_context) throw failure("要約中にモデルのコンテキスト容量が変わりました。", "context_changed");
     if (!Number.isFinite(final?.prompt_tokens) || final.prompt_tokens < 0 || final.prompt_tokens >= initial.prompt_tokens)
       throw failure("要約しても入力のトークン数が減りませんでした。", "summary_not_smaller");
-    if (final.prompt_tokens + limits.outputReserve + 8 > limits.context)
+    if (!fits(final, limits.outputReserve))
       throw failure("要約後もコンテキスト容量を超えています。直近のメッセージを短くするか、新しいチャットを始めてください。", "recent_context_too_large");
     const next = await create(messages, selected.covered, summary, {model: request.model, beforeTokens: initial.prompt_tokens, afterTokens: final.prompt_tokens});
     aborted(signal);

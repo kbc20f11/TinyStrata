@@ -133,6 +133,20 @@ class ApiKeys(unittest.TestCase):
             self.assertNotIn("explicit", str(call.call_args.args[0]))
             self.assertEqual(os.environ["TINYSTRATA_API_KEY"], "dedicated")
 
+    def test_launcher_forwards_fit_max_tokens_only_when_requested(self):
+        for options in ([], ["--fit-max-tokens"]):
+            with self.subTest(options=options), \
+                    mock.patch.object(sys, "argv", ["run.py", "--api-key=explicit", *options]), \
+                    mock.patch("serve.install_guard.assert_installation_ready"), \
+                    mock.patch.object(run.importlib.util, "find_spec", return_value=object()), \
+                    mock.patch.object(run, "prepare", return_value=({"port": 18087}, "config.json")), \
+                    mock.patch.object(subprocess, "call", return_value=0) as call:
+                self.assertEqual(run.main(), 0)
+                command = call.call_args.args[0]
+                self.assertEqual(command[command.index("-m") + 1], "serve.server")
+                self.assertEqual(command.count("--fit-max-tokens"), len(options))
+                self.assertNotIn("explicit", str(command))
+
     def test_external_listener_cannot_silently_lose_existing_authentication(self):
         with mock.patch.dict(os.environ, {"STRATA_API_KEY": "foreign"}, clear=False), \
                 mock.patch.object(sys, "argv", ["serve.server", "--host", "0.0.0.0"]), \

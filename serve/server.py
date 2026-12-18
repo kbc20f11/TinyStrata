@@ -3570,7 +3570,8 @@ def slot_save_dir(value, base: str | None = None) -> str:
 class Service:
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.6-35b-a3b",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
-                 fit_max_tokens: bool = False, generation_defaults: dict | None = None):
+                 fit_max_tokens: bool = False, generation_defaults: dict | None = None,
+                 *, force_fit_max_tokens: bool = False):
         self.intel_gemma_mtp = False
         self.intel_gemma_mtp_resolved = 0
         self.intel_memory_reserve_supported = False
@@ -3600,7 +3601,9 @@ class Service:
         self.template_tokens = dict(getattr(tokenizer, "template_tokens", {}))
         self.call_format = getattr(template, "call_format", "function")
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
-        self.fit_max_tokens = fit_max_tokens          # --fit-max-tokens: clamp the output cap instead of 400
+        self.fit_max_tokens = fit_max_tokens  # Reloaded with the active model profile.
+        # The launch option belongs to the API process, outside ModelSwitcher.MODEL_FIELDS.
+        self.force_fit_max_tokens = force_fit_max_tokens
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
         self.reasoning_close_retry = False            # #1053 (opt-in): close the thinking once when a reply ends inside it
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
@@ -4090,6 +4093,10 @@ class Service:
         effort = self.effort_default()
         policy = thinking_api.capabilities(self.model)
         req = thinking_api.normalize_request(req, policy)
+        if api != "openai":
+            req.pop("fit_max_tokens", None)
+        elif "fit_max_tokens" in req and type(req["fit_max_tokens"]) is not bool:
+            raise ValueError("fit_max_tokens には true または false を指定してください。")
         if tool_choice_of(req.get("tool_choice"))[0] == "none":
             # A per-turn opt-out also overrides an MCP opt-in inherited from the session.
             req.pop("strata_mcp", None)
@@ -4749,6 +4756,10 @@ class Service:
                              f"Send max_tokens at most {available}, or enable fit_max_tokens")
         return available
 
+    def allow_token_fit(self, req):
+        # A request may opt in, but cannot disable a server-wide limit policy.
+        return self.force_fit_max_tokens or self.fit_max_tokens or (req or {}).get("fit_max_tokens") is True
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None):
         """-> (ids, thinking, max_new). An omitted limit uses the configured default, bounded by remaining context.
         An explicit non-positive max_new means the rest of the context. `force`: without thinking the reply starts with it, so it ends the
@@ -4762,7 +4773,7 @@ class Service:
         default_limit = max_new is None or bool((req or {}).get("_tinystrata_default_max_tokens"))
         if max_new is None:
             max_new = self.default_max_tokens
-        flexible_limit = default_limit or max_new <= 0 or self.fit_max_tokens
+        flexible_limit = default_limit or max_new <= 0 or self.allow_token_fit(req)
         self.embeddings.clover_limit_flexible = False
         fetched = self._note_unreadable_tool_images(messages, cancel)
         ids = self.encode_prompt(messages, tools, kwargs)
@@ -4867,7 +4878,7 @@ class Service:
             if max_new <= 0:
                 max_new = room
             elif max_new > room:
-                if not self.fit_max_tokens and not default_limit:
+                if not flexible_limit:
                     raise ValueError("request exceeds the context window: "
                                      f"入力 {prompt_tokens} トークンと最大出力 {max_new} トークンの合計が"
                                      f"上限 {ctx} トークンを超えています。max_tokens を {max(0, room)} 以下にしてください。"
@@ -5045,7 +5056,7 @@ class Service:
         sampling = {k: v for k, v in (sampling or {}).items() if k != "_tinystrata_turn_at"}
         turn_at = getattr(self.embeddings, "turn_at", None)
         self.embeddings.turn_at = None
-        flexible_clover_limit = self.fit_max_tokens or bool(getattr(self.embeddings, "clover_limit_flexible", False))
+        flexible_clover_limit = self.allow_token_fit(sampling) or bool(getattr(self.embeddings, "clover_limit_flexible", False))
         self.embeddings.clover_limit_flexible = False
         if isinstance(turn_at, int) and not isinstance(turn_at, bool) and 0 < turn_at < len(ids):
             sampling["_tinystrata_turn_at"] = turn_at
@@ -5195,7 +5206,8 @@ class Service:
                         if getattr(self.engine, "context_auto", False):
                             ctx = self.engine.max_context
                             room = ctx - CTX_SLACK - prompt_size
-                            can_fit = self.fit_max_tokens or (self.clover_preview_block(sampling) is not None and flexible_clover_limit)
+                            can_fit = self.allow_token_fit(sampling) or (
+                                self.clover_preview_block(sampling) is not None and flexible_clover_limit)
                             if room < 1 or (max_new > room and not can_fit):
                                 raise ValueError("request exceeds the context window after automatic environment "
                                                  f"selection: prompt ({prompt_size} tokens) + max tokens ({max_new}) "
@@ -5770,7 +5782,12 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
         messages += [{"role": "tool", "content": r} for r in results]
         try:
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, cancel=cancel)
+            # Recount the expanded tool transcript against the original cap. The
+            # first prepare already resolved strata_prefix to a token boundary.
+            followup = None
+            if sampling.get("fit_max_tokens") is True:
+                followup = {k: v for k, v in sampling.items() if k != "strata_prefix"}
+            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, req=followup, cancel=cancel)
         except ClientGone:                                      # #1999: the client left while a picture was prepared
             done = {**done, "finish": "cancel"}
             break
@@ -8234,7 +8251,7 @@ def main() -> int:
                                           clover_vision=bool(vision) and clover_vision_enabled(cfg)),
                   model_name=default_model_name(cfg), vision=vision,
                   sampling_defaults=sampling_defaults,
-                  fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True,
+                  fit_max_tokens=cfg.get("fit_max_tokens") is True, force_fit_max_tokens=a.fit_max_tokens,
                   generation_defaults=cfg)
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
     if cfg.get("prevent_sleep") is not None and not isinstance(cfg["prevent_sleep"], bool):
