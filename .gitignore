@@ -78,6 +78,7 @@
 !/tests/test_package_windows_api.py
 !/tests/test_windows_release.py
 !/tests/test_qwen4_managed.py
+!/tests/test_qwen4_native_usage.py
 !/tests/test_qwen4_model_lifecycle.py
 !/tests/test_proofread.py
 !/tests/test_proofread_text.py

@@ -56,7 +56,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))   # run as a script as well as a module
-from serve.frontend import (THINK_END, ChatTemplate, Event, InklingOutputParser, OutputParser, anthropic_to_messages,  # noqa: E402
+from serve.frontend import (CALL_END, THINK_END, ChatTemplate, Event, InklingOutputParser, OutputParser, anthropic_to_messages,  # noqa: E402
                             effort_kwargs, forced_call, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages,
                             tool_choice_of, unmark_think_literals)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
@@ -5318,13 +5318,18 @@ class Service:
         # when the last generated character was a quote or a backtick.
         budget_close = "\n" + reasoning_close if reasoning_close == THINK_END else reasoning_close
         budget_wrap, answer_reserve = reasoning_wrap, 0
-        allow_tool_calls = tool_choice_of(sampling.get("tool_choice"))[0] != "none"
+        # Qwen4 can answer with an XML example even when the client offered no tools (Basalt #3353).
+        # Use the effective list, including MCP tools. A declared name needs no parameter schema.
+        qwen4_xml = self.model == qwen4.MODEL and self.call_format == "function"
+        allow_tool_calls = tool_choice_of(sampling.get("tool_choice"))[0] != "none" and (not qwen4_xml or bool(tools))
         if not allow_tool_calls:
             tools = None
+        qwen4_end_id = getattr(self.tok, "special_tokens", {}).get(CALL_END) if qwen4_xml and tools else None
         repair_tool_tail = (self.call_format == "function" and bool(tools) and not force
                             and not getattr(self.embeddings, "path", None))
         parser = InklingOutputParser(tools) if self.call_format == "inkling2" else OutputParser(thinking=thinking, tools=tools, stream_tools=True, recover=self.tool_call_recovery,
                               call_format=self.call_format, repair_tail=repair_tool_tail, allow_tool_calls=allow_tool_calls,
+                              qwen4_end_id=qwen4_end_id,
                               opened=(self.call_format == "gemma" and
                                       self.tok.decode(ids[-32:]).endswith("<|channel>thought\n")))
         detok, n, finish = Detokenizer(self.tok), 0, "length"
@@ -5334,7 +5339,7 @@ class Service:
         def parse_piece(token, piece, *, injected_close=False):
             if self.call_format == "inkling2":
                 return parser.feed_token(piece, token in special_ids)
-            return parser.feed(piece, injected_close=injected_close)
+            return parser.feed(piece, injected_close=injected_close, token_id=token)
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
         stop_list = stop_strings(sampling)
@@ -5684,7 +5689,8 @@ class Service:
                                 if remaining >= 16:
                                     tool_tail_retried, abandoned_tail = True, dead
                                     parser = OutputParser(thinking=False, tools=tools, stream_tools=True,
-                                                          recover=self.tool_call_recovery, repair_tail=True)
+                                                          recover=self.tool_call_recovery, repair_tail=True,
+                                                          qwen4_end_id=qwen4_end_id)
                                     prompt, finish, tail = retry, "length", ""
                                     max_new = n + remaining
                                     print("[strata] unreadable terminal tool markup: continuing the answer once",
@@ -5814,6 +5820,10 @@ class Service:
                 Path(emb).unlink(missing_ok=True)
             if inkling_files is not None:
                 inkling_files.cleanup()
+        if qwen4_end_id is not None and finish == "stop":
+            # An explicit stop inside the held text still cuts it at the requested position.
+            if not stops or not any(s in stops.held + parser.buf for s in stop_list):
+                parser.discard_orphan_tail()
         for ev in cut(parser.finish(finish)):
             yield "event", ev
         if abandoned_tail and not retried_output and finish == "stop" and not (stops and stops.hit is not None):

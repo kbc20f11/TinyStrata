@@ -1,4 +1,4 @@
-"""Explicit tool_choice=none must hold even if the model emits valid tool syntax."""
+"""Tool visibility and Qwen4's control-token handling across all three chat APIs."""
 import json
 from io import BytesIO
 from pathlib import Path
@@ -22,12 +22,19 @@ class ChannelTokenizer(server.ByteTokenizer):
     special_tokens = {s: 256 + i for i, s in enumerate(SPECIALS)}
 
 
+class QwenTokenizer(server.ByteTokenizer):
+    SPECIALS = server.ByteTokenizer.SPECIALS + ["<tool_call>", "</tool_call>"]
+    special_tokens = {s: 256 + i for i, s in enumerate(SPECIALS)}
+
+
 class ToolChoiceNone(unittest.TestCase):
     def setUp(self):
-        tok = server.ByteTokenizer()
-        self.engine = server.MockEngine(tok, CALL)
+        self.serve(server.ByteTokenizer(), CALL)
+
+    def serve(self, tok, script, **kwargs):
+        self.engine = server.MockEngine(tok, script)
         template = ChatTemplate(Path(__file__).resolve().parents[1] / "serve/chat_template.jinja")
-        self.svc = server.Service(self.engine, tok, template)
+        self.svc = server.Service(self.engine, tok, template, **kwargs)
         self.handler = object.__new__(server.make_handler(self.svc))
         self.handler.headers = {"Content-Type": "application/json"}
         self.handler._watch_client = lambda cancel: None
@@ -45,6 +52,23 @@ class ToolChoiceNone(unittest.TestCase):
         self.assertEqual(status, 200, body)
         return body
 
+    def assert_text(self, route, req, expected):
+        result = self.request(route, req)
+        stream = self.request(route, req, True)
+        for body in (result, stream):
+            self.assertNotRegex(json.dumps(body), r'"(?:tool_calls|tool_use|function_call|input_json_delta)"')
+        if route == self.handler._openai:
+            text = result["choices"][0]["message"]["content"]
+            chunks = (c["choices"][0]["delta"].get("content", "") for c in stream)
+        elif route == self.handler._responses:
+            text = result["output"][0]["content"][0]["text"]
+            chunks = (c["delta"] for c in stream if c["type"] == "response.output_text.delta")
+        else:
+            text = result["content"][0]["text"]
+            chunks = (c["delta"]["text"] for c in stream if c.get("delta", {}).get("type") == "text_delta")
+        self.assertEqual(text, expected)
+        self.assertEqual("".join(chunks), expected)
+
     def test_no_structured_calls_in_any_wire_format(self):
         responses = {"input": "Give an example.", "reasoning": {"effort": "none"},
                      "tools": [{"type": "function", **TOOL}], "tool_choice": "none"}
@@ -54,21 +78,73 @@ class ToolChoiceNone(unittest.TestCase):
         for route, req in ((self.handler._openai, CHAT), (self.handler._responses, responses),
                            (self.handler._anthropic, anthropic)):
             with self.subTest(route=route.__name__):
-                result = self.request(route, req)
-                stream = self.request(route, req, True)
-                self.assertIn(CALL, json.dumps(result))
-                self.assertTrue(stream)
-                for body in (result, stream):
-                    self.assertNotRegex(json.dumps(body), r'"(?:tool_calls|tool_use|function_call|input_json_delta)"')
-                if route == self.handler._openai:
-                    chunks = (c["choices"][0]["delta"].get("content", "") for c in stream)
-                elif route == self.handler._responses:
-                    chunks = (c["delta"] for c in stream if c["type"] == "response.output_text.delta")
-                else:
-                    chunks = (c["delta"]["text"] for c in stream if c.get("delta", {}).get("type") == "text_delta")
-                self.assertEqual("".join(chunks), CALL)
+                self.assert_text(route, req, CALL)
         self.assertEqual(self.request(self.handler._count_tokens, anthropic)["input_tokens"],
                          len(self.engine.last_prompt))
+
+    def test_qwen4_no_offered_tools_keeps_xml_on_all_routes(self):
+        for tok in (server.ByteTokenizer(), QwenTokenizer()):
+            self.serve(tok, CALL, model_name=server.qwen4.MODEL)
+            self.svc.tool_call_recovery = True
+            for route, req in (
+                (self.handler._openai, {"messages": CHAT["messages"], "reasoning_effort": "none"}),
+                (self.handler._responses, {"input": "Give an example.", "reasoning": {"effort": "none"}}),
+                (self.handler._anthropic, {"messages": CHAT["messages"], "thinking": {"type": "disabled"}}),
+            ):
+                for options in ({}, {"tools": []}):
+                    with self.subTest(tokenizer=type(tok).__name__, route=route.__name__, options=options):
+                        self.assert_text(route, {**req, **options}, CALL)
+            self.assert_text(self.handler._openai, CHAT, CALL)
+
+    def test_qwen4_xml_requires_a_tool_not_a_parameter_schema(self):
+        # Other Qwen models keep the original unadvertised XML behavior.
+        req = {"messages": CHAT["messages"], "reasoning_effort": "none"}
+        result = self.request(self.handler._openai, req)
+        self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
+        self.serve(QwenTokenizer(), CALL, model_name=server.qwen4.MODEL)
+        req["tools"] = [{"type": "function", "function": {"name": "lookup"}}]
+        result = self.request(self.handler._openai, req)
+        message = result["choices"][0]["message"]
+        call, = message["tool_calls"]
+        self.assertEqual(call["function"]["name"], "lookup")
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"city": "Tokyo"})
+        stream = self.request(self.handler._openai, req, True)
+        self.assertEqual(stream[-1]["choices"][0]["finish_reason"], "tool_calls")
+
+    def test_qwen4_native_orphan_is_removed_only_when_terminal(self):
+        tail = "\n</parameter>\n</function>\n</tool_call>"
+        req = {**CHAT, "tool_choice": "auto"}
+        self.serve(QwenTokenizer(), "Story." + tail + "\n", model_name=server.qwen4.MODEL)
+        self.assert_text(self.handler._openai, req, "Story.")
+        self.assert_text(self.handler._responses, {"input": "Give an example.", "reasoning": {"effort": "none"},
+                                                 "tools": [{"type": "function", **TOOL}]}, "Story.")
+        self.assert_text(self.handler._anthropic, {"messages": CHAT["messages"], "thinking": {"type": "disabled"},
+                                                  "tools": [{"name": "lookup", "input_schema": TOOL["parameters"]}]},
+                         "Story.")
+        self.assert_text(self.handler._openai, {**req, "stop": "</function>"}, "Story.\n</parameter>\n")
+        self.assert_text(self.handler._openai, {**req, "max_tokens": len(self.engine.script) - 1}, "Story." + tail + "\n")
+        self.assert_text(self.handler._openai, CHAT, "Story." + tail + "\n")
+        for text in ("Story." + tail + "\nMore", "Example:\n```xml" + tail, "Example:\n~~~xml" + tail,
+                     "引用「" + tail, "> Example" + tail, "Story.\n</function>\n</tool_call>"):
+            with self.subTest(text=text):
+                self.serve(QwenTokenizer(), text, model_name=server.qwen4.MODEL)
+                self.assert_text(self.handler._openai, req, text)
+        # Same decoded bytes, including the exact triplet, without a special end token.
+        self.serve(QwenTokenizer(), "", model_name=server.qwen4.MODEL)
+        self.engine.script = self.svc.tok.encode("Story." + tail) + self.engine.script
+        self.assert_text(self.handler._openai, req, "Story." + tail)
+
+    def test_native_orphan_after_reasoning_holds_at_each_split(self):
+        prefix = "検討</think>回答。\n</parameter>\n</function>\n"
+        end_id = QwenTokenizer.special_tokens["</tool_call>"]
+        for split in range(len(prefix) + 1):
+            parser = OutputParser(thinking=True, tools=[TOOL], stream_tools=True, qwen4_end_id=end_id)
+            events = parser.feed(prefix[:split]) + parser.feed(prefix[split:])
+            events += parser.feed("</tool_call>", token_id=end_id)
+            parser.discard_orphan_tail()
+            events += parser.finish()
+            self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), "検討")
+            self.assertEqual("".join(e.text for e in events if e.kind == "content"), "回答。")
 
     def test_mcp_not_started_or_offered_even_for_token_count(self):
         hub = self.svc.mcp = Mock(threads=[])

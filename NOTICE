@@ -215,6 +215,7 @@ ui/web/vendor/highlight/LICENSE and ui/web/vendor/highlight/PROVENANCE.json.
 The UI search/Python tool integration and SQLite history were independently
 implemented after consulting Open WebUI at
 f7ac7ee10962ddec0017f5c29b6740d9b9c5faca (https://github.com/open-webui/open-webui).
+The Japanese citation preview also draws on the issue described in Open WebUI #36764.
 No Open WebUI source or branding assets are incorporated. Its distribution
 license includes branding restrictions.
 Browser Python uses the separately downloaded, pinned Pyodide 314.0.7 runtime
@@ -467,6 +468,10 @@ Niko1221/Strata #10061 by yarik1390 (MIT). Handling of server-inserted
 thinking delimiters follows the failure case in Niko1221/Strata #9998
 by macintog. QSA failure reporting follows jesdga95/basalt #2970 and
 uses the existing Strata device error protocol.
+
+The Qwen4 usage formatting fix follows Niko1221/Strata #10220 by
+nariox (MIT). Qwen4 tool parsing addresses the cases reported in
+jesdga95/basalt #3353 and #3113 (MIT).
 
 Intel Qwen4's int8 KV range handling follows jesdga95/basalt commits
 85eb1f151 and 399e680a2 (MIT, copyright 2026 Jesús Gulfo). The draft

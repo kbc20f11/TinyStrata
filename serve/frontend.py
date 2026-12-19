@@ -783,6 +783,7 @@ class Event:
 THINK_END = "</think>"
 CALL_START = "<tool_call>"
 CALL_END = "</tool_call>"
+QWEN4_ORPHAN_PREFIX = "\n</parameter>\n</function>\n"
 
 # LFM2 list-style calls adapted from PolyStrata serve/frontend.py at
 # 26e4cb5df7996edfb5ff549a63b82d8581e1e658 (MIT).
@@ -1284,7 +1285,7 @@ class OutputParser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, call_format: str = "function", opened: bool = False,
-                 repair_tail: bool = False, allow_tool_calls: bool = True):
+                 repair_tail: bool = False, allow_tool_calls: bool = True, qwen4_end_id: int | None = None):
         self.call_format = call_format
         self.allow_tool_calls = allow_tool_calls
         self.lfm_opening = call_format == "lfm2"
@@ -1293,6 +1294,8 @@ class OutputParser:
         self.buf = ""
         self.lead = call_format == "lfm2" and not thinking
         self.schemas = {t.get("name"): t for t in tools or []} if allow_tool_calls else {}
+        self._qwen4_end_id = qwen4_end_id if self.schemas else None
+        self._orphan_end = False
         self.repair_tail = repair_tail and bool(self.schemas) and call_format == "function"
         self._tail_start = False
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
@@ -1961,11 +1964,26 @@ class OutputParser:
                 self.scall = None
                 self.state, self.lead = "content", True
 
-    def feed(self, delta: str, *, injected_close: bool = False) -> list[Event]:
+    def discard_orphan_tail(self) -> None:
+        """At a natural stop, suppress only a standalone Qwen4 control suffix outside quotes and code."""
+        if not self._orphan_end or not self.line.strip() or self._in_code() or self._in_quoted_text():
+            return
+        # The held newline may itself complete a fence opener, including a tilde fence.
+        snap = self._snap()
+        self._track("\n")
+        if not self.fence:
+            self.buf = self.buf.rstrip("\r\n").removesuffix(QWEN4_ORPHAN_PREFIX + CALL_END)
+        self._restore(snap)
+
+    def feed(self, delta: str, *, injected_close: bool = False, token_id: int | None = None) -> list[Event]:
         if self.call_format == "lfm2":
             return self._feed_lfm2(delta)
         if self.call_format == "gemma":
             return self._feed_gemma(delta)
+        # Basalt #3113. The same spelling produced by ordinary text tokens must survive.
+        if self._qwen4_end_id is not None and delta.strip("\r\n"):
+            self._orphan_end = (token_id == self._qwen4_end_id and delta == CALL_END
+                                and self.state == "content" and self.buf.endswith(QWEN4_ORPHAN_PREFIX))
         self.buf += delta
         out: list[Event] = []
         while True:
@@ -2111,6 +2129,11 @@ class OutputParser:
                     # Hold a partial tag AND the newlines before it: if a tool call follows, they are dropped,
                     # so emitting them early would make streamed and whole outputs differ.
                     j = len(self.buf) - self._hold(self.buf, (CALL_START,))
+                    if self._orphan_end:
+                        j = len(self.buf.rstrip("\r\n")) - len(QWEN4_ORPHAN_PREFIX) - len(CALL_END)
+                    elif self._qwen4_end_id is not None and "\n" in self.buf:
+                        # Until the next token we cannot tell a native closer from its literal spelling.
+                        j = min(j, len(self.buf) - self._hold(self.buf, (QWEN4_ORPHAN_PREFIX + CALL_END,)))
                     if self.recover and self.schemas:            # a line that may be becoming a bare <function=
                         k = self.buf.rfind("\n") + 1
                         tail = self.buf[k:]

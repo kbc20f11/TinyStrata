@@ -32,13 +32,32 @@
   }
 
   function searchTerms(value) {
+    const normalized = value.normalize("NFKC").toLowerCase();
     const terms = new Set();
-    for (const word of value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []) {
+    const tokens = normalized.match(/[\p{L}\p{N}]+/gu) || [];
+    for (const word of tokens) {
       if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)) {
         for (let i = 0; i + 3 <= word.length; i++) terms.add(word.slice(i, i + 3));
       } else if (word.length >= 3 || /^\d{2}$/.test(word)) terms.add(word);
     }
-    return terms;
+    // A short Japanese label such as 横浜市 produces only one trigram. Keep
+    // complete runs separately so 新横浜市 and 横浜市役所 cannot earn this match.
+    const labels = new Set((normalized.match(/[\p{Script=Han}\p{Script=Katakana}ー]+/gu) || [])
+      .filter((word) => word.length === 2 || word.length === 3));
+    const isolated = tokens.length === 1 && labels.has(tokens[0]) ? tokens[0] : "";
+    return {terms, labels, isolated};
+  }
+
+  function excerptQuery(value) {
+    const query = searchTerms(value);
+    const normalized = value.normalize("NFKC");
+    const quotes = normalized.matchAll(/[「『“"]\s*([\p{Script=Han}\p{Script=Katakana}ー]{2,3})\s*[」』”"]/gu);
+    const explicit = new Set(Array.from(quotes, (match) => match[1]));
+    // Don't pick the heading when a table puts the field and value on
+    // separate lines (e.g. 出荷地 / 横浜市 for 出荷地は横浜市です).
+    const field = normalized.match(/[はが:]\s*([\p{Script=Han}\p{Script=Katakana}ー]{2,3})(?:です|でした|だ)?[\s。!?]*$/u);
+    if (!explicit.size && field) explicit.add(field[1]);
+    return {...query, labels: explicit.size ? explicit : query.labels, explicit};
   }
 
   function citationContext(answer) {
@@ -53,7 +72,8 @@
         last = match.end;
       }
       clause = words((clause + part.slice(last)).replace(/https?:\/\/\S+/gi, ""));
-      const context = searchTerms(clause).size ? clause : "";
+      const {terms, labels} = searchTerms(clause);
+      const context = terms.size || labels.size ? clause : "";
       for (const {number} of matches) clauses.set(number, ((clauses.get(number) || "") + " " + (context || previous)).slice(0, 8000));
       if (context) { content.push(context); previous = context; }
     }
@@ -62,7 +82,8 @@
 
   function selectExcerpt(text, nearby = "", answer = "", truncated = false) {
     const fallback = words(text);
-    const queries = [searchTerms(nearby.slice(0, 8000)), searchTerms(answer.slice(0, 16000))].filter((query) => query.size >= 2);
+    const queries = [nearby.slice(0, 8000), answer.slice(0, 16000)].map(excerptQuery)
+      .filter(({terms, labels}) => terms.size >= 2 || labels.size);
     const candidates = [];
     for (const paragraph of queries.length ? text.split(/\r?\n/u) : []) {
       const line = words(paragraph);
@@ -71,7 +92,7 @@
       // so a fact at a window boundary is still visible in a complete passage.
       for (let i = 0; i < line.length; i += MAX_EXCERPT - 80) {
         const excerpt = line.slice(i, i + MAX_EXCERPT);
-        candidates.push({excerpt, clipped: i > 0 || i + excerpt.length < line.length, terms: searchTerms(excerpt)});
+        candidates.push({excerpt, clipped: i > 0 || i + excerpt.length < line.length, ...searchTerms(excerpt)});
         if (i + excerpt.length >= line.length) break;
       }
     }
@@ -80,16 +101,20 @@
       // or measurements that only occur once. Repetition earns no credit.
       const frequencies = new Map();
       const matches = candidates.map(({terms}) => [...terms].filter((term) => {
-        if (!query.has(term)) return false;
+        if (!query.terms.has(term)) return false;
         frequencies.set(term, (frequencies.get(term) || 0) + 1);
         return true;
       }));
       let best = null, score = 0;
       for (let i = 0; i < candidates.length; i++) {
-        if (matches[i].length < 2) continue;
         const candidate = candidates[i];
+        // A single match needs a whole label on one side or an explicit value.
+        const label = query.labels.has(candidate.isolated) || candidate.labels.has(query.isolated);
+        const explicit = query.explicit.size > 0 && [...candidate.labels].some((word) => query.explicit.has(word));
+        if (matches[i].length < 2 && !label && !explicit) continue;
         const weight = matches[i].reduce((sum, term) => sum + (/^\d+$/.test(term) ? 2 : 1) / Math.sqrt(frequencies.get(term)), 0);
-        const rank = weight * (candidate.excerpt.length < 24 ? .65 : 1);
+        const exact = candidate.isolated && candidate.isolated === query.isolated;
+        const rank = weight * (candidate.excerpt.length < 24 ? .65 : 1) + (label ? 1 : 0) + (explicit || exact ? 2 : 0);
         if (rank > score) { best = candidate; score = rank; }
       }
       if (best) return {excerpt: best.excerpt, clipped: best.clipped};
