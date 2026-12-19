@@ -1023,7 +1023,7 @@ diff --git a/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp b/engine/sycl/src/ke
      std::fprintf(stderr, "grouped XMX: the 8x8x16 / sub-group 8 kernel is not built for this device (STRATA_NO_DG2_XMX)\n");
      std::exit(1);
  #endif
-@@ -8160,6 +8166,34 @@
+@@ -8160,6 +8166,35 @@
      gp.off[n] = o; gp.tstart[n] = t; gp.n = n;
      return t;
  }
@@ -1031,25 +1031,26 @@ diff --git a/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp b/engine/sycl/src/ke
 +#if defined(TINYSTRATA_WINDOWS_INTEL) && defined(STRATA_XMX_SG16)
 +// Qwen4's mixed-precision pack uses these six projections. Select the
 +// decoder once per group instead of branching for every 32 values of K.
-+template <int Type, bool Gate> class k_qwen4_group;
++template <class Tile, int Type, bool Gate> class k_qwen4_group;
 +
-+template <int Type, bool Gate>
++template <class Tile, int Type, bool Gate>
 +void project(sycl::queue& q, const sycl::half* X, float* Y, const Grp& gp, int nt, int N, int K) {
-+    launch<Small, k_qwen4_group<Type, Gate>, Type, Gate>(q, Type, Gate, X, Y, gp, nt, N, K);
++    launch<Tile, k_qwen4_group<Tile, Type, Gate>, Type, Gate>(q, Type, Gate, X, Y, gp, nt, N, K);
 +}
 +
++template <class Tile>
 +bool qwen4_group(sycl::queue& q, int ty, bool gu, const sycl::half* X, float* Y, const Grp& gp, int nt, int N, int K) {
 +    if (gu && N == 1024 && K == 2048) {
 +        switch (ty) {
-+            case 18: project<18, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_XXS
-+            case 23: project<23, true>(q, X, Y, gp, nt, N, K); return true;  // IQ4_XS
-+            case 21: project<21, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_S
++            case 18: project<Tile, 18, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_XXS
++            case 23: project<Tile, 23, true>(q, X, Y, gp, nt, N, K); return true;  // IQ4_XS
++            case 21: project<Tile, 21, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_S
 +        }
 +    } else if (!gu && N == 2048 && K == 512) {
 +        switch (ty) {
-+            case 21: project<21, false>(q, X, Y, gp, nt, N, K); return true;
-+            case 12: project<12, false>(q, X, Y, gp, nt, N, K); return true;  // Q4_K
-+            case 23: project<23, false>(q, X, Y, gp, nt, N, K); return true;
++            case 21: project<Tile, 21, false>(q, X, Y, gp, nt, N, K); return true;
++            case 12: project<Tile, 12, false>(q, X, Y, gp, nt, N, K); return true;  // Q4_K
++            case 23: project<Tile, 23, false>(q, X, Y, gp, nt, N, K); return true;
 +        }
 +    }
 +    return false;
@@ -1058,18 +1059,25 @@ diff --git a/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp b/engine/sycl/src/ke
  }  // namespace xmxg
 
  void iq_xmx_grouped(int ty, const uint8_t* const* a, const uint8_t* const* b, const int32_t* cnt, int n,
-@@ -8178,7 +8212,10 @@
+@@ -8178,10 +8213,16 @@
      const bool gu = b != nullptr;
      if (tot / n < 96) {
          const int nt = xmxg::fill<xmxg::Small>(gp, cnt, n);
 -        xmxg::launch<xmxg::Small, xmxg::k_xg_small>(q, ty, gu, Xh, Y, gp, nt, N, K);
 +#if defined(TINYSTRATA_WINDOWS_INTEL) && defined(STRATA_XMX_SG16)
-+        if (!xmxg::qwen4_group(q, ty, gu, Xh, Y, gp, nt, N, K))
++        if (!xmxg::qwen4_group<xmxg::Small>(q, ty, gu, Xh, Y, gp, nt, N, K))
 +#endif
 +            xmxg::launch<xmxg::Small, xmxg::k_xg_small>(q, ty, gu, Xh, Y, gp, nt, N, K);
      } else {
          const int nt = xmxg::fill<xmxg::Big>(gp, cnt, n);
-         xmxg::launch<xmxg::Big, xmxg::k_xg_big>(q, ty, gu, Xh, Y, gp, nt, N, K);
+-        xmxg::launch<xmxg::Big, xmxg::k_xg_big>(q, ty, gu, Xh, Y, gp, nt, N, K);
++#if defined(TINYSTRATA_WINDOWS_INTEL) && defined(STRATA_XMX_SG16)
++        if (!xmxg::qwen4_group<xmxg::Big>(q, ty, gu, Xh, Y, gp, nt, N, K))
++#endif
++            xmxg::launch<xmxg::Big, xmxg::k_xg_big>(q, ty, gu, Xh, Y, gp, nt, N, K);
+     }
+     check("iq_xmx_grouped");
+ }
 diff --git a/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp b/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp
 index 8ca300bd3..f5e5658ed 100644
 --- a/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp
