@@ -25,12 +25,12 @@ The 16K decode rate dipped by 1.2% while median completion improved by 0.64 seco
 
 ## Same-process diagnostics
 
-On the same B390, a separate instrumented build switched between the previous prompt kernels and paired GDN plus eight-query indexer scoring. Each request read all tokens afresh. At 24,576 tokens all six requests returned the same four facts in 71 tokens. The first control averaged 1,883 MHz. The final adjacent pair had comparable input clocks.
+On the same B390, a separate instrumented build switched between the previous prompt kernels and paired GDN plus eight-query indexer scoring. Each request read all tokens afresh. At 24,576 tokens all six requests returned the same four facts in 71 tokens. The first control averaged 2,161 MHz. The final adjacent pair had comparable input clocks.
 
 | 24K case | Mean GPU MHz during input | Input tok/s | Generation tok/s | Completion, s |
 | --- | ---: | ---: | ---: | ---: |
-| Paired GDN and tiled scoring | 2,226 | 423.53 | 32.11 | 60.29 |
-| Previous kernels | 2,216 | 414.70 | 32.16 | 61.54 |
+| Paired GDN and tiled scoring | 2,216 | 423.53 | 32.11 | 60.29 |
+| Previous kernels | 2,211 | 414.70 | 32.16 | 61.54 |
 
 The final 24K pair showed 2.1% higher input throughput and saved 1.25 seconds. The earlier paired-kernel run reached 421.28 tok/s. Tiled scoring alone reached 422.30 tok/s and paired GDN alone reached 420.09 tok/s. The variation across these samples makes it hard to attribute a separate end-to-end gain to GDN. At 8,192 tokens both paths were close to 407–410 tok/s after warmup. All nine 8K outputs matched. The 24K run used the default shared expert path. The 8K diagnostic held a separate shared-expert experiment fixed across all comparisons. That experiment is excluded from the standard build.
 

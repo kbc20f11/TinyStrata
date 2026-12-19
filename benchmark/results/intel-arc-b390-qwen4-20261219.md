@@ -46,14 +46,14 @@ A diagnostic build switched only prompt index scoring between FP32 and the XMX c
 
 | Tokens | Scorer | Mean GPU MHz during input | Input tok/s | Generation tok/s | Completion, s |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 16,384 | FP32 | 1,926 | 407.75 | 30.51 | 42.57 |
-| 16,384 | XMX | 2,158 | 419.91 | 30.92 | 41.37 |
-| 16,384 | XMX | 2,185 | 423.55 | 30.74 | 41.03 |
-| 16,384 | FP32 | 2,198 | 418.59 | 30.83 | 41.49 |
-| 28,672 | XMX | 2,202 | 423.28 | 30.71 | 70.13 |
-| 28,672 | FP32 | 2,181 | 414.38 | 30.63 | 71.57 |
+| 16,384 | FP32 | 2,158 | 407.75 | 30.51 | 42.57 |
+| 16,384 | XMX | 2,186 | 419.91 | 30.92 | 41.37 |
+| 16,384 | XMX | 2,199 | 423.55 | 30.74 | 41.03 |
+| 16,384 | FP32 | 2,206 | 418.59 | 30.83 | 41.49 |
+| 28,672 | XMX | 2,201 | 423.28 | 30.71 | 70.13 |
+| 28,672 | FP32 | 2,201 | 414.38 | 30.63 | 71.57 |
 
-The last 16K pair gained 1.2% in input throughput and saved 0.45 s. At 28K the gain was 2.1% and saved 1.44 s. The GPU reported limit flags under load. The first 16K pair had a wider clock difference. A separate 8,713-token retrieval task returned the same total, both ticket IDs and both suppliers in 53 tokens.
+The last 16K pair gained 1.2% in input throughput and saved 0.45 s. At 28K the gain was 2.1% and saved 1.44 s. The GPU reported limit flags under load. GPU clocks are averaged from the native request start through the end of prefill, using one sample per second. The first 16K pair differed by 28 MHz. A separate 8,713-token retrieval task returned the same total, both ticket IDs and both suppliers in 53 tokens.
 
 The standalone test covers 25 cases through 131,072 tokens, including live tails, row padding and insufficient or misaligned workspace. Scores differed slightly with XMX. All selected IDs matched for those inputs. The original FP32 scorer handles unsupported tiles and insufficient scratch space. Generation kernels are unchanged.
 
