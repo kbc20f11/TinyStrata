@@ -666,6 +666,40 @@ void type18_routing_test(sycl::queue& q, const uint8_t* raw, size_t bytes, int r
     if (!int8_xmx.valid()) throw std::runtime_error("Type18 XMX routing rejected finite inputs");
 #endif
 }
+#ifdef TINYSTRATA_INTEL_MKL
+void iq_plan_test(sycl::queue& q) {
+    strata::intel::PrefillGemm gemm(q, 0, 4096);
+    constexpr int experts = 256, picks = 8;
+    for (int tokens : {1024, 1536, 2048, 3584, 4096}) {
+        Buffer<int32_t> ids(q, tokens * picks), slots(q, tokens * experts + 1), owners(q, 2 * tokens + experts);
+        // One hot expert, empty experts and a different skew in each 512-row slice.
+        for (int t = 0; t < tokens; ++t) {
+            ids[t * picks] = 0;
+            for (int p = 1; p < picks; ++p)
+                ids[t * picks + p] = (experts / picks) * p + (t * (p + 1) + t / 512) % (experts / picks);
+        }
+        strata::intel::ExpertPlan plan{nullptr, slots.data, owners.data, nullptr, nullptr, experts, tokens, picks};
+        for (int slice : {512, tokens}) {
+            if (slice != 512 && tokens != 2048 && tokens != 4096) continue;
+            std::fill_n(slots.data, slots.size, -1);
+            std::fill_n(owners.data, owners.size, -1);
+            const int slices = tokens / slice;
+            const auto counts = gemm.mkl_plan(ids.data, plan, slice);
+            std::vector<int> seen(experts * slices);
+            for (int i = 0; i < tokens * picks; ++i) {
+                const int bin = ids[i] * slices + i / picks / slice;
+                if (slots[bin * slice + seen[bin]++] != i)
+                    throw std::runtime_error("IQ expert plan changed token/pick order");
+            }
+            if (counts.size() != seen.size() || !std::equal(seen.begin(), seen.end(), counts.begin()) ||
+                !std::equal(seen.begin(), seen.end(), owners.data) || owners[seen.size()] != -1 ||
+                slots[tokens * experts] != -1)
+                throw std::runtime_error("IQ expert slice counts or workspace bounds changed");
+        }
+    }
+    std::puts("IQ expert plans passed");
+}
+#endif
 void quant_reference(sycl::queue& q, const char* path) {
     strata::intel::DecodeDp4a dp4a(q);
 #ifdef TINYSTRATA_INTEL_INT8_XMX
@@ -975,7 +1009,7 @@ int main(int argc, char** argv) {
     try {
         strata::paths::Utf8Arguments arguments(argc, argv);
         argc = arguments.argc(); argv = arguments.argv();
-        if (argc > 2) throw std::runtime_error("Usage: intel_qwen_ops_test [quantization-reference.bin | --gdn-paired-only]");
+        if (argc > 2) throw std::runtime_error("Usage: intel_qwen_ops_test [quantization-reference.bin | --gdn-paired-only | --iq-plan-only]");
         const auto device = strata::intel::select_device(0);
         sycl::queue queue(device, [](sycl::exception_list exceptions) {
             for (const auto& error : exceptions) std::rethrow_exception(error);
@@ -985,6 +1019,10 @@ int main(int argc, char** argv) {
             paired_recurrent_test(queue);
             return 0;
         }
+#ifdef TINYSTRATA_INTEL_MKL
+        iq_plan_test(queue);
+        if (argc == 2 && std::strcmp(argv[1], "--iq-plan-only") == 0) return 0;
+#endif
         norm_test(queue);
         activation_test(queue);
         q8_kv_test(queue);

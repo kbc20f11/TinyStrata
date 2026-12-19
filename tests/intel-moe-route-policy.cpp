@@ -1,4 +1,5 @@
 #include "strata/intel/moe_route_policy.hpp"
+#include "strata/intel/iq_batch.hpp"
 #include <array>
 #include <cstdio>
 #include <initializer_list>
@@ -26,7 +27,40 @@ static std::array<int32_t,256> recorded_route(int tokens, int mode) {
     }
     return result;
 }
+static void iq_batches() {
+    using namespace strata::intel;
+    constexpr size_t matrix = 512 * 2048;
+    const int32_t skew[] = {4096, 1, 100, 0, 11};
+    const auto hot = plan_iq_batch(skew, 5, 4096, 2048, 512, 16 * matrix, 4096 * 512, 4096 * 2048);
+    check(hot.experts == 1 && hot.slots == 4096);
+    const auto input_bound = plan_iq_batch(skew, 5, 4096, 512, 2048, 16 * matrix, 4096 * 2048, 8192 * 512);
+    check(input_bound.experts == 1 && input_bound.slots == 4096);
+    const auto gap = plan_iq_batch(skew + 1, 4, 4096, 2048, 512, 16 * matrix, 4096 * 512, 4096 * 2048);
+    check(gap.experts == 2 && gap.slots == 101);
+    check(plan_iq_batch(skew + 1, 4, 4096, 2048, 512, matrix, 4096 * 512, 4096 * 2048).experts == 1);
+    for (int tokens : {1024, 2048, 4096}) for (int mode : {0, 1, 2}) {
+        const auto counts = recorded_route(tokens, mode);
+        int total = 0;
+        for (int first = 0; first < 256;) {
+            if (!counts[first]) { ++first; continue; }
+            const auto batch = plan_iq_batch(counts.data() + first, 256 - first, tokens, 2048, 512,
+                                             16 * matrix, size_t(tokens) * 512, size_t(tokens) * 2048);
+            check(batch.experts > 0 && batch.experts <= IqBatch::limit && batch.slots <= tokens);
+            int row = 0;
+            for (int e = 0; e < batch.experts; ++e) {
+                check(counts[first + e] > 0 && batch.starts[e] == row);
+                for (int token = 0; token < counts[first + e]; ++token, ++row)
+                    check(batch.plan_index(row, tokens) == e * tokens + token);
+            }
+            check(row == batch.slots);
+            total += row;
+            first += batch.experts;
+        }
+        check(total == tokens * 8);
+    }
+}
 int main() { try {
+    iq_batches();
     check(!p::enabled(nullptr)); check(!p::enabled("0")); check(p::enabled("1"));
     for (const char* value : {"", "2", "true", "01", " 1", "1\n"}) rejects([&] { p::enabled(value); });
     for (int tokens : {512,1024}) {

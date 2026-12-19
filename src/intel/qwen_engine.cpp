@@ -146,6 +146,9 @@ class Engine {
     int terminal_token_ = -1;
     bool logits_valid_ = false;
     bool clover_ = false;
+    bool clover_reuse_ = false;
+    bool clover_dense_reuse_ = false;
+    bool iq_plan_ = false;
     // One independent host snapshot; never alias speculative/cancellation
     // scratch. KV rows remain resident and are guarded by both exact prefixes.
     struct TurnSnapshot {
@@ -218,6 +221,15 @@ class Engine {
         const int rows = t.info.shape.size() < 2 ? 1 : int(t.info.shape[1]);
 #ifdef TINYSTRATA_INTEL_MKL
         if (clover_ && gemm_ && tokens > clover_projection_rows) {
+            if (clover_dense_reuse_ && tokens >= 2 * clover_projection_rows && t.info.type != 0 &&
+                    size_t(rows) * width <= context_policy::gemm_weight_elements) {
+                const int bulk = tokens / clover_projection_rows * clover_projection_rows;
+                remember("mkl_clover_dense", gemm_->clover_dense(int(t.info.type), t.data, input, output,
+                    rows, width, bulk, t.layout == WeightLayout::Q6Interleaved16));
+                if (bulk != tokens)
+                    matrix(name, input + size_t(bulk) * width, output + size_t(bulk) * rows, tokens - bulk);
+                return;
+            }
             for (int i = 0; i < tokens; i += clover_projection_rows)
                 matrix(name, input + size_t(i) * width, output + size_t(i) * rows,
                        std::min(clover_projection_rows, tokens - i));
@@ -464,6 +476,17 @@ class Engine {
     void moe(const std::string& prefix, int tokens) {
         int rows = tokens;
 #ifdef TINYSTRATA_INTEL_MKL
+        static_assert(clover_projection_rows == PrefillGemm::clover_slice);
+        if (clover_reuse_ && tokens >= 2 * clover_projection_rows &&
+            tensor(prefix + "ffn_gate_exps.weight").layout == WeightLayout::ExpertInterleaved16) {
+            const int bulk = tokens / clover_projection_rows * clover_projection_rows;
+            moe_rows(prefix, bulk, h_, x_);
+            if (bulk != tokens) {
+                const size_t tail = size_t(bulk) * n_;
+                moe_rows(prefix, tokens - bulk, h_ + tail, x_ + tail);
+            }
+            return;
+        }
         if (clover_ && gemm_) rows = std::min(rows, clover_projection_rows);
 #endif
         for (int i = 0; i < tokens; i += rows) {
@@ -519,6 +542,15 @@ class Engine {
         const bool grouped = tokens >= 64 || small_dp || prefill_dp || interleaved_experts;
         plan.tile_width = interleaved_experts ? (tokens == 1 ? 1 : 4) : prefill_dp ? 4 : small_dp ? (verify_xmx_ ? 4 : 2) : prefill_xmx_ && tokens >= 64 ? 8 : 4;
         bool route_packed_q8 = false;
+#ifdef TINYSTRATA_INTEL_MKL
+        std::vector<int32_t> slice_counts;
+        if (clover_reuse_ && tokens > clover_projection_rows) {
+            if (!interleaved_experts) throw std::logic_error("Clover slice reuse requires interleaved experts");
+            slice_counts = gemm_->mkl_plan(ids, plan, clover_projection_rows);
+        } else if (iq_plan_ && tokens == chunk_ && interleaved_experts) {
+            slice_counts = gemm_->mkl_plan(ids, plan, tokens);
+        } else
+#endif
         if (grouped) {
             auto expert_plan = plan_experts(q_, ids, plan);
             remember("expert_plan", expert_plan);
@@ -545,9 +577,15 @@ class Engine {
         }
         auto product = [&](const ResidentTensor& weight, const float* input, float* output, int rows, int width, bool separate) {
 #ifdef TINYSTRATA_INTEL_MKL
+            if (clover_ && !slice_counts.empty()) {
+                remember("mkl_clover_experts", gemm_->clover_selected(int(weight.info.type), weight.data,
+                    weight.bytes / experts, plan, slice_counts, input, output, rows, width, separate));
+                return;
+            }
             if (interleaved_experts && gemm_ && tokens >= 512 && !route_packed_q8) {
                 remember("mkl_interleaved_experts", gemm_->selected(int(weight.info.type), weight.data, weight.bytes / experts,
-                    plan, input, output, rows, width, separate, true));
+                    plan, input, output, rows, width, separate, true, false,
+                    slice_counts.empty() ? nullptr : slice_counts.data()));
                 return;
             }
 #endif
@@ -968,6 +1006,7 @@ public:
             chunk_ = chunks.rows;
             context_shape = chunk_shape(chunk_);
             direct_kv_prefill_ = context_shape.direct_kv_prefill;
+            clover_dense_reuse_ = clover_ && gpu_mkl_prefill && measured_b390_device;
             const bool paired_gdn_supported = measured_b390_device && selected_device.capabilities.subgroup16 &&
                 hk_ == 16 && hv_ == 32;
             // Full chunks only. Partial chunks and MTP verification keep the original recurrence.
@@ -1093,6 +1132,8 @@ public:
             const bool direct_iq_experts = expert_layout && full_chunk_fast_path &&
                 moe_route_policy::measured_device({selected_device.vendor_id, selected_device.device_id,
                     selected_device.integrated, moe_ptl_h_aot});
+            iq_plan_ = !clover_ && gpu_mkl_prefill && direct_iq_experts && (chunk_ == 2048 || chunk_ == 4096);
+            clover_reuse_ = clover_ && gpu_mkl_prefill && direct_iq_experts && chunk_ >= 2 * clover_projection_rows;
             const int projection_rows = clover_ ? std::min(chunk_, clover_projection_rows) : chunk_;
             if (prefill_mkl) gemm_ = std::make_unique<PrefillGemm>(q_, direct_kv_prefill_ ? 0 : context_, chunk_, direct_iq_experts ? projection_rows : 0);
 #endif

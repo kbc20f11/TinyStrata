@@ -1,4 +1,5 @@
 #include "strata/intel/prefill_gemm.hpp"
+#include "strata/intel/iq_batch.hpp"
 #include "strata/intel/context_policy.hpp"
 #include "strata/intel/q6_interleave.hpp"
 #include "strata/artifact/gguf_reader.hpp"
@@ -61,15 +62,35 @@ struct PrefillGemm::Impl {
             size_t(tokens) * width > input_elements || (selected && size_t(tokens) * rows > output_elements))
             throw std::invalid_argument("Intel GEMM exceeds bounded scratch");
     }
-    sycl::event gemm(float* destination, int rows, int width, int tokens, const std::vector<sycl::event>& dependencies, bool transposed_storage = false, int output_stride = 0) {
+    sycl::event gemm(float* destination, int rows, int width, int tokens, const std::vector<sycl::event>& dependencies, bool transposed_storage = false,
+                     int output_stride = 0, size_t input_offset = 0, size_t weight_offset = 0) {
         return oneapi::mkl::blas::row_major::gemm(q, oneapi::mkl::transpose::nontrans,
             transposed_storage ? oneapi::mkl::transpose::nontrans : oneapi::mkl::transpose::trans,
-            tokens, rows, width, 1.f, input, width, weights, transposed_storage ? rows : width, 0.f, destination, output_stride ? output_stride : rows, oneapi::mkl::blas::compute_mode::standard, dependencies);
+            tokens, rows, width, 1.f, input + input_offset, width, weights + weight_offset, transposed_storage ? rows : width,
+            0.f, destination, output_stride ? output_stride : rows, oneapi::mkl::blas::compute_mode::standard, dependencies);
     }
 };
 PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, int direct_iq_chunk, int max_input_width, int max_expert_rows)
     : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_iq_chunk, max_input_width, max_expert_rows)) {}
 PrefillGemm::~PrefillGemm() = default;
+sycl::event PrefillGemm::clover_dense(int type, const uint8_t* weights, const float* input, float* output,
+        int rows, int width, int tokens, bool interleaved_q6) {
+    auto& p = *impl_;
+    constexpr int slice = clover_slice;
+    if (tokens < slice || tokens % slice || !p.q.is_in_order())
+        throw std::invalid_argument("Invalid Clover dense slice");
+    // The entire decoded weight must fit the arena. For multi-tile weights the
+    // first projection leaves only the final tile, which cannot be reused.
+    p.validate(rows, width, slice, false);
+    auto last = interleaved_q6
+        ? dense_interleaved_q6(weights, input, output, rows, width, slice)
+        : dense(type, weights, input, output, rows, width, slice);
+    for (int first = slice; first < tokens; first += slice) {
+        const auto x = convert_half(p.q, input + size_t(first) * width, p.input, size_t(slice) * width);
+        last = p.gemm(output + size_t(first) * rows, rows, width, slice, {last, x}, interleaved_q6);
+    }
+    return last;
+}
 sycl::event PrefillGemm::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens, int output_stride) {
     auto& p = *impl_;
     if(rows<1||width<1||tokens<1||size_t(tokens)*width>p.input_elements||size_t(width)>p.weight_elements ||
@@ -141,7 +162,8 @@ sycl::event PrefillGemm::dense_interleaved_q6(const uint8_t* weights, const floa
     return p.gemm(output, rows, width, tokens, {w,x}, true, output_stride);
 }
 sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t expert_bytes, ExpertPlan plan,
-    const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved, bool packed_k_blocks) {
+    const float* input, float* output, int rows, int width, bool separate_inputs, bool interleaved, bool packed_k_blocks,
+    const int32_t* ready_counts) {
     auto& p = *impl_;
     p.validate(rows, width, plan.tokens, true);
     const bool direct_unpack = plan.tokens == p.direct_iq_chunk && plan.experts == 256 &&
@@ -157,8 +179,11 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
     if(plan.experts<1||plan.experts>512||!plan.counts)throw std::invalid_argument("Invalid expert count control");
     std::vector<int32_t> count_readback;
     const int32_t* counts=plan.counts;
-    const auto count_kind=sycl::get_pointer_type(plan.counts,p.q.get_context());
-    if(count_kind==sycl::usm::alloc::device){
+    if (ready_counts) {
+        if (!p.q.is_in_order()) throw std::invalid_argument("Shared expert routing requires an in-order queue");
+        counts = ready_counts;
+    } else if (const auto count_kind=sycl::get_pointer_type(plan.counts,p.q.get_context());
+               count_kind==sycl::usm::alloc::device){
         count_readback.resize(size_t(plan.experts));
         p.q.memcpy(count_readback.data(),plan.counts,size_t(plan.experts)*sizeof(int32_t)).wait_and_throw();
         counts=count_readback.data();
@@ -166,12 +191,58 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
         if(count_kind==sycl::usm::alloc::unknown)throw std::invalid_argument("Expert counts require USM in the GEMM context");
         p.q.wait_and_throw(); // Preserve the established host/shared-USM path.
     }
+    // Pack only adjacent, complete matrices. Preserve the original expert
+    // row counts and oneMKL accumulation for each separate matrix.
+    const bool iq_batch = direct_unpack && plan.tokens >= 2048 &&
+        ((!separate_inputs && rows == 512 && width == 2048) ||
+         (separate_inputs && rows == 2048 && width == 512));
     sycl::event last;
     for (int expert = 0; expert < plan.experts; ++expert) {
         const int count = counts[expert];
         if (!count) continue;
         if (count < 0 || count > plan.tokens) throw std::runtime_error("Invalid expert token count");
         const uint8_t* source = weights + size_t(expert) * expert_bytes;
+        if (iq_batch) {
+            const IqBatch batch = plan_iq_batch(counts + expert, plan.experts - expert, plan.tokens, rows, width,
+                                                p.weight_elements, p.input_elements, p.output_elements);
+            if (batch.experts > 1) {
+                const auto decoded = dequantize_interleaved_iq_half(p.q, type, source, p.weights,
+                                                                     batch.experts * rows, width);
+                const int picks = plan.picks;
+                const int stride = plan.tokens;
+                const int32_t* slots = plan.slots + size_t(expert) * stride;
+                sycl::half* gathered = p.input;
+                constexpr int lanes = 128;
+                const sycl::range<1> work(size_t(batch.slots) * lanes);
+                const auto packed = p.q.parallel_for(work, [=](sycl::id<1> i) {
+                    const int row = int(i[0]) / lanes;
+                    const int slot = slots[batch.plan_index(row, stride)];
+                    const int src = separate_inputs ? slot : slot / picks;
+                    for (int k = int(i[0]) % lanes; k < width; k += lanes)
+                        gathered[row * width + k] = sycl::half(input[src * width + k]);
+                });
+                // Same in-order queue, same FP16 operands, same per-expert
+                // oneMKL calls. Never round up or merge reduction dimensions.
+                sycl::event dot;
+                for (int e = 0; e < batch.experts; ++e) {
+                    const size_t start = size_t(batch.starts[e]);
+                    dot = p.gemm(p.output + start * rows, rows, width, counts[expert + e], {decoded, packed},
+                                 false, 0, start * width, size_t(e) * rows * width);
+                }
+                const float* result = p.output;
+                last = p.q.submit([&](sycl::handler& h) {
+                    h.depends_on(dot);
+                    h.parallel_for(work, [=](sycl::id<1> i) {
+                        const int row = int(i[0]) / lanes;
+                        const int slot = slots[batch.plan_index(row, stride)];
+                        for (int k = int(i[0]) % lanes; k < rows; k += lanes)
+                            output[slot * rows + k] = result[row * rows + k];
+                    });
+                });
+                expert += batch.experts - 1;
+                continue;
+            }
+        }
         sycl::event w;
         if (direct_unpack) {
             w = dequantize_interleaved_iq_half(p.q, type, source, p.weights, rows, width);
@@ -294,6 +365,107 @@ sycl::event PrefillGemm::attention(const float* queries, const float* gates, con
                 const size_t index = (id[0] / 256 * heads + head) * 256 + id[0] % 256;
                 output[index] /= 1.f + sycl::exp(-gates[index]);
             });
+        });
+    }
+    return last;
+}
+
+std::vector<int32_t> PrefillGemm::mkl_plan(const int32_t* ids, ExpertPlan plan, int slice) {
+    auto& p = *impl_;
+    const bool full = plan.tokens == slice && (slice == 2048 || slice == 4096);
+    const bool clover = slice == clover_slice && plan.tokens >= 2 * slice && plan.tokens % slice == 0;
+    if (!p.q.is_in_order() || !ids || !plan.slots || !plan.owners || plan.experts != 256 || plan.picks != 8 ||
+        plan.tokens > context_policy::gemm_max_tokens || (!full && !clover))
+        throw std::invalid_argument("Invalid oneMKL expert routing geometry");
+    // These projections do not use the tile list. Its existing owner arena
+    // has at least T + experts entries and the bins need at most T/2.
+    const int slices = plan.tokens / slice;
+    const size_t bins = size_t(slices) * plan.experts;
+    std::vector<int32_t> counts(bins);
+    constexpr int lanes = 128;
+    p.q.parallel_for(sycl::nd_range<1>(bins * lanes, lanes), [=](sycl::nd_item<1> it) {
+        const int bin = int(it.get_group_linear_id()), lane = int(it.get_local_linear_id());
+        const int expert = bin / slices, entries = slice * plan.picks / lanes;
+        const int start = (bin % slices) * slice * plan.picks + lane * entries;
+        // Each work item scans contiguous entries. The prefix sum places
+        // the selected slots in the same token/pick order as plan_experts.
+        uint32_t masks[8];
+        int count = 0;
+        for (int i = 0; i < entries; i += 32) {
+            uint32_t mask = 0;
+            for (int b = 0; b < 32; ++b)
+                mask |= uint32_t(ids[start + i + b] == expert) << b;
+            masks[i / 32] = mask;
+            count += sycl::popcount(mask);
+        }
+        int offset = sycl::exclusive_scan_over_group(it.get_group(), count, sycl::plus<int>());
+        if (lane == lanes - 1) plan.owners[bin] = offset + count;
+        for (int i = 0; i < entries; i += 32) {
+            for (uint32_t mask = masks[i / 32]; mask; mask &= mask - 1) {
+                const int index = start + i + sycl::ctz(mask);
+                if (offset < slice) plan.slots[bin * slice + offset++] = index;
+            }
+        }
+    });
+    p.q.memcpy(counts.data(), plan.owners, bins * sizeof(int32_t)).wait_and_throw();
+    for (const int count : counts)
+        if (count < 0 || count > slice) throw std::runtime_error("Invalid oneMKL expert count");
+    return counts;
+}
+
+sycl::event PrefillGemm::clover_selected(int type, const uint8_t* weights, size_t expert_bytes,
+        ExpertPlan plan, const std::vector<int32_t>& counts,
+        const float* input, float* output, int rows, int width, bool separate_inputs) {
+    auto& p = *impl_;
+    p.validate(rows, width, plan.tokens, true);
+    const int slices = plan.tokens / clover_slice;
+    const int bytes = type == 14 ? 210 : type == 18 ? 98 : type == 21 ? 110 : type == 22 ? 82 : 0;
+    const size_t original = size_t(rows) * (width / 256) * bytes;
+    if (!bytes || rows % 16 || width % 256 || original > p.output_elements * sizeof(float) ||
+            expert_bytes != quant_interleaved_bytes(rows, width, bytes) ||
+            plan.experts != 256 || plan.picks != 8 || slices < 2 || plan.tokens % clover_slice ||
+            counts.size() != size_t(slices) * plan.experts)
+        throw std::invalid_argument("Invalid Clover sliced expert layout");
+    sycl::event last;
+    for (int expert = 0; expert < plan.experts; ++expert) {
+        const int32_t* count = counts.data() + expert * slices;
+        const int peak = *std::max_element(count, count + slices);
+        if (!peak) continue;
+        const auto* source = weights + size_t(expert) * expert_bytes;
+        sycl::event w;
+        if (type == 14) {
+            auto* restored = reinterpret_cast<uint8_t*>(p.output);
+            p.q.parallel_for(sycl::range<1>(original), [=](sycl::id<1> id) {
+                restored[id[0]] = source[quant_interleaved_offset(id[0], width, bytes)];
+            });
+            w = dequantize_half(p.q, type, restored, p.weights, size_t(rows) * width);
+        } else {
+            w = dequantize_interleaved_iq_half(p.q, type, source, p.weights, rows, width);
+        }
+        const int32_t* slots = plan.slots + size_t(expert) * plan.tokens;
+        const int32_t* sizes = plan.owners + expert * slices;
+        auto* gathered = p.input;
+        const int picks = plan.picks;
+        const auto x = p.q.parallel_for(sycl::range<2>(slices, size_t(peak) * width), [=](sycl::id<2> id) {
+            const size_t slot = id[1] / width;
+            if (slot >= size_t(sizes[id[0]])) return;
+            const size_t base = id[0] * clover_slice;
+            const size_t entry = size_t(slots[base + slot]);
+            gathered[base * width + id[1]] = sycl::half(input[(separate_inputs ? entry : entry / picks) * width + id[1] % width]);
+        });
+        // Each slice keeps its original oneMKL shape and a 512-row aligned base.
+        // Only the weight conversion and movement share work across slices.
+        for (int i = 0; i < slices; ++i) {
+            if (!count[i]) continue;
+            const size_t base = size_t(i) * clover_slice;
+            p.gemm(p.output + base * rows, rows, width, count[i], {w, x}, false, 0, base * width);
+        }
+        const float* result = p.output;
+        last = p.q.parallel_for(sycl::range<2>(slices, size_t(peak) * rows), [=](sycl::id<2> id) {
+            const size_t slot = id[1] / rows;
+            if (slot >= size_t(sizes[id[0]])) return;
+            const size_t base = id[0] * clover_slice;
+            output[size_t(slots[base + slot]) * rows + id[1] % rows] = result[base * rows + id[1]];
         });
     }
     return last;
