@@ -59,3 +59,7 @@ class IntelChunkSettings(unittest.TestCase):
                     self.assertEqual(start.call_args.args[1], [flag, "1024"])
                     self.assertEqual(start.call_args.args[4], {chunks.AUTO_ENV: "0", "OTHER": "value"})
                 self.assertEqual(engine.spawn, original)
+
+
+if __name__ == "__main__":
+    unittest.main()
