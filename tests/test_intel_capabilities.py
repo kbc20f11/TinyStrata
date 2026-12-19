@@ -57,14 +57,18 @@ class CompatibilityPolicy(unittest.TestCase):
 
     def test_qwen4_needs_all_parts_of_its_dedicated_b390_contract(self):
         from serve.intel_models import QWEN4_MODEL, QWEN4_PROFILE, QWEN4_CONTRACT
-        ready = report()
+        ready = report(xmx=False)
         ready.update(experimental_models=[QWEN4_MODEL], experimental_profiles={QWEN4_PROFILE: 1},
                      experimental_model_contracts={QWEN4_MODEL: deepcopy(QWEN4_CONTRACT)},
                      images=True, image_protocol="geni_sve1", vision_contract_version=1,
                      context_auto=True, max_context=262144, kv_types=["int8"], experimental_mtp_max_depth=1,
                      os_headroom_control=True, allocation_budget=True)
-        intel.validate_capabilities(ready, model=QWEN4_MODEL, profile=QWEN4_PROFILE,
-                                    requested_context="auto", require_images=True)
+        # Both the previous XMX-only build and the oneMKL dense prefill build support this profile.
+        for mkl in (False, True):
+            with self.subTest(mkl=mkl):
+                ready["build"]["mkl"] = mkl
+                intel.validate_capabilities(ready, model=QWEN4_MODEL, profile=QWEN4_PROFILE,
+                                            requested_context="auto", require_images=True)
         for missing in ("experimental_profiles", "experimental_model_contracts", "context_auto", "image_protocol",
                         "os_headroom_control", "allocation_budget"):
             incomplete = deepcopy(ready)

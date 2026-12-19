@@ -47,6 +47,32 @@ diff --git a/engine/sycl/CMakeLists.txt b/engine/sycl/CMakeLists.txt
  # zeMemAllocHost for the host memory a kernel polls (include/strata/sycl_queue.hpp, host_malloc_polled): only when libze-dev's header is there
  find_library(STRATA_ZE_LOADER ze_loader)
  if(STRATA_ZE_LOADER)
+@@ -310,10 +333,9 @@
+             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/moe_fused_stub.cpp   # upstream's fused int8 kernels: not built here
+             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/xmx_moe.dp.cpp         # A770 port: grouped XMX expert GEMM
+             ${CMAKE_CURRENT_SOURCE_DIR}/src/prefill/esimd_moe.dp.cpp)       # 151-b70: fused int8 DPAS expert products (ESIMD, Battlemage)
+-# Windows has no oneMKL in the toolchain we build with: the dense prompt GEMM is then the engine's own XMX kernel
+-# (src/prefill/xmx_dense_gemm.dp.cpp).  Linux keeps oneMKL unless -DSTRATA_SYCL_NO_ONEMKL=ON; STRATA_DENSE_XMX=1 at run time takes the own
+-# kernel in an oneMKL build, for A/B runs.
+-if(WIN32)
++# TinyStrata's Windows build uses the SYCL BLAS import library. Keep the standalone
++# Windows default and the STRATA_DENSE_XMX=1 override for comparison.
++if(WIN32 AND NOT TINYSTRATA_SOURCE_DIR)
+   set(_no_mkl_default ON)
+ else()
+   set(_no_mkl_default OFF)
+@@ -323,6 +345,11 @@
+ if(STRATA_SYCL_NO_ONEMKL)
+   target_compile_definitions(strata_prefill PUBLIC STRATA_SYCL_NO_ONEMKL=1)
+   message(STATUS "Strata SYCL: no oneMKL (own XMX dense GEMM)")
++elseif(TINYSTRATA_SOURCE_DIR)
++  find_path(TINYSTRATA_MKL_INCLUDE oneapi/mkl.hpp HINTS "$ENV{MKLROOT}/include" REQUIRED)
++  find_library(TINYSTRATA_MKL_BLAS mkl_sycl_blas_dll HINTS "$ENV{MKLROOT}/lib" REQUIRED)
++  target_include_directories(strata_prefill PRIVATE "${TINYSTRATA_MKL_INCLUDE}")
++  target_link_libraries(strata_prefill PUBLIC "${TINYSTRATA_MKL_BLAS}")
+ else()
+   target_compile_options(strata_prefill PUBLIC -qmkl=sequential)
+   target_link_options(strata_prefill PUBLIC -qmkl=sequential)
 diff --git a/engine/sycl/include/dpct/device.hpp b/engine/sycl/include/dpct/device.hpp
 index fcdc243fd..6a7b7f049 100644
 --- a/engine/sycl/include/dpct/device.hpp
@@ -941,10 +967,9 @@ index 7ec6acf52..912123252 100644
 +
 +#endif
 diff --git a/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp b/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp
-index 6aee5eca8..c5bfa25a9 100644
 --- a/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp
 +++ b/engine/sycl/src/kernels/cuda/iq_kernels.dp.cpp
-@@ -1063,9 +1063,9 @@ template<> struct Fmt<146> { static constexpr int qk = 128, ipb = 8, step = 4;
+@@ -1063,9 +1063,9 @@
  // Q5_K (and Q6_K with the option) downs: what a UD file carries at an expert width divisible by 256 (512, 1024; Qwen3.6's UD-Q4_K_XL
  // has Q5_K / Q6_K downs), as the CUDA list has had them; the lane kernels are the gate/up's (Fmt / KqSplit of 13 and 14)
  #ifdef STRATA_Q6K_EXPERTS
@@ -956,6 +981,95 @@ index 6aee5eca8..c5bfa25a9 100644
  #endif
  #ifdef STRATA_Q6K_EXPERTS
  #define STRATA_MMVQ_FMTS(X) X(16) X(17) X(18) X(20) X(21) X(22) X(23) X(29) X(42) X(12) X(13) X(14) X(7) X(6) X(2) X(3) X(8) X(40) X(144) X(145) X(146)
+@@ -8004,8 +8004,8 @@
+     static constexpr int SGM = SGM_, SGN = SGN_, MT = MT_, NT = NT_, KS = 32, SG = kSgW;
+     static constexpr int BM = SGM * MT * 8, BN = SGN * NT * kSgW, WG = SGM * SGN * kSgW;
+ };
+-template <class C, class Name>
+-void launch(sycl::queue& q, int ty, bool gu, const sycl::half* X, float* Y, const Grp& gp, int ntiles, int N, int K) {
++template <class C, class Name, int Type = 0, bool Gate = false>
++void launch(sycl::queue& q, int runtime_type, bool runtime_gate, const sycl::half* X, float* Y, const Grp& gp, int ntiles, int N, int K) {
+     constexpr int BM = C::BM, BN = C::BN, KS = C::KS, WG = C::WG, SG = C::SG;
+     constexpr int LDA = KS + 8, LDB = KS + 8;
+     const int nb = N / BN;
+@@ -8016,6 +8016,8 @@
+         auto props = sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>};
+         h.parallel_for<Name>(sycl::nd_range<2>({(size_t) ntiles, (size_t) nb * WG}, {1, (size_t) WG}), props,
+                              [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kSgW)]] {
++            const int ty = Type ? Type : runtime_type;
++            const bool gu = Type ? Gate : runtime_gate;
+             auto sg = it.get_sub_group();
+             const int t = (int) it.get_group(0);
+             int e = 0;
+@@ -8098,7 +8100,11 @@
+                                           ty == 16 || ty == 17 || ty == 18 || ty == 20 || ty == 21 || ty == 22 ||
+                                           ty == 29 || ty == 40 || ty == 42 || ty == 144 || ty == 145 || ty == 146;
+                         const int tid = run8 ? (o >> 3) : (sub * 8 + (o32 >> 5));
+-                        dq_dispatch<sycl::half>(ty, base, ibs, pb + r * LDB - o32, tid);
++                        auto* dst = pb + r * LDB - o32;
++                        if constexpr (Type == 18) dq_iq3_xxs<sycl::half>(base, ibs, dst, tid);
++                        else if constexpr (Type == 21) dq_iq3_s<sycl::half>(base, ibs, dst, tid);
++                        else if constexpr (Type == 23) dq_iq4_xs<sycl::half>(base, ibs, dst, tid);
++                        else dq_dispatch<sycl::half>(ty, base, ibs, dst, tid);
+                     }
+                 }
+                 it.barrier(sycl::access::fence_space::local_space);
+@@ -8140,7 +8146,7 @@
+         });
+     });
+ #else
+-    (void) q; (void) X; (void) Y; (void) gp; (void) ntiles; (void) N; (void) K;
++    (void) q; (void) runtime_type; (void) runtime_gate; (void) X; (void) Y; (void) gp; (void) ntiles; (void) N; (void) K;
+     std::fprintf(stderr, "grouped XMX: the 8x8x16 / sub-group 8 kernel is not built for this device (STRATA_NO_DG2_XMX)\n");
+     std::exit(1);
+ #endif
+@@ -8160,6 +8166,34 @@
+     gp.off[n] = o; gp.tstart[n] = t; gp.n = n;
+     return t;
+ }
++
++#if defined(TINYSTRATA_WINDOWS_INTEL) && defined(STRATA_XMX_SG16)
++// Qwen4's mixed-precision pack uses these six projections. Select the
++// decoder once per group instead of branching for every 32 values of K.
++template <int Type, bool Gate> class k_qwen4_group;
++
++template <int Type, bool Gate>
++void project(sycl::queue& q, const sycl::half* X, float* Y, const Grp& gp, int nt, int N, int K) {
++    launch<Small, k_qwen4_group<Type, Gate>, Type, Gate>(q, Type, Gate, X, Y, gp, nt, N, K);
++}
++
++bool qwen4_group(sycl::queue& q, int ty, bool gu, const sycl::half* X, float* Y, const Grp& gp, int nt, int N, int K) {
++    if (gu && N == 1024 && K == 2048) {
++        switch (ty) {
++            case 18: project<18, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_XXS
++            case 23: project<23, true>(q, X, Y, gp, nt, N, K); return true;  // IQ4_XS
++            case 21: project<21, true>(q, X, Y, gp, nt, N, K); return true;  // IQ3_S
++        }
++    } else if (!gu && N == 2048 && K == 512) {
++        switch (ty) {
++            case 21: project<21, false>(q, X, Y, gp, nt, N, K); return true;
++            case 12: project<12, false>(q, X, Y, gp, nt, N, K); return true;  // Q4_K
++            case 23: project<23, false>(q, X, Y, gp, nt, N, K); return true;
++        }
++    }
++    return false;
++}
++#endif
+ }  // namespace xmxg
+
+ void iq_xmx_grouped(int ty, const uint8_t* const* a, const uint8_t* const* b, const int32_t* cnt, int n,
+@@ -8178,7 +8212,10 @@
+     const bool gu = b != nullptr;
+     if (tot / n < 96) {
+         const int nt = xmxg::fill<xmxg::Small>(gp, cnt, n);
+-        xmxg::launch<xmxg::Small, xmxg::k_xg_small>(q, ty, gu, Xh, Y, gp, nt, N, K);
++#if defined(TINYSTRATA_WINDOWS_INTEL) && defined(STRATA_XMX_SG16)
++        if (!xmxg::qwen4_group(q, ty, gu, Xh, Y, gp, nt, N, K))
++#endif
++            xmxg::launch<xmxg::Small, xmxg::k_xg_small>(q, ty, gu, Xh, Y, gp, nt, N, K);
+     } else {
+         const int nt = xmxg::fill<xmxg::Big>(gp, cnt, n);
+         xmxg::launch<xmxg::Big, xmxg::k_xg_big>(q, ty, gu, Xh, Y, gp, nt, N, K);
 diff --git a/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp b/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp
 index 8ca300bd3..f5e5658ed 100644
 --- a/engine/sycl/src/kernels/cuda/weight_permute.dp.cpp
@@ -991,7 +1105,6 @@ index 8ca300bd3..f5e5658ed 100644
    std::fprintf(stderr,"strata: skipping trunk Q8_0 SoA cache (need %.1f MiB, free %.1f MiB)\n",
                 total/1048576.0,free_b/1048576.0);
 diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/generate.cpp
-index 43c568e1e..f00bc0cd2 100644
 --- a/engine/sycl/src/program/generate.cpp
 +++ b/engine/sycl/src/program/generate.cpp
 @@ -35,6 +35,12 @@
@@ -1007,7 +1120,7 @@ index 43c568e1e..f00bc0cd2 100644
  #include "strata/core/geometry.hpp"
  #include "strata/core/remote_expert_opt.hpp"
  #include "strata/core/expert_cache.hpp"
-@@ -463,6 +469,9 @@ struct Options {
+@@ -463,6 +469,9 @@
      std::vector<int64_t> tokens;      // the prompt, PRE-TOKENIZED
      int64_t max_new = 16;
      int64_t max_context = 4096;
@@ -1017,7 +1130,7 @@ index 43c568e1e..f00bc0cd2 100644
      bool greedy = true;
      uint64_t seed = 0;
      int top_k = 20;
-@@ -528,7 +537,11 @@ struct Options {
+@@ -528,7 +537,11 @@
      bool ple_sync_submit = false;      ///< A/B arm: submit reads on the token thread, no I/O worker
      std::string kv = "fp16";           ///< plan v0.3 P7: KV storage, fp16 (default) or int8 (half the VRAM)
      int64_t kv_resident = 0;           ///< KV streaming: resident cells per QSA layer (0: all in VRAM)
@@ -1029,7 +1142,7 @@ index 43c568e1e..f00bc0cd2 100644
      std::string dump_residual;
      /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
      /// bf16 projections and the stream mean) recompute cheaply in Python, and only the 794 MB GEMV does not.
-@@ -705,6 +718,9 @@ struct Options {
+@@ -705,6 +718,9 @@
      /// Plan v0.3 P6: the MTP draft layer's runtime directory (tools/mtp_rt.py); drafts come from it.
      std::string mtp;
      int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
@@ -1039,7 +1152,7 @@ index 43c568e1e..f00bc0cd2 100644
      /// Plan v0.3 P6: the share (0..1) of each layer's distinct missed experts the GPU reads over PCIe from the
      /// pinned arena while the CPU computes the rest (verify windows).
      double pcie_frac = -1.0;   ///< < 0: the model's default (0.2 direct for the Q2_0 pack, 0.55 DMA for native packs)
-@@ -1404,6 +1420,9 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
+@@ -1404,6 +1420,9 @@
  void mem_mark(const char* where) {
      static const bool on = std::getenv("STRATA_TRACE") != nullptr;
      if (!on) return;
@@ -1049,7 +1162,7 @@ index 43c568e1e..f00bc0cd2 100644
      size_t free_b = 0, total_b = 0;
      /*
      DPCT1106: 'cudaMemGetInfo' was migrated with the Intel extensions for
-@@ -1412,6 +1431,7 @@ void mem_mark(const char* where) {
+@@ -1412,6 +1431,7 @@
      */
      dpct::get_current_device().get_memory_info(free_b, total_b);
      std::fprintf(stderr, "strata trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
@@ -1057,7 +1170,7 @@ index 43c568e1e..f00bc0cd2 100644
  }
 
  /// #463's A/B: STRATA_ADAPT_NOWAIT=1 lets a verify window start before the adaptive tier's copies have landed (0.1.37)
-@@ -1859,6 +1879,60 @@ static double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
+@@ -1859,6 +1879,65 @@
      std::_Exit(code);
  }
 
@@ -1084,7 +1197,12 @@ index 43c568e1e..f00bc0cd2 100644
 +        R"("experimental_model_contracts":{"qwen4-35b-a3b":{"version":1,"architecture":"qwen4exp","kv_types":["int8"],)"
 +        R"("mtp":true,"experimental_mtp_max_depth":1,"images":true,"thinking":"off_low_high_xhigh",)"
 +        R"("mode":"qsa_ple_direct","context_max":262144}},)"
-+        R"("build":{"mkl":false,"int8_xmx":false,"aot_target":"intel_gpu_ptl_h"},)"
++#ifdef STRATA_SYCL_NO_ONEMKL
++        R"("build":{"mkl":false,)"
++#else
++        R"("build":{"mkl":true,)"
++#endif
++        R"("int8_xmx":false,"aot_target":"intel_gpu_ptl_h"},)"
 +        R"("weight_types":{"scalar":[0,1,8,12,13,14,18,20,21,22,23,30],)"
 +        R"("dp4a":[8,12,13,14,18,20,21,22,23],"int8_xmx":[]}})");
 +}
@@ -1118,7 +1236,7 @@ index 43c568e1e..f00bc0cd2 100644
  int main(int argc, char **argv) try {
      // **UNBUFFERED, BECAUSE THE INTERESTING OUTPUT IS THE OUTPUT BEFORE A CRASH.**  `stdout` redirected to a
      // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
-@@ -1869,6 +1943,13 @@ int main(int argc, char **argv) try {
+@@ -1869,6 +1948,13 @@
          _putenv("SYCL_UR_USE_LEVEL_ZERO_V2=1");
      if (std::getenv("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS") == nullptr)
          _putenv("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1");
@@ -1132,7 +1250,7 @@ index 43c568e1e..f00bc0cd2 100644
  #endif
      // `strata --version` / `-V` (also `strata generate --version`): the version and nothing else, before any GPU is touched, as the CUDA
      // and HIP engines have answered it. `strata update` runs it as the engine's smoke test, and the Intel package build runs it with
-@@ -1920,8 +2001,16 @@ int main(int argc, char **argv) try {
+@@ -1920,8 +2006,16 @@
          setenv("CUDA_MODULE_LOADING", "EAGER", 0);
  #endif
      }
@@ -1149,7 +1267,7 @@ index 43c568e1e..f00bc0cd2 100644
      bool borrow_explicit = false;   // SYCL port: --prefill-borrow / --no-prefill-borrow given (else chosen by context)
      bool have_tokens = false;
      bool have_logits_stride = false;
-@@ -1933,6 +2022,9 @@ int main(int argc, char **argv) try {
+@@ -1933,6 +2027,9 @@
          };
          bool parsed = true;
          if (a == "--help" || a == "-h") { usage(); return 0; }
@@ -1159,7 +1277,7 @@ index 43c568e1e..f00bc0cd2 100644
          else if (a == "--pack") o.pack = next("--pack");
          else if (a == "--tokens") {
              if (have_tokens) { std::fprintf(stderr, "supply one token input only\n"); return 2; }
-@@ -1953,7 +2045,21 @@ int main(int argc, char **argv) try {
+@@ -1953,7 +2050,21 @@
              have_tokens = true;
          }
          else if (a == "--max-new") o.max_new = std::atoll(next("--max-new"));
@@ -1182,7 +1300,7 @@ index 43c568e1e..f00bc0cd2 100644
          else if (a == "--rope-scaling") o.rope_scaling = next("--rope-scaling");
          else if (a == "--rope-scale") o.rope_scale = std::atof(next("--rope-scale"));
          else if (a == "--rope-freq-base") o.rope_freq_base = std::atof(next("--rope-freq-base"));
-@@ -2095,6 +2201,12 @@ int main(int argc, char **argv) try {
+@@ -2095,6 +2206,12 @@
          else if (a == "--window-hashes") o.window_hashes = next("--window-hashes");
          else if (a == "--mtp") o.mtp = next("--mtp");
          else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));
@@ -1195,10 +1313,11 @@ index 43c568e1e..f00bc0cd2 100644
          else if (a == "--pcie-frac") o.pcie_frac = std::atof(next("--pcie-frac"));
          else if (a == "--adapt-every") o.adapt_every = std::atoi(next("--adapt-every"));
          else if (a == "--adapt-decay") o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay")));   // #1284: outside 0..1 -> 0.7, said
-@@ -2274,6 +2386,39 @@ int main(int argc, char **argv) try {
+@@ -2273,6 +2390,39 @@
+         cudaDeviceProp ad{};
          if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) strata::core::apply_arch_defaults(ad.gcnArchName);
          else (void) cudaGetLastError();
-     }
++    }
 +#endif
 +#if defined(TINYSTRATA_WINDOWS_INTEL)
 +    if (o.serve) {
@@ -1231,11 +1350,10 @@ index 43c568e1e..f00bc0cd2 100644
 +        o.lookup_chain = 0;
 +        _putenv_s("STRATA_VERIFY_NO_HOST", "1");
 +        _putenv_s("STRATA_VERIFY_DEVICE_PLAN", "1");
-+    }
+     }
  #endif
      strata::core::set_coupled_draft(o.coupled_draft);
-     {   // --host-core / STRATA_HOST_CORE, before the pool and the session pin any thread
-@@ -2820,6 +2965,12 @@ int main(int argc, char **argv) try {
+@@ -2820,6 +2970,12 @@
                                   "and the normal build is faster on it\n", isa_floor);
      }
 
@@ -1248,7 +1366,7 @@ index 43c568e1e..f00bc0cd2 100644
      std::string err;
      if (!o.native_head_gguf.empty() && !o.stream_token) {
          std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
-@@ -4274,6 +4425,64 @@ int main(int argc, char **argv) try {
+@@ -4274,6 +4430,64 @@
                                   "follows)\n", st.dev, (double) fb / 1073741824.0);
          }
 
@@ -1313,7 +1431,7 @@ index 43c568e1e..f00bc0cd2 100644
      // ---- CUDA0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
      // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
      // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
-@@ -4327,6 +4536,13 @@ int main(int argc, char **argv) try {
+@@ -4327,6 +4541,13 @@
              bool remote = false;
              for (const int r : o.expert_cache_remote) remote = remote || r > 0;
              const bool asked = ev != nullptr && ev[0] != '\0' ? ev[0] != '0' : o.kv_grow;
@@ -1327,7 +1445,7 @@ index 43c568e1e..f00bc0cd2 100644
              const bool on = asked && !multi_gpu && o.kv_resident <= 0 &&
                              !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 && !remote &&
                              strata::core::vmm_available() &&
-@@ -4338,6 +4554,7 @@ int main(int argc, char **argv) try {
+@@ -4338,6 +4559,7 @@
              const char* iv = std::getenv("STRATA_KV_GROW_INIT");
              strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
              strata::core::ExpertCache::set_vmm(on);
@@ -1335,7 +1453,7 @@ index 43c568e1e..f00bc0cd2 100644
          }
          if (DPCT_CHECK_ERROR(
                  sbuf = (void *)sycl::malloc_device(
-@@ -4560,7 +4777,26 @@ int main(int argc, char **argv) try {
+@@ -4560,7 +4782,26 @@
      strata::core::MtpDrafter mtp;
      // the draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the batch
      // slots' draft-KV copies use this one too
@@ -1362,7 +1480,7 @@ index 43c568e1e..f00bc0cd2 100644
      std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;
      if (!o.mtp.empty()) {
          if (o.spec < 2) {
-@@ -4882,7 +5118,11 @@ int main(int argc, char **argv) try {
+@@ -4882,7 +5123,11 @@
      // and gives that cache the difference.  A recommendation to try, so it is not the default.
      auto owned_prefill_mib = [&]() -> int64_t {
          if (!(o.prefill_chunk > 0 && !pf_borrow)) return 0;
@@ -1374,7 +1492,7 @@ index 43c568e1e..f00bc0cd2 100644
          if (!exact) return 160 + (o.prefill_chunk * 680) / 1024;
          const int64_t mib = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, o.prefill_chunk) + (1 << 20) - 1) >> 20;
          std::fprintf(stderr, "strata generate: STRATA_OWNED_PRICE=exact: the prompt path's own buffers for a %lld-token chunk: %lld MiB (the 0.1.39 rule: %lld MiB)\n",
-@@ -4913,6 +5153,17 @@ int main(int argc, char **argv) try {
+@@ -4913,6 +5158,17 @@
              }
              mtp_bind += bytes + (48 << 20);
          }
@@ -1392,15 +1510,15 @@ index 43c568e1e..f00bc0cd2 100644
          const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
          const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
          int64_t slots = ((int64_t) free_b - reserve) / blob;
-@@ -5024,6 +5275,7 @@ int main(int argc, char **argv) try {
+@@ -5023,6 +5279,7 @@
+                               "the context " + std::to_string(session_mib) + " MiB at " + std::to_string(o.max_context) + " tokens, the draft head " +
                                std::to_string(mtp_bind >> 20) + " MiB. Lower " + (o.batch > 1 ? "the number of requests at once (--batch / parallel), " : "") +
                                "use --kv q4_0 (smaller K/V), turn off the draft layer, or close other programs that use the GPU";
-         }
 +        }
+         }
      } else if (multi_gpu && o.expert_cache > 0) {
          // an explicit cache size leaves room for the prompt path's buffers and the reserve, or the first prompt
-         // fails with "device buffers ... do not fit" (with borrowing - the default with a profile - the path lends
-@@ -5087,7 +5339,10 @@ int main(int argc, char **argv) try {
+@@ -5087,7 +5344,10 @@
          const auto& lay = strata::kernels::cpu::expert_layout();
          const uint64_t budget = (uint64_t) o.expert_cache * lay.max_blob;   // what the uniform sizing granted
          uint64_t used = 0;
@@ -1412,7 +1530,7 @@ index 43c568e1e..f00bc0cd2 100644
          size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
          const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
          for (const auto& pr : profile) {
-@@ -5096,6 +5351,15 @@ int main(int argc, char **argv) try {
+@@ -5096,6 +5356,15 @@
              used += b;
              sized_slots.push_back((int64_t) lay.blob_bytes(pr.first));
          }
@@ -1428,7 +1546,7 @@ index 43c568e1e..f00bc0cd2 100644
          // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
          // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
          if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
-@@ -6840,6 +7104,9 @@ int main(int argc, char **argv) try {
+@@ -6840,6 +7109,9 @@
      // fit, the cache simply holds fewer experts while a long one is live.
      struct KvGrow {
          bool on = false;
@@ -1438,7 +1556,7 @@ index 43c568e1e..f00bc0cd2 100644
          int64_t top = 0, lo = 0;          // slots [lo, top) hold no expert; their whole chunks may be with the K/V
          int64_t floor = 128;              // the cache keeps at least these slots
          int64_t step = 8192;              // the K/V grows in whole steps of cells
-@@ -6848,6 +7115,16 @@ int main(int argc, char **argv) try {
+@@ -6848,6 +7120,16 @@
          int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
      } kvg;
      auto kvg_start = [&](int64_t top) {
@@ -1455,7 +1573,7 @@ index 43c568e1e..f00bc0cd2 100644
          kvg.on = strata::core::qsa_kv_elastic() && xcache.vmm_range() != nullptr && d_res != nullptr &&
                   !host_res.empty() && srcp != nullptr && top > kvg.floor;
          if (!kvg.on) return;
-@@ -6871,6 +7148,17 @@ int main(int argc, char **argv) try {
+@@ -6871,6 +7153,17 @@
          const int64_t need = strata::core::qsa_kv_elastic_need(target);
          if (need == 0) { kvg.cells = strata::core::qsa_kv_elastic_cells(); return true; }
          quiesce();
@@ -1473,7 +1591,7 @@ index 43c568e1e..f00bc0cd2 100644
          strata::core::VmmRange& r = *xcache.vmm_range();
          const uint64_t G = strata::core::vmm_granularity();
          std::vector<int32_t> owner;   // slot -> residency index
-@@ -7022,6 +7310,15 @@ int main(int argc, char **argv) try {
+@@ -7022,6 +7315,15 @@
      auto kvg_trim = [&](int64_t cells) -> bool {
          if (!kvg.on) return true;
          const int64_t target = std::max<int64_t>(kvg.step, (cells + kvg.step - 1) / kvg.step * kvg.step);
@@ -1489,7 +1607,7 @@ index 43c568e1e..f00bc0cd2 100644
          if (kvg.cells < target + 2 * kvg.step || kvg.lo >= kvg.top) return true;
          strata::core::qsa_kv_elastic_shrink(target, [&](strata::core::VmmChunk h) { kvg.spare.push_back(h); });
          kvg.cells = strata::core::qsa_kv_elastic_cells();
-@@ -7965,7 +8262,7 @@ int main(int argc, char **argv) try {
+@@ -7965,7 +8267,7 @@
              // the prompt's rows are not given to the drafter (its first drafts are poor), which attributes the drafter's share of the prompt read time
              sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                  static const bool skip = std::getenv("STRATA_DF2_NO_PROMPT_CTX") != nullptr;
@@ -1498,7 +1616,7 @@ index 43c568e1e..f00bc0cd2 100644
                  if (skip) return true;
                  const Clock::time_point t = Clock::now();
                  const bool ok = df2.context(taps, rows, pos0, e);
-@@ -8264,6 +8561,11 @@ int main(int argc, char **argv) try {
+@@ -8264,6 +8566,11 @@
                      {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                      {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
                      {"no_fast_select", o.no_fast_select}, {"vision", o.vision}};
@@ -1510,7 +1628,7 @@ index 43c568e1e..f00bc0cd2 100644
                  config_fp = strata::core::session_config_fingerprint(c);
              }
              id.model = *model_fp;
-@@ -8682,8 +8984,9 @@ int main(int argc, char **argv) try {
+@@ -8682,8 +8989,9 @@
              std::vector<int32_t> nxt((size_t) T);
              for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
              // E-9: batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
@@ -1522,7 +1640,7 @@ index 43c568e1e..f00bc0cd2 100644
              if (use_df2) {   // the drafter's token history covers the batched prompt rows too (its begin_request compares it with the next prompt)
                  std::vector<int32_t> tk((size_t) T);
                  for (int64_t t = 0; t < T; ++t) tk[(size_t) t] = (int32_t) cur[(size_t) (p0 + t)];
-@@ -9450,6 +9753,11 @@ int main(int argc, char **argv) try {
+@@ -9450,6 +9758,11 @@
                  std::fprintf(stderr, "strata serve: the expert profile was not saved: %s\n", e.c_str());
              profile_saved_at = Clock::now();
          };
@@ -1534,7 +1652,7 @@ index 43c568e1e..f00bc0cd2 100644
          // stdin is read on its own thread, so a STOP line reaches a request that is still running (the client went
          // away, or pressed Esc): the flag is checked between prompt chunks and between verify windows.
          // 0.1.44: the reader is detached and may sit in read(2) past QUIT (the server writes more, or closes stdin, while
-@@ -9516,6 +9824,7 @@ int main(int argc, char **argv) try {
+@@ -9516,6 +9829,7 @@
              in_lines.pop_front();
              return true;
          };
@@ -1542,7 +1660,7 @@ index 43c568e1e..f00bc0cd2 100644
          sp.should_stop = [&] { return stop_req.load(); };
          // STRATA_TRACE=1: one stderr line per step of a request (the log shows where a request stops)
          const bool trace = std::getenv("STRATA_TRACE") != nullptr;
-@@ -9524,6 +9833,31 @@ int main(int argc, char **argv) try {
+@@ -9524,6 +9838,31 @@
              std::fprintf(stderr, "strata trace: %s %lld %lld\n", what, a, b);
              std::fflush(stderr);
          };
@@ -1574,7 +1692,7 @@ index 43c568e1e..f00bc0cd2 100644
          {
              // what is left once everything is allocated: under WDDM a GPU filled to the brim does not fail, it pages -
              // and a page-in while the verify graph spins on a host flag stalls the request for good
-@@ -9629,6 +9963,35 @@ int main(int argc, char **argv) try {
+@@ -9629,6 +9968,35 @@
                      }
                  }).detach();
          }
@@ -1610,7 +1728,7 @@ index 43c568e1e..f00bc0cd2 100644
          strata::uc_probe("ready");
          std::printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
          std::fflush(stdout);
-@@ -9834,6 +10197,9 @@ int main(int argc, char **argv) try {
+@@ -9834,6 +10202,9 @@
          int admit_slot = -1;               ///< the slot the request being read will continue in (BGEN)
          long long admit_max_new = 0;
          auto batch_on = [&] { for (const BSlot& b : bs) if (b.active) return true; return false; };
@@ -1620,7 +1738,7 @@ index 43c568e1e..f00bc0cd2 100644
          auto try_next_line = [&](std::string& out) -> bool {
              std::lock_guard<std::mutex> lk(in_mu);
              if (in_lines.empty()) return false;
-@@ -9841,6 +10207,7 @@ int main(int argc, char **argv) try {
+@@ -9841,6 +10212,7 @@
              in_lines.pop_front();
              return true;
          };
@@ -1628,7 +1746,7 @@ index 43c568e1e..f00bc0cd2 100644
          // the session a request just left behind (its prompt) -> slot b's sessions, on every stage
          auto copy_to_slot = [&](int b, const std::vector<int32_t> &ids,
                                  std::string &e) -> bool {
-@@ -10359,7 +10726,9 @@ int main(int argc, char **argv) try {
+@@ -10359,7 +10731,9 @@
                      strata::core::progress_at("idle");
                  }
              } busy_scope;
@@ -1638,7 +1756,7 @@ index 43c568e1e..f00bc0cd2 100644
              err.clear();
              // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
              // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
-@@ -10685,6 +11054,12 @@ int main(int argc, char **argv) try {
+@@ -10685,6 +11059,12 @@
                  continue;
              }
              const int64_t n = (int64_t) ids.size();
@@ -1651,7 +1769,7 @@ index 43c568e1e..f00bc0cd2 100644
              req_imgs.clear();
              if (geni && !o.vision) { std::printf("ERR this engine was started without --vision\n"); continue; }
              if (o.max_context < 8 || n < 0 || max_new < 0 || n > o.max_context - 8 || max_new > o.max_context - 8 - n) {
-@@ -10712,20 +11087,30 @@ int main(int argc, char **argv) try {
+@@ -10712,20 +11092,30 @@
                      if (!f) ve = "cannot open " + emb_path;
                      while (f && ve.empty()) {
                          int32_t hdr[5];
@@ -1684,7 +1802,7 @@ index 43c568e1e..f00bc0cd2 100644
                      int64_t p = 0, i = 0;
                      size_t k = 0;
                      while (ve.empty() && i < n) {
-@@ -10848,10 +11233,15 @@ int main(int argc, char **argv) try {
+@@ -10848,10 +11238,15 @@
              }
              };
              if (kvg.on) {   // the elastic K/V: this prompt's cells (it gives back what it does not need below)
@@ -1702,7 +1820,7 @@ index 43c568e1e..f00bc0cd2 100644
                      return 1;
                  }
              }
-@@ -11156,11 +11546,11 @@ int main(int argc, char **argv) try {
+@@ -11156,11 +11551,11 @@
              }
              // KV streaming: the drafter's ring may hold cells past `resume` from a longer turn; the main layers'
              // host copies and slots are always current (every writer writes both), so they need nothing
@@ -1716,7 +1834,7 @@ index 43c568e1e..f00bc0cd2 100644
              if (use_df2) {   // the drafter's ring goes on from the live conversation, or starts over (a parked or edited one)
                  std::vector<int32_t> idv(ids.begin(), ids.end());
                  bool cold = false;
-@@ -11373,7 +11763,8 @@ int main(int argc, char **argv) try {
+@@ -11373,7 +11768,8 @@
                      }();
                      if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
                          return false;
@@ -1726,7 +1844,7 @@ index 43c568e1e..f00bc0cd2 100644
                      if (use_df2) {
                          if (!df2.context(ver.tap_dev(), T, q, e)) return false;
                          df2.note_rows(win.data(), T, q);
-@@ -11548,6 +11939,7 @@ int main(int argc, char **argv) try {
+@@ -11548,6 +11944,7 @@
                      q = r;
                      if (q >= b0) continue;
                      int ys = -1;
@@ -1734,7 +1852,7 @@ index 43c568e1e..f00bc0cd2 100644
                      {   // a BSTOP that came meanwhile ends its slot at its next window; a BYIELD is for this read
                          std::lock_guard<std::mutex> lk(in_mu);
                          for (auto it = in_lines.begin(); it != in_lines.end();) {
-@@ -11563,6 +11955,7 @@ int main(int argc, char **argv) try {
+@@ -11563,6 +11960,7 @@
                              }
                          }
                      }
@@ -1742,7 +1860,7 @@ index 43c568e1e..f00bc0cd2 100644
                      if (ys >= 0) {
                          // only where the rest is read the same way after it (more than a chunk and more than a short
                          // read left), text only, and into a slot that is not decoding
-@@ -12726,6 +13119,13 @@ int main(int argc, char **argv) try {
+@@ -12726,6 +13124,13 @@
                  for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                  return true;
              };
@@ -1756,7 +1874,7 @@ index 43c568e1e..f00bc0cd2 100644
              while (!pl_ran && !cancelled && produced_n < max_new) {
                  bool dfr_lookup = false;
                  int dfr_T = 0, dfr_match = 0;
-@@ -12744,10 +13144,11 @@ int main(int argc, char **argv) try {
+@@ -12744,10 +13149,11 @@
                          for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                      }
                  }
@@ -1770,7 +1888,7 @@ index 43c568e1e..f00bc0cd2 100644
                      wr.chain_rows = 1; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                      wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                      T = strata::spec::choose_window(wr);
-@@ -12760,7 +13161,7 @@ int main(int argc, char **argv) try {
+@@ -12760,7 +13166,7 @@
                  if (o.suffix_draft > 0 && !first_window) {
                      const int k = sfx.propose(S - 1, sbuf.data());
                      sfx_match = sfx.last_match();
@@ -1779,7 +1897,7 @@ index 43c568e1e..f00bc0cd2 100644
                          const strata::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
                          if (pk.lookup) { T = pk.t; from_sfx = true; }
                      }
-@@ -12823,6 +13224,13 @@ int main(int argc, char **argv) try {
+@@ -12823,6 +13229,13 @@
                                                    dpct::get_current_device()
                                                        .queues_wait_and_throw();
                                                        apply_pending(true); })) {
@@ -1793,7 +1911,7 @@ index 43c568e1e..f00bc0cd2 100644
                      std::printf("ERR the K/V cannot grow: no VRAM is left\n");
                      return 1;
                  }
-@@ -12973,11 +13381,19 @@ int main(int argc, char **argv) try {
+@@ -12973,11 +13386,19 @@
                  if (use_df2 && (eos || produced_n >= max_new)) {
                      const Clock::time_point tctx = Clock::now();
                      if (!df2.context(ver.tap_dev(), a + 1, p, err)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
@@ -1816,7 +1934,7 @@ index 43c568e1e..f00bc0cd2 100644
                  draft_trace.finish();
                  {
                      const Clock::time_point tw3 = Clock::now();
-@@ -13182,6 +13598,10 @@ int main(int argc, char **argv) try {
+@@ -13182,6 +13603,10 @@
                  std::snprintf(chain_txt, sizeof(chain_txt), " %lld %lld %lld %lld %lld", (long long) chain_ok,
                                (long long) chain_drafts, (long long) sfx_ok, (long long) sfx_drafts, (long long) dec_windows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -1827,7 +1945,7 @@ index 43c568e1e..f00bc0cd2 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s\n",
                          (long long) produced_n,
                          (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
-@@ -13344,6 +13764,9 @@ int main(int argc, char **argv) try {
+@@ -13344,6 +13769,9 @@
          // reclaims them). Their destructors ran against a runtime already shutting down and aborted (exit 139).
          try {
              dpct::get_current_device().queues_wait_and_throw();
@@ -1837,7 +1955,7 @@ index 43c568e1e..f00bc0cd2 100644
              // Release the direct-access USM host mirror before process teardown.
              gguf_src.close();
          } catch (const std::exception& e) {
-@@ -14595,6 +15018,8 @@ int main(int argc, char **argv) try {
+@@ -14595,6 +15023,8 @@
 
      if (dump != nullptr) std::printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
 
@@ -1846,7 +1964,7 @@ index 43c568e1e..f00bc0cd2 100644
      strata::core::session_graphs_free(gr);
      strata::core::doorbell_free(db);
      sycl::free(d_next, dpct::get_in_order_queue());
-@@ -14608,6 +15033,11 @@ int main(int argc, char **argv) try {
+@@ -14608,6 +15038,11 @@
  catch (sycl::exception const &exc) {
    const std::string what = exc.what();
    if (exc.code() == sycl::errc::memory_allocation || what.find("OUT_OF_DEVICE_MEMORY") != std::string::npos) {
@@ -1858,7 +1976,7 @@ index 43c568e1e..f00bc0cd2 100644
      // the one plain refusal for a start no sizing could fit (the sizing above already shrank the prompt chunk, the reserve and the resident K/V window)
      std::cerr << "strata: this card does not have the memory for this start: the GPU ran out of memory while the engine was loading (" << what << "). Lower the number of "
                   "requests at once (--batch / parallel), use --kv q4_0 (a smaller K/V), turn off the draft layer, or close other programs that use the GPU" << std::endl;
-@@ -14622,3 +15052,10 @@ catch (sycl::exception const &exc) {
+@@ -14622,3 +15057,10 @@
              << ", line:" << __LINE__ << std::endl;
    std::exit(1);
  }
@@ -2314,7 +2432,24 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
      if (timing) m.cs->wait();
      const auto ti0 = Clock::now();
      if (!mtp.idle(err)) return false;   // the drafter's own stream (its graph uploads) before this writes its K/V
-@@ -3708,8 +3711,9 @@
+@@ -3699,7 +3702,15 @@
+                         // Unset: the default from 2,048 blocks is for a Battlemage card only. It changes the answers (first-token
+                         // KL ~1e-9 on an Arc A750 up to 128K, 1e-5 to 1e-3 on 2x B65), and on the A750 it gained +0.2% to
+                         // +0.6% (16K to 128K: its prompts are bound by expert streaming over PCIe), under the 5% bar.
+-                        static const int sel_gemm_mode = [] { const char* v = std::getenv("STRATA_SELECT_GEMM"); return v ? std::atoi(v) : -1; }();
++                        static const int sel_gemm_mode = [] {
++                            if (const char* v = std::getenv("STRATA_SELECT_GEMM")) return std::atoi(v);
++#ifdef TINYSTRATA_WINDOWS_INTEL
++                            // Keep the PTL-H XMX index scorer when oneMKL handles the dense projections.
++                            return 0;
++#else
++                            return -1;
++#endif
++                        }();
+                         static const int64_t sel_gemm_min = [] { const char* v = std::getenv("STRATA_SELECT_GEMM_MIN"); return v ? (int64_t) std::atoll(v) : (int64_t) 2048; }();   // blocks (4 cells each)
+ #ifdef STRATA_SYCL_NO_ONEMKL
+                         const bool sel_gemm = false;   // no oneMKL in this build: the warp / tensor-core block scores below
+@@ -3708,8 +3719,9 @@
                          const bool sel_gemm = sel_gemm_mode > 0 || (sel_gemm_mode < 0 && active >= sel_gemm_min &&
                                                                      strata::intel_gpu_gen(m.cs->get_device()) == strata::IntelGpuGen::Battlemage);
  #endif
@@ -2326,7 +2461,7 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
                          bool sel_done = false;
                          if (sel_gemm && !old_sel && m.attn_scratch != nullptr && s.idx_dim == 128 && s.idx_n_head == 4 &&
                              sel_tile >= 256) {
-@@ -3737,8 +3741,9 @@
+@@ -3737,8 +3749,9 @@
                          if (!sel_done && (old_sel || !strata::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
                                                                               steps0, nb, m.max_blocks, s, m.sel_scores,
                                                                               m.cs, active)))

@@ -27,6 +27,11 @@ set(_qwen4_intel_build "${_qwen4_intel_prefix}/b")
 set(_qwen4_intel_native "${_qwen4_intel_build}/strata${CMAKE_EXECUTABLE_SUFFIX}")
 set(_qwen4_intel_exe "${CMAKE_CURRENT_BINARY_DIR}/tinystrata-intel-qwen4${CMAKE_EXECUTABLE_SUFFIX}")
 
+# Share the Windows SYCL build's oneMKL selection, including builds without the oneMKL SDK.
+set(_qwen4_no_onemkl ON)
+if(TINYSTRATA_INTEL_MKL)
+  set(_qwen4_no_onemkl OFF)
+endif()
 ExternalProject_Add(tinystrata-intel-qwen4-native
   PREFIX "${_qwen4_intel_prefix}"
   SOURCE_DIR "${_qwen4_intel_source}"
@@ -46,7 +51,7 @@ ExternalProject_Add(tinystrata-intel-qwen4-native
     "-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
     "-DSTRATA_GEOMETRY:STRING=q4_lite"
     "-DSTRATA_SYCL_PARITY:BOOL=OFF"
-    "-DSTRATA_SYCL_NO_ONEMKL:BOOL=ON"
+    "-DSTRATA_SYCL_NO_ONEMKL:BOOL=${_qwen4_no_onemkl}"
     "-DSTRATA_SYCL_AOT:STRING=ptl-h"
     "-DSTRATA_ZE_LOADER:FILEPATH=${TINYSTRATA_LEVEL_ZERO_LIBRARY}"
     "-DTINYSTRATA_LEVEL_ZERO_INCLUDE_DIR:PATH=${TINYSTRATA_LEVEL_ZERO_INCLUDE_DIR}"

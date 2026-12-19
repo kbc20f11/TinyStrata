@@ -180,6 +180,18 @@ function Get-Item {
                          "licenses/TinyStrata/third_party/licenses/llama-vision.txt"}.issubset(names))
         self.assertEqual(plan["VisionEncoder"]["LlamaCommit"], "3cf03257f219afbe7334045ff7c6a06ac68c627d")
 
+    def test_language_and_vision_share_one_sycl_blas_runtime(self):
+        vision = self.vision_fixture()
+        pe(self.exe, ["sycl9.dll", "ze_loader.dll", "mkl_sycl_blas.6.dll"])
+        result = self.powershell("$plan = " + self.plan_command() + " -VisionEncoder " + quote(vision)
+                                 + "; Write-IntelRuntimeStage $plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads((self.destination / ".tinystrata-intel-runtime.json").read_text(encoding="utf-8"))
+        self.assertTrue(plan["MklEnabled"])
+        names = [file["RelativePath"] for file in plan["Files"]]
+        self.assertEqual(names.count("mkl_sycl_blas.6.dll"), 1)
+        self.assertEqual(names.count("mkl_core.3.dll"), 1)
+
     def test_vision_runtime_generation_must_match_language_runtime(self):
         vision = self.vision_fixture("sycl8.dll")
         result = self.powershell(self.plan_command() + " -VisionEncoder " + quote(vision))
