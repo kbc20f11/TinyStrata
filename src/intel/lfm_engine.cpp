@@ -142,7 +142,7 @@ public:
             ? std::string(attention_split)=="1"
             : measured_runtime&&measured_device;
         if(q4_auxiliary&&!device_.capabilities.esimd)throw std::runtime_error("LFM Q4 DP4A candidate requires Intel ESIMD");
-        if(context<0||context>context_policy::lfm_limit||chunk<1||chunk>512)throw std::runtime_error("LFM context must be auto or1..131072; chunk1..512 required");
+        if(context<0||context>context_policy::lfm_limit||chunk<1||chunk>context_policy::gemm_max_tokens)throw std::runtime_error("LFM context must be auto or1..131072; chunk 1..4096 required");
 #ifdef TINYSTRATA_INTEL_AOT_TARGET
         if(std::string(TINYSTRATA_INTEL_AOT_TARGET)=="intel_gpu_ptl_h"&&!device_.ptl_h_aot)
             throw std::runtime_error("PTL-H AOT requires Panther Lake; use the generic runtime on this GPU");
@@ -153,6 +153,11 @@ public:
             const auto& g=geometry_;context_policy::LfmSpec context_shape;
             context_shape.chunk=chunk_;context_shape.mkl=mkl;context_shape.q4_dp4a=q4_auxiliary;context_shape.pv_split=pv_split;
             const auto remaining=memory_budget(device_);
+            const auto chunks=context_policy::chunk_plan(chunk,context,g.model_context,remaining,device_.max_allocation,
+                [&](uint64_t tokens,int rows){auto shape=context_shape;shape.chunk=rows;return context_policy::lfm(tokens,shape);},
+                context_policy::chunk_auto());
+            chunk=chunk_=chunks.rows;
+            context_shape.chunk=chunk_;
             const auto chosen=context_policy::select(context,g.model_context,remaining,device_.max_allocation,
                 [&](uint64_t tokens){return context_policy::lfm(tokens,context_shape);});
             context=context_=chosen.tokens;
@@ -192,10 +197,10 @@ public:
             std::printf("INFO lfm_pv_split=%d\n",int(pv_split));
 #ifdef TINYSTRATA_INTEL_MKL
             const char* unpack=std::getenv("STRATA_REVIEW_INTEL_LFM_PACKED_EXPERT_PREFILL");
-            packed_expert_prefill_=mkl&&chunk==512&&measured_runtime&&measured_device&&
+            packed_expert_prefill_=mkl&&chunk>=512&&measured_runtime&&measured_device&&
                 (!unpack||lfm_q4_candidate_flag(unpack,"STRATA_REVIEW_INTEL_LFM_PACKED_EXPERT_PREFILL"));
             std::printf("INFO lfm_packed_expert_prefill=%d\n",int(packed_expert_prefill_));
-            if(mkl)gemm_=std::make_unique<PrefillGemm>(q_,1,chunk);
+            if(mkl)gemm_=std::make_unique<PrefillGemm>(q_,1,chunk,0,g.dense_ff,g.width);
 #else
             if(mkl)throw std::runtime_error("LFM oneMKL requires an MKL build");
 #endif
@@ -203,6 +208,7 @@ public:
             std::printf("INFO lfm_q4_dp4a=%d lfm_prefill_q4_dp4a=%d\n",int(q4_dp4a_enabled_),int(prefill_q4_dp4a_enabled_));std::fflush(stdout);
             std::printf("INFO lfm_turn_checkpoint=1 lfm_turn_checkpoint_host_bytes=%llu\n",(unsigned long long)turn_->bytes());std::fflush(stdout);
             std::fprintf(stderr,"Intel LFM2.5 layers40 conv30 attention10 width2048 head64 picks4of64 KV=int8 MTP0 mandatory_thinking=1 single_weight_store=1 cache_bytes=%llu\n",(unsigned long long)g.cache_bytes(context));
+            context_policy::report_chunks(chunks);
             context_policy::report(chosen,g.model_context,remaining,device_.max_allocation);
         }catch(...){release();throw;}
     }
@@ -353,7 +359,7 @@ int serve(LfmEngine& e){const auto& d=e.device_info();
 int main(int argc,char** argv){try{
     strata::paths::Utf8Arguments utf8(argc,argv);argc=utf8.argc();argv=utf8.argv();
     if(strata::intel::print_device_report_if_requested(argc,argv))return 0;
-    std::string model,tokens,file,dump;unsigned device=0;int context=0,chunk=512;bool server=false;
+    std::string model,tokens,file,dump;unsigned device=0;int context=0,chunk=1024;bool server=false;
 #ifdef TINYSTRATA_INTEL_MKL
     bool mkl=true;
 #else
@@ -382,7 +388,7 @@ int main(int argc,char** argv){try{
             std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],"
                 "\"experimental_models\":[\"lfm2.5-24b-a2b\"],\"experimental_profiles\":%s,"
                 "\"experimental_model_contracts\":{\"lfm2.5-24b-a2b\":{\"version\":1,\"architecture\":\"lfm2moe\",\"kv_types\":[\"int8\"],\"mtp\":false,\"experimental_mtp_max_depth\":0,\"images\":false,\"thinking\":\"mandatory\",\"mode\":\"target_only\",\"context_max\":131072}},"
-                "\"kv_types\":[\"int8\"],\"images\":false,\"mtp\":false,\"experimental_mtp_max_depth\":0,\"serve\":true,\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":131072,\"mandatory_thinking\":true,"
+                "\"kv_types\":[\"int8\"],\"images\":false,\"mtp\":false,\"experimental_mtp_max_depth\":0,\"serve\":true,\"capabilities_schema\":1,\"context_auto\":true,\"chunk_policy_version\":1,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":131072,\"mandatory_thinking\":true,"
                 "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                 "\"weight_types\":{\"scalar\":[0,12,14],\"dp4a\":[12],\"int8_xmx\":[]}}\n",profiles,mkl,xmx,aot);
             return 0;
@@ -393,7 +399,7 @@ int main(int argc,char** argv){try{
         if(arg=="--model")model=value;else if(arg=="--tokens")tokens=value;else if(arg=="--tokens-file")file=value;
         else if(arg=="--dump"||arg=="--dump-full-logits")dump=value;
         else if(arg=="--device")device=unsigned(strata::intel::integer(value,1024));
-        else if(arg=="--max-context")context=strata::intel::context_policy::parse(value,strata::intel::context_policy::lfm_limit);else if(arg=="--chunk")chunk=strata::intel::integer(value,512);
+        else if(arg=="--max-context")context=strata::intel::context_policy::parse(value,strata::intel::context_policy::lfm_limit);else if(arg=="--chunk")chunk=strata::intel::integer(value,strata::intel::context_policy::gemm_max_tokens);
         else if(arg=="--kv-type"){if(value!="int8"&&value!="auto")throw std::runtime_error("Initial LFM SYCL baseline validates INT8 KV only");}
         else if(arg=="--mtp"){if(value!="0")throw std::runtime_error("LFM MTP is unimplemented; use --mtp 0");}
         else if(arg=="--weight-memory"){if(value=="host")memory=strata::intel::WeightMemory::Host;else if(value=="shared")memory=strata::intel::WeightMemory::Shared;else if(value=="device")memory=strata::intel::WeightMemory::Device;else throw std::runtime_error("Invalid weight memory kind");}

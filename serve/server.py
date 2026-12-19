@@ -1497,6 +1497,18 @@ class StrataEngine:
                     retry[1].extend(["--chunk", str(auto_chunk)])
                 elif args[args.index("--chunk") + 1] == "auto":
                     retry[1][args.index("--chunk") + 1] = str(auto_chunk)
+            if self._sycl_images:
+                # Vision could not be admitted. Pin this load only, so the
+                # next normal load can retry Vision and the saved chunk.
+                from serve.intel_chunks import AUTO_ENV
+                retry[1] = list(retry[1])
+                for flag in ("--prefill", "--chunk"):
+                    if flag in retry[1]:
+                        pos = retry[1].index(flag) + 1
+                        if retry[1][pos] in ("auto", "2048", "4096"):
+                            retry[1][pos] = "1024"
+                retry[4] = {k: v for k, v in (retry[4] or {}).items() if k.upper() != AUTO_ENV}
+                retry[4][AUTO_ENV] = "0"
             self.__init__(*retry)
         finally:
             self.spawn = original
@@ -3321,8 +3333,21 @@ def engine_silence_s(cfg: dict) -> float:
 def engine_args(cfg: dict) -> list[str]:
     """Translate the selected model's settings for its single native engine."""
     if cfg.get("backend") == "sycl":
-        from serve.intel_backend import engine_args as intel_engine_args
-        return intel_engine_args(cfg)
+        from serve.intel_backend import canonical_model, engine_args as intel_engine_args
+        from serve.intel_models import TARGET_ONLY_MODELS, CLOVER_MODEL
+        from serve import intel_chunks
+        args = intel_engine_args(cfg)
+        model = canonical_model(cfg)
+        if (model in TARGET_ONLY_MODELS and intel_chunks.requested(cfg) == "auto"
+                and (model != CLOVER_MODEL or cfg.get("vision_mode") == "gpu")):
+            # The last shared release predates the wider Gemma and LFM
+            # workspaces. Keep old installations usable until their update.
+            from serve.model_setup import resolve_executable
+            from serve.intel_capabilities import probe_capabilities
+            executable = resolve_executable(cfg)
+            if executable and executable.is_file() and not intel_chunks.supported(probe_capabilities(cfg)):
+                args[args.index("--chunk") + 1] = "512"
+        return args
     if "placement_reserve_mib" in cfg:
         # The slider owns this override. Keep the saved CLI reserve so a reset
         # can restore it without changing the rest of the model profile.
@@ -3766,6 +3791,7 @@ class Service:
         self.intel_gemma_mtp_resolved = 0
         self.intel_memory_reserve_supported = False
         self.intel_allocation_budget_supported = False
+        self.intel_chunk_supported = False
         if (generation_defaults or {}).get("backend") == "sycl":
             from serve.intel_backend import validate_config
             validate_config(generation_defaults, allow_uninstalled=True)
@@ -3774,6 +3800,8 @@ class Service:
             proof = validate_intel_executable(generation_defaults, allow_legacy=True)
             self.intel_memory_reserve_supported = supported(proof)
             self.intel_allocation_budget_supported = allocation_budget_supported(proof)
+            from serve import intel_chunks
+            self.intel_chunk_supported = intel_chunks.managed(generation_defaults) and intel_chunks.supported(proof)
             self.backend = "sycl"
             self.intel_profile = generation_defaults.get("intel_profile", "generic")
             from serve.intel_gemma_mtp import configured
@@ -6826,12 +6854,18 @@ def make_handler(svc: Service):
                 if path == "/v1/model/context":
                     if not self._own_page("コンテキスト上限の変更"):
                         return
-                    if set(req) != {"model", "max_context"} or not isinstance(req["model"], str):
-                        raise ValueError("send a JSON object containing only model and max_context")
+                    if (not isinstance(req.get("model"), str) or len(req) == 1
+                            or set(req) - {"model", "max_context", "chunk"}):
+                        raise ValueError("send model and max_context or chunk")
                     if svc.models is None:
                         self._json(404, {"error": {"message": "context settings are not configured"}})
                     else:
-                        result = svc.models.start_context(req["model"], req["max_context"])
+                        if "chunk" in req:
+                            from serve.intel_chunks import validate
+                            result = svc.models.start_context(req["model"], req.get("max_context", ...),
+                                                              chunk=validate(req["chunk"]))
+                        else:
+                            result = svc.models.start_context(req["model"], req["max_context"])
                         self._json(202 if result["operation"]["switching"] else 200, result)
                     return
                 if path == "/v1/model/expert-placement":
@@ -8142,6 +8176,8 @@ def configure_model_downloads(svc: Service, cfg: dict, config_path: str | Path):
                         svc.intel_gemma_mtp = configured(updated)
                         svc.intel_gemma_mtp_resolved = resolution(updated)["resolved_mtp"] if svc.intel_gemma_mtp else 0
                         svc.intel_memory_reserve_supported = memory_reserve_supported
+                        from serve import intel_chunks
+                        svc.intel_chunk_supported = intel_chunks.managed(updated) and intel_chunks.supported(proof)
                         svc.intel_allocation_budget_supported = memory_budget_supported
                     svc.literals, svc.stop_ids = literals, stop_ids
                     svc.effort_end = bool(effort)

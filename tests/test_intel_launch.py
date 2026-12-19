@@ -77,9 +77,11 @@ class IntelLaunch(unittest.TestCase):
         self.assertEqual(native[native.index("--short-read") + 1], "32")
         self.assertEqual(self.primary.read_bytes(), self.original_bytes)
 
-        explicit, _ = config.apply(cfg, {"chunk": 512})
+        with self.assertRaisesRegex(ValueError, "1024"):
+            config.apply(cfg, {"chunk": 512})
+        explicit, _ = config.apply(cfg, {"chunk": 4096})
         native = intel_backend.engine_args(explicit, allow_uninstalled=True)
-        self.assertEqual(native[native.index("--prefill") + 1], "512")
+        self.assertEqual(native[native.index("--prefill") + 1], "4096")
 
     def test_qwen4_mtp_position_override_preserves_legacy_argv(self):
         with patch("serve.qwen4_runtime.runtime_available", return_value=True):

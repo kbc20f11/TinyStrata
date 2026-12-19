@@ -37,11 +37,11 @@ int main(){
     choose({1,9,3,4,5},{1,2,3,8},saved,true,lt::Source::reset,0); // resident KV no longer matches
     choose(live,live,saved,false,lt::Source::reset,0);
     choose({},saved,{},true,lt::Source::live,0);
-    for(size_t prompt:{size_t(104),size_t(512),size_t(513),size_t(4085),size_t(16370)}){
+    for(size_t chunk:{512,1024,2048,4096})for(size_t prompt:{size_t(104),chunk,chunk+1,size_t(4085),size_t(16370)}){
         lt::Options cold;cold.parse("ckpt","0");cold.turn_at=prompt-5;
-        for(size_t i=0;i<prompt;){const size_t end=lt::chunk_end(i,prompt,512,cold);require(end==std::min(i+512,prompt));i=end;}
+        for(size_t i=0;i<prompt;){const size_t end=lt::chunk_end(i,prompt,chunk,cold);require(end==std::min(i+chunk,prompt));i=end;}
         lt::Options warm;warm.turn_at=prompt-5;bool reached=false;
-        for(size_t i=0;i<prompt;){const size_t end=lt::chunk_end(i,prompt,512,warm);require(end>i&&end-i<=512);reached|=end==warm.turn_at;i=end;}require(reached);
+        for(size_t i=0;i<prompt;){const size_t end=lt::chunk_end(i,prompt,chunk,warm);require(end>i&&end-i<=chunk);reached|=end==warm.turn_at;i=end;}require(reached);
     }
     rejects([&]{lt::chunk_end(0,8,0,options);});rejects([&]{lt::chunk_end(8,8,512,options);});
     // Bit-copy all30 convolution states and final hidden, including NaN bits,
@@ -77,7 +77,7 @@ int main(){
     for(int id:committed)advance(cold,id);require(std::memcmp(cold.data(),recurrent.data(),lt::state_bytes)==0);
     rollback=recurrent;advance(recurrent,99);recurrent=rollback; // cancelled in-flight step, no committed ID appended
     turn.restore(committed,saved,[&](auto host){std::copy(host.begin(),host.end(),recurrent.begin());});
-    std::fill(cold.begin(),cold.end(),0);for(int id:saved)advance(cold,id);require(std::memcmp(cold.data(),recurrent.data(),lt::state_bytes)==0);
+    std::fill(cold.begin(),cold.end(),0.0f);for(int id:saved)advance(cold,id);require(std::memcmp(cold.data(),recurrent.data(),lt::state_bytes)==0);
     require(committed.size()==4); // emitted-but-uncommitted terminal/cancel tokens never extend the saved prefix
     std::cout<<"LFM turn checkpoint CPU checks="<<checks<<" state_bytes="<<lt::state_bytes<<" max_host_bytes="<<lt::host_bytes(131072)<<" passed\n";
 }

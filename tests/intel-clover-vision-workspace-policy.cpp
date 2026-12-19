@@ -11,7 +11,7 @@ static void check(bool x){++checks;if(!x)throw std::runtime_error("Clover worksp
 int main()try{
     for(bool clover:{false,true})for(bool vision:{false,true})for(int mtp:{0,1,3})
         check(v::clover_workspace_aliases(clover,vision,mtp)==(clover&&vision&&mtp==0));
-    for(uint64_t chunk:{1,7,128,512,1024})for(uint64_t context:{2048,4096,131072})for(bool device:{false,true}){
+    for(uint64_t chunk:{1,7,128,512,1024,2048,4096})for(uint64_t context:{2048,4096,131072})for(bool device:{false,true}){
         cp::QwenSpec original;original.chunk=chunk;original.int8=true;original.vision=true;original.device_state=device;
         auto alias=original;alias.clover_vision_aliases=true;
         const auto a=cp::qwen(context,original),b=cp::qwen(context,alias);

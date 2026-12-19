@@ -143,6 +143,29 @@ async function resourcePolicyChecks(){
   ctx.modelControl=async()=>({context:{...context,requested:maxContext,allocated_tokens:actual},operation:{switching:false}});
   await assert.rejects(options.onContext({...request,maxContext}),/could not be completed/);
  }
+ const chunk={supported:true,requested:'auto',actual:2048,forced:false};
+ let active={...context,chunk:{...chunk,requested:2048}};
+ ctx.modelControl=async(url,opts)=>{
+   assert.equal(url,'v1/model/context');
+   if(opts?.method==='POST'){
+     writes.push(JSON.parse(opts.body));
+     return {operation:{switching:true}};
+   }
+   return {context:active,operation:{switching:false}};
+ };
+ await options.onContext({...request,chunk:2048});
+ assert.deepEqual(writes.at(-1),{model:request.model,chunk:2048});
+ active={...context,requested:65536,allocated_tokens:65536,chunk};
+ await options.onContext({...request,maxContext:65536,chunk:'auto'});
+ assert.deepEqual(writes.at(-1),{model:request.model,max_context:65536,chunk:'auto'});
+ for(const invalid of [undefined,{...chunk,requested:2048},{...chunk,actual:512},{...chunk,actual:null}]){
+   active={...context,chunk:invalid};
+   await assert.rejects(options.onContext({...request,chunk:'auto'}),/could not be completed/);
+ }
+ active={...context,chunk:{...chunk,requested:4096}};
+ await assert.rejects(options.onContext({...request,chunk:4096}),/could not be completed/);
+ active.chunk={...active.chunk,actual:1024,forced:true};
+ await options.onContext({...request,chunk:4096});
  ctx.placementSampleValid=true;
 
  paint({engine:{memory_model:'discrete'},hardware_static:{},live:{state:'idle'}});
@@ -277,6 +300,67 @@ async function contextLimitChecks(){
  await reopen();
  ok(f.find('[data-context-controls]').hidden&&!compact.disabled,
    'an unavailable setting hides the previous slider without blocking compaction');
+ f.api.destroy();
+}
+async function chunkChecks(){
+ let setting={model:'model-a',requested:'auto',model_limit:262144,allocated_tokens:131072,pending:null,
+   chunk:{supported:true,requested:'auto',actual:2048,forced:false,
+     estimated_contexts:{auto:131072,1024:262144,2048:131072,4096:49152}}};
+ const writes=[];
+ let complete;
+ const f=fixture({
+   readKV:async()=>({limitSetting:setting}),
+   onContext:input=>new Promise(resolve=>{
+     writes.push(input);
+     complete=()=>{
+       const requested=input.maxContext??setting.requested;
+       const chunk={...setting.chunk,requested:input.chunk??setting.chunk.requested};
+       chunk.actual=chunk.requested==='auto'?2048:chunk.requested;
+       const capacity=requested==='auto'?chunk.estimated_contexts[chunk.actual]:requested;
+       setting={...setting,chunk,requested,allocated_tokens:capacity};
+       f.state.kv.total=capacity;
+       resolve(setting);
+     };
+   }),
+ });
+ const range=f.find('[data-chunk-range]'),value=f.find('[data-chunk-value]'),apply=f.find('[data-apply-context]');
+ const context=f.find('[data-context-range]'),estimate=f.find('[data-chunk-estimate]');
+ const ticks=f.find('[data-chunk-ticks]').children;
+ const reopen=async()=>{f.api.close();f.api.openKV();await tick();};
+ const move=i=>{range.value=String(i);range.emit('input');};
+ f.state.kv={used:65536,total:131072,canCompact:true};
+ await reopen();
+ ok(!f.find('[data-chunk-controls]').hidden&&+range.value===0&&value.textContent.startsWith('Auto (')&&
+   value.textContent.replace(/\D/g,'')==='2048'&&apply.disabled&&estimate.hidden,
+   'auto shows the actual input size without pinning it');
+ ticks[2].click();
+ ok(!apply.disabled&&ticks[2].attributes['aria-pressed']==='true','pinning the current auto size is a deliberate change');
+ ticks[0].click();
+ ok(apply.disabled&&estimate.hidden,'selecting auto again discards the pending change');
+ f.find('[data-context-ticks]').children[3].click();
+ ok(estimate.hidden&&!apply.disabled,'changing the context target invalidates the old auto estimate');
+ f.find('[data-reset-context]').click();
+ move(3);f.api.refresh();
+ ok(!estimate.hidden&&estimate.textContent.includes('48K')&&estimate.dataset.state==='error'&&f.find('[data-context-warning]').hidden&&
+    f.find('[data-percent]').textContent==='50%','a smaller chunk capacity warns without changing live usage');
+ f.state.busy=true;f.api.refresh();apply.click();
+ ok(range.disabled&&ticks.every(t=>t.disabled)&&!writes.length,'busy models block input changes');
+ f.state.busy=false;f.api.refresh();apply.click();apply.click();
+ ok(writes.length===1&&writes[0].chunk===4096&&!('maxContext' in writes[0])&&range.disabled&&context.disabled,
+   'one reload adjusts only the chunk, even below 64K');
+ complete();await tick();await reopen();
+ ok(+range.value===3&&apply.disabled&&estimate.hidden,'the saved chunk is selected when reopening the dialog');
+ f.find('[data-context-ticks]').children[3].click();
+ ok(estimate.dataset.state==='error'&&estimate.textContent.includes('48K')&&!apply.disabled,
+    'a fixed limit above the estimate warns and can still be attempted');
+ ticks[1].click();apply.click();
+ ok(writes.length===2&&writes[1].chunk===1024&&writes[1].maxContext===196608,'context and chunk apply in one reload');
+ complete();await tick();delete setting.chunk.estimated_contexts.auto;ticks[0].click();
+ ok(estimate.hidden&&!apply.disabled,'auto can be restored without inventing a capacity');
+ setting.chunk={...setting.chunk,requested:4096,actual:1024,forced:true};await reopen();
+ ok(range.disabled&&+range.value===1&&!context.disabled&&apply.disabled,'a paused image encoder forces 1024 without changing the saved preference');
+ setting.chunk={...setting.chunk,supported:false};await reopen();
+ ok(f.find('[data-chunk-controls]').hidden&&!context.disabled,'unsupported engines retain the context slider alone');
  f.api.destroy();
 }
 async function main(){
@@ -484,6 +568,7 @@ async function main(){
  ok(f.find('[data-intel-memory-range]').disabled,'a failed read cannot reuse an earlier editable state');
  f.api.destroy();
  await contextLimitChecks();
+ await chunkChecks();
  await resourcePolicyChecks();
  console.log(`PASS ${checks} resource dialog checks`);
 }

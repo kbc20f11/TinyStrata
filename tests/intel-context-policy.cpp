@@ -79,6 +79,7 @@ int main(){try{
         auto tile=q;tile.direct_kv_prefill=true;
         const auto direct=cp::qwen(c,tile);
         check(direct.cache==p.cache && p.owned_device-direct.owned_device==cells*8);
+        check(p.device-direct.device==cells*8+c*n*4);
         auto d=q;d.device_state=true;const auto discrete=cp::qwen(c,d);
         check(discrete.device==p.device);check(discrete.host_visible<p.host_visible);
         auto off=q;off.support=false;const auto no=cp::qwen(c,off);
@@ -111,17 +112,48 @@ int main(){try{
     auto wddm=uma;wddm.wddm_available=uma_wddm_headroom+65537ull*1024;check(cp::select(0,262144,wddm,GiB,linear).tokens==65536);
     const auto chunk_workspace=[](uint64_t c,int rows){cp::Footprint p;p.allocation(c,1024);p.allocation(rows,65536);return p;};
     auto small=uma;small.wddm_available=uma_wddm_headroom+80*(1ull<<20);
-    check(cp::uma_chunk(1024,0,262144,uma,GiB,chunk_workspace)==1024);
-    check(cp::uma_chunk(1024,0,262144,small,GiB,chunk_workspace)==512);
-    check(cp::uma_chunk(1024,65536,262144,small,GiB,chunk_workspace)==256);
-    check(cp::uma_chunk(128,65536,262144,small,GiB,chunk_workspace)==128);
+    const auto plan=[&](const MemoryBudget& budget,int requested=0,bool automatic=true,const char* order="4096,2048,1024"){
+        return cp::chunk_plan(4096,requested,262144,budget,GiB,chunk_workspace,automatic,order);
+    };
+    check(plan(uma).rows==4096);
+    check(plan(uma,0,true,"2048,4096,1024").rows==2048);
+    check(plan(uma,0,true,"1024,4096,2048").rows==1024);
+    check(plan(uma,0,true,"4096,512,2048").rows==1024);
+    check(plan(uma,0,true,"4096,4096,2048").rows==4096);
+    check(plan(uma,0,true,nullptr).rows==4096);
+    check(plan(small).rows==1024&&plan(small).automatic);
+    check(plan(small).contexts==std::array<int,3>{16384,0,0});
+    check(plan(small,0,false).rows==4096&&!plan(small,0,false).automatic);
+    auto middle=uma;middle.wddm_available=uma_wddm_headroom+192*(1ull<<20);
+    check(plan(middle).contexts==std::array<int,3>{131072,65536,0});
+    check(plan(middle).rows==2048);
+    check(plan(middle,65537).rows==1024);
+    --middle.wddm_available;
+    check(plan(middle).rows==1024);
+    check(plan(middle,65535).rows==2048);
+    check(cp::gemm_input_elements(4096,11776)==4096ull*11776);
+    check(cp::gemm_input_elements(4096,8192)==4096ull*8192);
+    check(cp::gemm_output_elements(4096,2816)==4096ull*2816);
+    for(int rows:{1024,2048,4096}){
+        cp::GemmaSpec gemma;gemma.chunk=rows;gemma.vision=true;gemma.logit_rows=4;
+        cp::LfmSpec lfm;lfm.chunk=rows;
+        check(cp::fits(uma,16*GiB,cp::gemma(65536,gemma)));
+        check(cp::fits(uma,16*GiB,cp::lfm(65536,lfm)));
+    }
     const auto qwen_workspace = [&](uint64_t c, int rows) {
         auto shape=q;shape.chunk=rows;return cp::qwen(c,shape);
     };
+    auto clover=q;clover.mtp=false;clover.vision=clover.clover_vision_aliases=true;clover.chunk=4096;
+    const auto expanded=cp::qwen(65536,clover);
+    clover.direct_kv_prefill=true;
+    const auto tiled=cp::qwen(65536,clover);
+    check(expanded.cache==tiled.cache);
+    check(expanded.device-tiled.device==(1ull<<30)+(256ull<<20));
+    check(!cp::fits(uma,GiB-1,expanded)&&cp::fits(uma,GiB-1,tiled));
     check(qwen_workspace(32768,2048).cache==qwen_workspace(32768,1024).cache);
-    check(cp::uma_chunk(2048,0,262144,uma,16*GiB,qwen_workspace)==2048);
+    check(cp::chunk_plan(2048,0,262144,uma,16*GiB,qwen_workspace,true,nullptr).rows==2048);
     auto qwen_tight=uma;qwen_tight.wddm_available=uma_wddm_headroom+qwen_workspace(32768,1024).device;
-    check(cp::uma_chunk(2048,0,262144,qwen_tight,16*GiB,qwen_workspace)==1024);
+    check(cp::chunk_plan(2048,0,262144,qwen_tight,16*GiB,qwen_workspace,true,nullptr).rows==1024);
     check(cp::select(65537,262144,wddm,GiB,linear).tokens==65537);
     rejected([&]{cp::select(65538,262144,wddm,GiB,linear);});
     for(uint64_t raw:{uint64_t{0},uma_wddm_headroom-1,uma_wddm_headroom}){

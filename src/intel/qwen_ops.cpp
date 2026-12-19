@@ -343,7 +343,7 @@ sycl::event dequantize(sycl::queue& q, int type, const uint8_t* w, float* output
 sycl::event selected_matvec(sycl::queue& q, int type, const uint8_t* w, const int32_t* ids,
     int picks, const float* input, float* output, int rows, int width, bool separate_inputs, int tokens) {
     require_in_order(q);
-    if (rows <= 0 || width <= 0 || picks <= 0 || picks > 512 || tokens <= 0 || tokens > 1024) throw std::invalid_argument("Invalid selected-expert shape");
+    if (rows <= 0 || width <= 0 || picks <= 0 || picks > 512 || tokens <= 0 || tokens > qwen_prefill_max_chunk) throw std::invalid_argument("Invalid selected-expert shape");
     validate_quantized_shape(type, size_t(width));
 #define RUN(T) selected<T>(q, w, ids, picks, input, output, rows, width, separate_inputs, tokens)
     TINYSTRATA_INTEL_DISPATCH(RUN)
@@ -374,7 +374,7 @@ sycl::event plan_experts(sycl::queue& q, const int32_t* ids, ExpertPlan plan) {
 sycl::event selected_matmul(sycl::queue& q, int type, const uint8_t* w, ExpertPlan plan,
     const float* input, float* output, int rows, int width, bool separate_inputs) {
     require_in_order(q);
-    if (rows <= 0 || width <= 0 || plan.tokens <= 0 || plan.tokens > 1024 || plan.picks < 1 || plan.tile_width != 4)
+    if (rows <= 0 || width <= 0 || plan.tokens <= 0 || plan.tokens > qwen_prefill_max_chunk || plan.picks < 1 || plan.tile_width != 4)
         throw std::invalid_argument("Invalid grouped expert shape");
     validate_quantized_shape(type, size_t(width));
 #define RUN(T) grouped_product<T>(q, w, plan, input, output, rows, width, separate_inputs)
@@ -479,7 +479,7 @@ sycl::event silu_mul(sycl::queue& q,const float* gate,const float* up,float* out
 sycl::event conv_step_many(sycl::queue& q,const float* input,float* history,const float* weight,
     float* output,int hk,int hv,int tokens,float epsilon) {
     require_in_order(q);
-    if(!input||!history||!weight||!output||hk<1||hv<1||tokens<1||tokens>1024||!(epsilon>0))
+    if(!input||!history||!weight||!output||hk<1||hv<1||tokens<1||tokens>qwen_prefill_max_chunk||!(epsilon>0))
         throw std::invalid_argument("Invalid causal convolution extent");
     const int channels=(2*hk+hv)*128;
     return q.parallel_for(sycl::nd_range<1>(size_t(channels),128),[=](sycl::nd_item<1> it){

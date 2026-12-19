@@ -3,6 +3,9 @@
 #include "strata/intel/gemma_prefix.hpp"
 #include "strata/intel/gemma_vision.hpp"
 #include "strata/intel/qwen_vision.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -45,14 +48,16 @@ struct Footprint {
     uint64_t uma_total()const{return add(device,host_only);}
 };
 constexpr uint64_t gemm_weight_elements=8192ull*2048;
-constexpr uint64_t gemm_input_elements=1024ull*8192;
-constexpr int gemm_max_tokens=2048;
-inline uint64_t gemm_output_elements(uint64_t tokens){
-    return mul(std::max<uint64_t>(1024,tokens),2048);
+constexpr int gemm_max_tokens=4096;
+inline uint64_t gemm_input_elements(uint64_t tokens,uint64_t width){
+    return std::max<uint64_t>(1024ull*8192,mul(tokens,width));
 }
-inline void gemm(Footprint& p,uint64_t context,uint64_t tokens){
-    p.allocation(gemm_weight_elements,2);p.allocation(gemm_input_elements,2);
-    p.allocation(gemm_output_elements(tokens),4);p.allocation(mul(context,tokens),4);
+inline uint64_t gemm_output_elements(uint64_t tokens,uint64_t expert_rows){
+    return std::max<uint64_t>(1024ull*2048,mul(tokens,expert_rows));
+}
+inline void gemm(Footprint& p,uint64_t context,uint64_t tokens,uint64_t width,uint64_t expert_rows){
+    p.allocation(gemm_weight_elements,2);p.allocation(gemm_input_elements(tokens,width),2);
+    p.allocation(gemm_output_elements(tokens,expert_rows),4);p.allocation(mul(context,tokens),4);
 }
 inline void attention(Footprint& p,uint64_t context,uint64_t tokens,uint64_t heads,uint64_t dim,uint64_t expansion,bool mkl){
     p.allocation(mul(context,std::max(tokens,mul(8,heads))),4);
@@ -90,7 +95,7 @@ inline Footprint gemma(uint64_t c,const GemmaSpec& s={}){
     const auto expansion=std::max(mul(mul(sliding,8),s.swa_dim),mul(mul(c,2),s.full_dim));
     attention(p,c,s.chunk,s.heads,s.full_dim,expansion,s.mkl);
     if(s.pv_split)p.allocation(mul(mul(mul(s.heads,add(c,255)/256),s.full_dim),s.logit_rows),4);
-    if(s.mkl)gemm(p,1,s.chunk);
+    if(s.mkl)gemm(p,1,s.chunk,mul(s.heads,s.full_dim),s.width);
     // One bounded ordinary-host turn snapshot; full-attention KV remains in
     // its original arena. This is RAM/commit admission, never WDDM residency.
     p.host(gemma_prefix::snapshot_bytes(sliding,8,s.swa_dim,25));
@@ -112,7 +117,7 @@ inline Footprint lfm(uint64_t c,const LfmSpec& s={}){
     p.allocation(n,4,true);p.allocation(1,4,true);p.allocation(s.vocabulary,4,true);p.allocation(s.experts,4,true);
     p.allocation(mul(n,s.experts),4);const auto tiles=add(add(mul(n,s.picks),3)/4,s.experts);
     p.allocation(tiles,4,false,2);p.allocation(1,4);p.own();
-    attention(p,c,n,s.heads,s.dim,cells,s.mkl);if(s.mkl)gemm(p,1,n);
+    attention(p,c,n,s.heads,s.dim,cells,s.mkl);if(s.mkl)gemm(p,1,n,s.dense_ff,s.width);
     if(s.pv_split)p.allocation(mul(mul(s.heads,add(c,255)/256),s.dim),4);
     if(s.q4_dp4a){p.allocation(512*8192,1);p.allocation(512*8192/32,4);p.allocation(1,4,true);
         p.allocation(2048,4);p.allocation(512,4);p.allocation(16,1);p.allocation(256,4);p.allocation(128,1);}
@@ -178,7 +183,9 @@ inline Footprint qwen(uint64_t c,const QwenSpec& s={}){
     }
     p.own();
     if(s.support){control(s.vocabulary);control(65536);control(2);control(8192);control(s.vocabulary);control(s.vocabulary);}
-    if(s.mkl)gemm(p,c,n);
+    // Tiled INT8 prefill reads its quantized cache directly. Neither the
+    // full nor grouped oneMKL attention entry point can run in that mode.
+    if(s.mkl)gemm(p,s.direct_kv_prefill?0:c,n,4096,2048);
     if(s.dp4a){p.allocation(512*8192,1);p.allocation(512*8192/32,4);p.allocation(1,4,true);
         p.allocation(2048,4);p.allocation(512,4);p.allocation(16,1);p.allocation(256,4);p.allocation(128,1);
         if(s.dense_split)p.allocation(4*8*8192,4);}
@@ -210,24 +217,68 @@ inline std::string rejection(const char* why,int requested,const Footprint& p,co
         " largest_allocation="+std::to_string(p.largest)+" maximum_allocation="+std::to_string(maximum);
 }
 struct Selection {int tokens=0;bool automatic=false;Footprint bytes;};
-template<class Estimate>int uma_chunk(int preferred,int requested,int ceiling,
-    const MemoryBudget& memory,uint64_t max_allocation,Estimate estimate){
-    // Keep the known fast chunk if the model admits a full long-input turn.
-    // This is a workspace check only. Auto context still searches its full
-    // range after the chunk is selected.
-    const int target=requested?requested:std::min(ceiling,32768);
-    for(int rows=preferred;rows>128;rows/=2){
-        if(fits(memory,max_allocation,estimate(target,rows)))return rows;
+template<class Estimate>int capacity(int ceiling,const MemoryBudget& memory,uint64_t max_allocation,Estimate estimate){
+    int lo=0,hi=ceiling/auto_quantum;
+    while(lo<hi){const int mid=lo+(hi-lo+1)/2;const auto p=estimate(uint64_t(mid)*auto_quantum);if(fits(memory,max_allocation,p))lo=mid;else hi=mid-1;}
+    return lo*auto_quantum;
+}
+struct ChunkPlan {
+    int rows=1024;
+    bool automatic=false;
+    std::array<int,3> contexts{};
+};
+inline bool chunk_auto(){
+    const char* mode=std::getenv("TINYSTRATA_INTEL_CHUNK_AUTO");
+    return mode&&std::string_view(mode)=="1";
+}
+inline std::array<int,3> chunk_order(int preferred,const char* order){
+    if(!order||!*order)return {preferred,preferred==4096?2048:1024,1024};
+    std::string_view text(order);
+    std::array<int,3> result{1024,1024,1024};
+    size_t count=0;
+    while(true){
+        const auto comma=text.find(',');
+        const auto item=text.substr(0,comma);
+        const int rows=item=="4096"?4096:item=="2048"?2048:item=="1024"?1024:0;
+        if(!rows)return {1024,1024,1024};
+        if(std::find(result.begin(),result.begin()+count,rows)==result.begin()+count)
+            result[count++]=rows;
+        if(comma==std::string_view::npos)break;
+        text.remove_prefix(comma+1);
     }
-    return std::min(preferred,128);
+    return result;
+}
+// Rank only after weights, vision and any assistant have been admitted.
+// The same budget snapshot drives both the decision and the UI estimates.
+template<class Estimate>ChunkPlan chunk_plan(int preferred,int requested,int ceiling,
+    const MemoryBudget& memory,uint64_t max_allocation,Estimate estimate,bool automatic,
+    const char* order=std::getenv("TINYSTRATA_INTEL_CHUNK_ORDER")){
+    if(requested<0||ceiling<1||ceiling>full_limit||requested>ceiling)throw std::invalid_argument("Intel context exceeds model policy limit");
+    ChunkPlan plan;
+    plan.automatic=automatic;
+    for(int i=0;i<3;++i)
+        plan.contexts[i]=capacity(ceiling,memory,max_allocation,[&](uint64_t tokens){return estimate(tokens,1024<<i);});
+    if(!automatic){plan.rows=preferred;return plan;}
+    const int target=requested?requested:std::min(ceiling,65536);
+    for(int rows:chunk_order(preferred,order)){
+        if((rows==1024||rows==2048||rows==4096)&&fits(memory,max_allocation,estimate(target,rows))){
+            plan.rows=rows;
+            break;
+        }
+    }
+    return plan;
+}
+inline void report_chunks(const ChunkPlan& p){
+    std::printf("INFO chunk=%d chunk_auto=%d chunk_context_1024=%d chunk_context_2048=%d chunk_context_4096=%d\n",
+        p.rows,int(p.automatic),p.contexts[0],p.contexts[1],p.contexts[2]);
+    std::fflush(stdout);
 }
 template<class Estimate>Selection select(int requested,int ceiling,const MemoryBudget& memory,uint64_t max_allocation,Estimate estimate){
     if(requested<0||ceiling<1||ceiling>full_limit||requested>ceiling)throw std::invalid_argument("Intel context exceeds model policy limit");
     if(requested){auto p=estimate(uint64_t(requested));if(!fits(memory,max_allocation,p))throw std::runtime_error(rejection("Explicit Intel context does not fit; request was not reduced.",requested,p,memory,max_allocation));return {requested,false,p};}
-    int lo=0,hi=ceiling/auto_quantum;
-    while(lo<hi){const int mid=lo+(hi-lo+1)/2;const auto p=estimate(uint64_t(mid)*auto_quantum);if(fits(memory,max_allocation,p))lo=mid;else hi=mid-1;}
-    if(!lo)throw std::runtime_error(rejection("Intel auto context cannot fit 2048 tokens after weights and the OS memory reserve.",auto_quantum,estimate(auto_quantum),memory,max_allocation));
-    const int chosen=lo*auto_quantum;return {chosen,true,estimate(uint64_t(chosen))};
+    const int chosen=capacity(ceiling,memory,max_allocation,estimate);
+    if(!chosen)throw std::runtime_error(rejection("Intel auto context cannot fit 2048 tokens after weights and the OS memory reserve.",auto_quantum,estimate(auto_quantum),memory,max_allocation));
+    return {chosen,true,estimate(uint64_t(chosen))};
 }
 inline void report(const Selection& s,int limit,const MemoryBudget& m,uint64_t maximum){
     std::fprintf(stderr, "Intel context_auto=%d max_context=%d model_limit=%d quantum=%d context_budget_device=%llu "

@@ -84,7 +84,9 @@ ENGINE_KEYS += ('arch', 'layers', 'visits', 'drafting', 'drafter', 'vision_backe
 ENGINE_KEYS += ('requested_mtp', 'assistant', 'mtp_fallback', 'assistant_weight_bytes')
 ENGINE_KEYS += ('spec', 'mtp_max', 'mtp_position_limit', 'kv_resident', 'prefill_cap', 'vram_free_mib')
 ENGINE_KEYS += ('os_headroom_bytes',)
-INTEL_ENGINE_KEYS = ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
+INTEL_CHUNK_KEYS = ('chunk_context_1024', 'chunk_context_2048', 'chunk_context_4096')
+ENGINE_KEYS += INTEL_CHUNK_KEYS
+INTEL_ENGINE_KEYS = INTEL_CHUNK_KEYS + ('kv_used_tokens', 'kv_allocated_bytes', 'context_budget_device', 'context_bytes_device',
                      'context_bytes', 'allocation_host_available_bytes', 'allocation_gpu_limit_bytes',
                      'context_bytes_host_visible', 'context_bytes_host_only', 'context_wddm_known',
                      'context_wddm_available_raw', 'context_wddm_headroom', 'context_wddm_usable',
@@ -276,9 +278,7 @@ def intel_text_config(original, model, folder, port, cases):
     required = {'--kv-type': 'int8', '--mtp': '3', '--chunk': '1024',
                 '--weight-memory': 'host', '--draft-vocab': '2048'}
     if model in INTEL_TARGET_ONLY:
-        auto, _ = engine_config.apply(selected, {'chunk': 'auto'})
-        auto_args = engine_args(auto, allow_uninstalled=True)
-        required = {'--kv-type': 'int8', '--mtp': '0', '--chunk': auto_args[auto_args.index('--chunk') + 1],
+        required = {'--kv-type': 'int8', '--mtp': '0', '--chunk': '1024',
                     '--weight-memory': 'host'}
         if model == 'clover':
             required.update({'--clover-mode': 'causal', '--clover-draft': '0', '--draft-vocab': '0'})
@@ -298,7 +298,7 @@ def intel_text_config(original, model, folder, port, cases):
     def resolved(value):
         path = Path(value).expanduser()
         return str((path if path.is_absolute() else base / path).resolve())
-    cfg, _ = engine_config.apply(cfg, {'max_context': 32768, 'chunk': 'auto' if model in INTEL_TARGET_ONLY else 1024, 'kv_type': 'int8',
+    cfg, _ = engine_config.apply(cfg, {'max_context': 32768, 'chunk': 1024, 'kv_type': 'int8',
                                      'mtp': 0 if model in INTEL_TARGET_ONLY else 3})
     model_at = cfg['args'].index('--model') + 1
     cfg['args'][model_at] = resolved(cfg['args'][model_at])
@@ -332,7 +332,7 @@ def intel_text_parameters(cfg):
     target = model in TARGET_ONLY_MODELS
     return {'model': model, 'profile': cfg['intel_profile'], 'context_tokens': int(value('--max-context')),
             'kv': value('--kv-type'), 'mtp': int(value('--mtp')), 'chunk_tokens': int(value('--chunk')),
-            'chunk_policy': 'Intel profile auto' if target else 'fixed C1024', 'draft_vocab': int(value('--draft-vocab', '0')),
+            'chunk_policy': 'fixed C1024', 'draft_vocab': int(value('--draft-vocab', '0')),
             'mode': 'causal_d0' if model == CLOVER_MODEL else 'target_only' if target else 'mtp',
             'assistant': False,
             'native_profile': ('Dedicated Intel causal D0/INT8/MTP0; no assistant, draft, lookup or images'
@@ -470,40 +470,74 @@ def intel_gemma_override(cfg, depth):
     return new
 
 
-def validate_intel_engine(info, health, cfg, arguments, output_limit=None):
+def validate_intel_chunk(info, cfg, arguments, capabilities):
+    """Check the effective native size, not just the compatibility launch argument."""
+    from serve.intel_chunks import AUTO_TARGET, B390_ORDER, SIZES
+    from serve.intel_models import MODEL_CONTEXT_LIMITS, MODEL_PROFILES, QWEN_MODEL, TIEL_MODEL
+
+    model = cfg['model_name']
+    qwen4 = model == qwen4_runtime.MODEL
+    preferred = int(arguments[arguments.index('--prefill' if qwen4 else '--chunk') + 1])
+    actual = info.get('chunk')
+    saved = config.value_of(cfg, 'chunk')
+    automatic = saved in (None, 'auto', 0)
+    version = capabilities.get('chunk_policy_version')
+    if version is None:
+        # Older stages have no per-size estimates. Only Qwen/Tiel allowed
+        # a larger automatic size, and their B390 profile capped it at 2048.
+        valid = {preferred}
+        if not qwen4:
+            valid.add(None)
+            if automatic and info.get('chunk_auto'):
+                if preferred in (512, 1024):
+                    valid.update(size for size in (128, 256, 512) if size < preferred)
+                if (preferred == 1024 and info.get('device_id') == 0xB082 and
+                        model in (QWEN_MODEL, TIEL_MODEL) and cfg['intel_profile'] == MODEL_PROFILES[model]):
+                    valid.add(2048)
+        if actual not in valid:
+            raise ValueError('Unexpected Intel chunk for the installed legacy profile')
+        return
+    if type(version) is not int or version != 1:
+        raise ValueError(f'Unsupported Intel chunk policy version: {version!r}')
+    if (type(actual) is not int or actual not in SIZES or type(info.get('chunk_auto')) is not int or
+            info['chunk_auto'] != int(automatic) or preferred != (1024 if automatic else saved)):
+        raise ValueError('Intel chunk mode or startup size differs from the requested profile')
+    estimates = {size: info.get(f'chunk_context_{size}') for size in SIZES}
+    if any(type(n) is not int or not 0 <= n <= MODEL_CONTEXT_LIMITS[model] for n in estimates.values()):
+        raise ValueError(f'Invalid Intel chunk context estimates: {estimates}')
+    context = config.value_of(cfg, 'max_context')
+    fixed = type(context) is int and context > 0
+    target = context if fixed else AUTO_TARGET
+    expected = saved
+    if automatic:
+        expected = next((size for size in B390_ORDER[model] if estimates[size] >= target), 1024)
+    if actual != expected or info.get('max_context') != (context if fixed else estimates[actual]):
+        raise ValueError(f'Intel chunk or KV capacity differs from the measured profile: {actual}, {estimates}')
+
+
+def validate_intel_engine(info, health, cfg, arguments, output_limit=None, *, capabilities=None):
     """Bind measured READY/INFO to the private application's resolved profile."""
     has_images = bool(cfg.get('vision'))
     if (health.get('backend') != 'sycl' or health.get('intel_profile') != cfg['intel_profile'] or
             health.get('model') != cfg['model_name'] or health.get('images') is not has_images):
         raise ValueError('The owned API does not identify the selected managed Intel profile')
     model = cfg['model_name']
+    validate_intel_chunk(info, cfg, arguments, capabilities or {})
     if model == qwen4_runtime.MODEL:
         capacity = validate_qwen4_engine(info, health, cfg)
         if (info.get('backend') != 'sycl' or info.get('device_vendor') != 0x8086 or
                 info.get('device_id') != 0xB082 or info.get('device_integrated') != 1 or
-                info.get('memory_model') != 'uma' or info.get('single_weight_store') != 1 or
-                info.get('chunk') != int(arguments[arguments.index('--prefill') + 1])):
+                info.get('memory_model') != 'uma' or info.get('single_weight_store') != 1):
             raise ValueError(f'Native INFO does not match the managed Intel Qwen4 B390 profile: {info}')
         return capacity
-    resolved = {flag: arguments[arguments.index(flag) + 1] for flag in ('--kv-type', '--mtp', '--chunk')}
+    resolved = {flag: arguments[arguments.index(flag) + 1] for flag in ('--kv-type', '--mtp')}
     from serve.intel_gemma_mtp import configured, validate_actual
     gemma_mtp = configured(cfg)
     if gemma_mtp:
         validate_actual(info, int(resolved['--mtp']))
-    preferred = int(resolved['--chunk'])
-    actual_chunk = info.get('chunk')
-    valid_chunks = {None, preferred}
-    auto_chunk = config.value_of(cfg, 'chunk') in (None, 'auto', 0) and info.get('chunk_auto')
-    if auto_chunk and preferred in (512, 1024):
-        valid_chunks.update(size for size in (128, 256, 512) if size < preferred)
-    from serve.intel_models import MODEL_PROFILES, QWEN_MODEL, TIEL_MODEL
-    if (auto_chunk and preferred == 1024 and info.get('device_id') == 0xB082 and
-            model in (QWEN_MODEL, TIEL_MODEL) and cfg['intel_profile'] == MODEL_PROFILES[model]):
-        valid_chunks.add(2048)
     if (info.get('backend') != 'sycl' or info.get('device_vendor') != 0x8086 or
             info.get('device_integrated') != 1 or info.get('memory_model') != 'uma' or
             info.get('kv') != resolved['--kv-type'] or (not gemma_mtp and info.get('mtp') != int(resolved['--mtp'])) or
-            actual_chunk not in valid_chunks or
             info.get('vision') != int(has_images) or info.get('images') is not has_images):
         raise ValueError(f'Native INFO does not match the managed Intel UMA profile: {info}')
     capacity = info.get('max_context')
@@ -1054,7 +1088,7 @@ class Service:
 
     def intel_native_identity(self):
         """Record the real --serve child, excluding model-free capability probes."""
-        from serve.intel_backend import engine_args
+        from serve.server import engine_args
         self.remember()
         expected = os.path.normcase(os.path.realpath(self.cfg['exe']))
         arguments = engine_args(self.cfg)
@@ -1534,8 +1568,7 @@ def main():
                       config_hashes_before={str(p): sha256(p) for p in options.config_dir.glob('config*.json')},
                       protocol_differences={'vision': {'supported': False, 'image_case': 'unsupported'},
                           'kv_growth': {'supported': False, 'mode': 'fixed'}, 'context_tokens': 32768,
-                          'chunk_tokens': None if options.model in INTEL_TARGET_ONLY else 1024,
-                          'chunk_policy': 'Intel profile auto' if options.model in INTEL_TARGET_ONLY else 'fixed C1024',
+                          'chunk_tokens': 1024, 'chunk_policy': 'fixed C1024',
                           'expert_cache': {'applicable': False, 'reason': 'UMA; no independent Expert cache'},
                           'expert_placement': {'applicable': False, 'reason': 'UMA single weight store; no discrete Expert VRAM budget'},
                           'cpu_workers': {'applicable': False, 'reason': 'Intel does not expose the CUDA/HIP Expert worker setting'},
@@ -1602,7 +1635,7 @@ def main():
                 clover_profile.update(mode=config.clover_mode(prepared), kv=data['requested_kv'], env=prepared['env'])
             data['image_supported'] = bool(image_encoder(prepared))
             if options.intel:
-                from serve.intel_backend import engine_args as intel_args
+                from serve.server import engine_args as intel_args
                 data.update(native_build=intel_runtime_build(prepared, '--intel'),
                             resolved_native_arguments=intel_args(prepared), vision_mode=prepared['vision_mode'],
                             max_tokens=prepared['max_tokens'], requested_context=config.value_of(prepared, 'max_context'),
@@ -1682,8 +1715,9 @@ def main():
                                     if adapter['name'] == run['hardware_static'].get('gpu_name')]
                         run['display_driver'] = adapters[0]['driver'] if len(adapters) == 1 else None
                         run['native_memory'] = intel_memory_from_log(cfg['log'])
+                        capabilities = data['native_build'].get('capabilities', {})
                         context_capacity = validate_intel_engine(info, run['api_identity'], cfg,
-                                                                 data['resolved_native_arguments'])
+                                                                 data['resolved_native_arguments'], capabilities=capabilities)
                     if options.intel_text:
                         run['api_identity'] = service.json('/health')
                         validate_intel_text_engine(info, run['api_identity'], cfg)
@@ -1840,7 +1874,7 @@ def main():
                             raise ValueError('Intel native identity changed during the benchmark')
                     if options.intel:
                         validate_intel_engine(service.engine(), service.json('/health'), cfg,
-                                              data['resolved_native_arguments'])
+                                              data['resolved_native_arguments'], capabilities=capabilities)
                         if service.intel_native_identity() != run['native_identity']:
                             raise ValueError('Intel native identity changed during the benchmark')
                     if run.get('skipped_cases'):

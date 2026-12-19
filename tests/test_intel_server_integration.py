@@ -371,6 +371,72 @@ class IntelServerIntegration(unittest.TestCase):
         self.assertEqual(info["context"]["allocated_tokens"], 65536)
         self.assertEqual(intel_backend.context_tokens(json.loads(self.path.read_bytes())), 65536)
 
+    def test_chunk_and_context_reload_save_once_and_roll_back_unexpected_size(self):
+        self.capabilities["chunk_policy_version"] = 1
+        svc = self.service()
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        svc.engine.info.update(chunk=2048, chunk_context_1024=98304, chunk_context_2048=81920,
+                               chunk_context_4096=49152)
+        state = control.context_settings()["context"]["chunk"]
+        self.assertEqual((state["requested"], state["actual"]), ("auto", 2048))
+        self.assertEqual(state["estimated_contexts"]["4096"], 49152)
+        original = self.path.read_bytes()
+        for invalid in (False, 0, 512, 1025, 2048.0, "4096"):
+            with self.assertRaises(ValueError):
+                control.start_context(QWEN, chunk=invalid)
+        self.assertEqual(self.path.read_bytes(), original)
+
+        def prepare(model, cfg):
+            candidate = self.service(cfg)
+            candidate.engine.info.update(chunk=4096)
+            candidate.engine.restart = Mock()
+            candidate.engine.max_context = 32768
+            return ModelBundle(model, cfg, self.path, candidate)
+
+        with patch.object(control, "_prepare", side_effect=prepare) as prepare_model, patch.object(control, "_activate"):
+            control.start_context(QWEN, 32768, chunk=4096)
+            control._worker.join(5)
+            prepare_model.assert_called_once()
+            state = control.context_settings()["context"]
+            self.assertEqual(state["requested"], 32768)
+            self.assertEqual(state["chunk"]["requested"], 4096)
+            saved = self.path.read_bytes()
+            self.assertIn("4096", json.loads(saved)["args"])
+            self.assertEqual(json.loads(saved)["sampling"], self.cfg["sampling"])
+            previous_engine = svc.engine
+            control.start_context(QWEN, chunk=2048)
+            control._worker.join(5)
+            previous_engine.restart.assert_called_once_with(tries=1)
+            self.assertIs(svc.engine, previous_engine)
+            self.assertTrue(svc.model_available)
+            self.assertEqual(self.path.read_bytes(), saved)
+            self.assertEqual(control.context_settings()["context"]["chunk"]["requested"], 4096)
+
+    def test_retired_binary_and_paused_vision_block_chunk_changes_before_unload(self):
+        svc = self.service()
+        control = ModelSwitcher(svc, self.cfg, self.path, server)
+        self.assertNotIn("chunk", control.context_settings()["context"])
+        with self.assertRaisesRegex(ValueError, "does not support"):
+            control.start_context(QWEN, chunk=4096)
+        svc.intel_chunk_supported = True
+        svc.engine.info.update(chunk=1024)
+        svc.engine.vision_paused_reason = "low_vram"
+        self.assertTrue(control.context_settings()["context"]["chunk"]["forced"])
+        with self.assertRaisesRegex(ModelControlError, "fixed at 1024"):
+            control.start_context(QWEN, chunk=2048)
+        svc.engine.unload.assert_not_called()
+
+    def test_generic_profile_has_no_chunk_control_with_a_new_binary(self):
+        self.capabilities["chunk_policy_version"] = 1
+        generic = {**self.cfg, "intel_profile": "generic"}
+        svc = self.service(generic)
+        control = ModelSwitcher(svc, generic, self.path, server)
+        self.assertFalse(svc.intel_chunk_supported)
+        self.assertNotIn("chunk", control.context_settings()["context"])
+        with self.assertRaisesRegex(ValueError, "does not support"):
+            control.start_context(QWEN, chunk=1024)
+        svc.engine.unload.assert_not_called()
+
     def test_child_environment_uses_only_intel_runtime_policy(self):
         with patch.dict(os.environ, {"PATH": "parent-path"}, clear=True), \
              patch.object(server, "single_gpu_index", side_effect=AssertionError("CUDA ordinal")), \

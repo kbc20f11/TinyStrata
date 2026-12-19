@@ -348,7 +348,7 @@ struct GemmaAttention::Impl {
     }
     Impl(sycl::queue& queue,int c,int t,int h,int d,size_t elements,bool use_mkl,bool split,int rows,bool grouped,bool paired):
         q(queue),context(c),tokens(t),heads(h),dim(d),verification_rows(rows),cache_elements(elements),mkl(use_mkl),split_pv(split),grouped_split_pv(grouped),paired_full_qk(paired){
-        ordered(q);if(c<1||t<1||t>1024||h<1||d<1||elements<1||rows<1||rows>4)throw std::invalid_argument("Invalid Gemma attention scratch");
+        ordered(q);if(c<1||t<1||t>4096||h<1||d<1||elements<1||rows<1||rows>4)throw std::invalid_argument("Invalid Gemma attention scratch");
 #ifndef TINYSTRATA_INTEL_MKL
         if(mkl)throw std::runtime_error("Gemma prefill oneMKL requires TINYSTRATA_INTEL_MKL");
 #endif

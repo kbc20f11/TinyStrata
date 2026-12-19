@@ -115,7 +115,9 @@ class IntelVisionMemoryTests(unittest.TestCase):
         self.assertFalse(vm.should_pause(cfg, env))
         self.report["allocation_host_available_bytes"] -= 1
         self.assertTrue(vm.should_pause(cfg, env))
-        for flag, value in (("--chunk", "512"), ("--max-context", "8192"), ("--mtp", "0")):
+        for value in ("512", "1024", "2048", "4096"):
+            self.assertTrue(vm.should_pause({**cfg, "args": cfg["args"] + ["--chunk", value]}, env))
+        for flag, value in (("--max-context", "8192"), ("--mtp", "0")):
             self.assertFalse(vm.should_pause({**cfg, "args": cfg["args"] + [flag, value]}, env))
         self.assertFalse(vm.should_pause({**cfg, "vision": {**cfg["vision"], "max_tokens": 1024}}, env))
         self.report["device_id"] = 123

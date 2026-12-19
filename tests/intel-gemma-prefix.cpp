@@ -38,7 +38,7 @@ int main(){try{
         }
     // A saved whole chunk may contain future rows, but restoring its logical
     // mark and writing a new complete chunk must preserve every causal window.
-    for(size_t window:{size_t(1),size_t(3),size_t(8),size_t(1024)})for(size_t chunk:{size_t(1),size_t(3),size_t(17),size_t(512)})
+    for(size_t window:{size_t(1),size_t(3),size_t(8),size_t(1024)})for(size_t chunk:{size_t(1),size_t(3),size_t(17),size_t(512),size_t(1024),size_t(2048),size_t(4096)})
         for(size_t logical:{size_t(1),size_t(80),size_t(1023),size_t(1024),size_t(16379)}){
             const size_t capacity=window+chunk,written=logical+chunk-1;
             std::vector<size_t> ring(capacity,SIZE_MAX);for(size_t p=0;p<written;++p)ring[p%capacity]=p;
@@ -51,7 +51,7 @@ int main(){try{
             for(size_t q=logical;q<logical+chunk;++q){const size_t first=q>=window?q-window+1:0;
                 for(size_t p=first;p<=q;++p)check(ring[p%capacity]==(p<logical?p:1000000+p));}
         }
-    for(uint64_t context:{1,1023,1024,1535,1536,32768,262144})for(uint64_t chunk:{1,17,512}){
+    for(uint64_t context:{1,1023,1024,1535,1536,32768,262144})for(uint64_t chunk:{1,17,512,1024,2048,4096}){
         cp::GemmaSpec s;s.chunk=chunk;
         const auto p=cp::gemma(context,s);
         const uint64_t independent=25*std::min(context,uint64_t(1024)+chunk)*8*256*68/32;

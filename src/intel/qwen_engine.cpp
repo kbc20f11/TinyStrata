@@ -141,7 +141,7 @@ class Engine {
     using ExecutableGraph = graph_api::command_graph<graph_api::graph_state::executable>;
     std::map<std::pair<int, int>, std::unique_ptr<ExecutableGraph>> verify_graphs_;
     static constexpr int standard_max_chunk = 1024, verify_capacity = 8;
-    int chunk_ = 128, last_hidden_row_ = 0;
+    int chunk_ = 1024, last_hidden_row_ = 0;
     int position_ = 0;
     int terminal_token_ = -1;
     bool logits_valid_ = false;
@@ -208,10 +208,22 @@ class Engine {
                 (end - begin) * size_t(n_) * sizeof(float));
         }
     }
+    // Clover's dense and routed projections are sensitive to the matrix
+    // shapes selected by oneMKL. Keep their original row grouping while
+    // attention and the recurrent layers process the full input chunk.
+    static constexpr int clover_projection_rows = 512;
     void matrix(const std::string& name, const float* input, float* output, int tokens = 1) {
         const auto& t = tensor(name);
         const int width = int(t.info.shape[0]);
         const int rows = t.info.shape.size() < 2 ? 1 : int(t.info.shape[1]);
+#ifdef TINYSTRATA_INTEL_MKL
+        if (clover_ && gemm_ && tokens > clover_projection_rows) {
+            for (int i = 0; i < tokens; i += clover_projection_rows)
+                matrix(name, input + size_t(i) * width, output + size_t(i) * rows,
+                       std::min(clover_projection_rows, tokens - i));
+            return;
+        }
+#endif
 #ifdef TINYSTRATA_INTEL_NPU
         const char* split_mode = std::getenv("STRATA_REVIEW_NPU_SPLIT");
 #ifdef TINYSTRATA_INTEL_MKL
@@ -450,8 +462,18 @@ class Engine {
         matrix(prefix + "attn_output.weight", attention_, mixer_, tokens);
     }
     void moe(const std::string& prefix, int tokens) {
-        matrix(prefix + "ffn_gate_inp.weight", h_, router_, tokens);
-        matrix(prefix + "ffn_gate_inp_shexp.weight", h_, shared_scalar_, tokens);
+        int rows = tokens;
+#ifdef TINYSTRATA_INTEL_MKL
+        if (clover_ && gemm_) rows = std::min(rows, clover_projection_rows);
+#endif
+        for (int i = 0; i < tokens; i += rows) {
+            const size_t offset = size_t(i) * n_;
+            moe_rows(prefix, std::min(rows, tokens - i), h_ + offset, x_ + offset);
+        }
+    }
+    void moe_rows(const std::string& prefix, int tokens, const float* hidden, float* x) {
+        matrix(prefix + "ffn_gate_inp.weight", hidden, router_, tokens);
+        matrix(prefix + "ffn_gate_inp_shexp.weight", hidden, shared_scalar_, tokens);
         const int experts = experts_, picks = picks_, ff = ff_, n = n_;
         const float* logits = router_;
         int32_t* ids = expert_ids_;
@@ -553,16 +575,15 @@ class Engine {
             else if (grouped) remember("grouped_experts", selected_matmul(q_, int(weight.info.type), weight.data, plan, input, output, rows, width, separate));
             else remember("selected_matvec", selected_matvec(q_, int(weight.info.type), weight.data, ids, picks, input, output, rows, width, separate, tokens));
         };
-        product(gate, h_, expert_gate_, ff, n, false);
-        product(up, h_, expert_up_, ff, n, false);
+        product(gate, hidden, expert_gate_, ff, n, false);
+        product(up, hidden, expert_up_, ff, n, false);
         swiglu(expert_gate_, expert_up_, expert_hidden_, tokens * picks * ff);
         product(down, expert_hidden_, expert_down_, n, ff, true);
-        matrix(prefix + "ffn_gate_shexp.weight", h_, shared_gate_, tokens);
-        matrix(prefix + "ffn_up_shexp.weight", h_, shared_up_, tokens);
+        matrix(prefix + "ffn_gate_shexp.weight", hidden, shared_gate_, tokens);
+        matrix(prefix + "ffn_up_shexp.weight", hidden, shared_up_, tokens);
         swiglu(shared_gate_, shared_up_, shared_hidden_, tokens * shared_ff_);
         matrix(prefix + "ffn_down_shexp.weight", shared_hidden_, shared_down_, tokens);
         const float *routed = expert_down_, *shared = shared_down_, *scalar = shared_scalar_;
-        float* x = x_;
         dispatch(sycl::range<1>(size_t(tokens) * n), [=](sycl::id<1> i) {
             const size_t token = i[0] / n, col = i[0] % n;
             float sum = weights[token * picks] * routed[token * picks * n + col];
@@ -760,7 +781,7 @@ class Engine {
         }
     }
 public:
-    Engine(const std::string& path, int context, unsigned device_index, WeightMemory memory = WeightMemory::Host, int chunk = 128, bool use_graph = true, bool profiling = false, bool prefill_xmx = false, bool prefill_npu = false, bool prefill_mkl = false, bool decode_dp4a = false, int mtp_depth = 0, bool verify_xmx = false, bool kv_int8 = false, bool prefill_int8_xmx = false, bool vocab_xmx = false, bool verify_mkl_attention = false, bool expert_layout = false, bool device_state = false, bool verify_graph = false, bool dense_layout = false, bool dense_split_k = false, int draft_vocab_limit = 0, bool experimental_tiel = false, bool experimental_clover = false, bool vision = false) :
+    Engine(const std::string& path, int context, unsigned device_index, WeightMemory memory = WeightMemory::Host, int chunk = 1024, bool use_graph = true, bool profiling = false, bool prefill_xmx = false, bool prefill_npu = false, bool prefill_mkl = false, bool decode_dp4a = false, int mtp_depth = 0, bool verify_xmx = false, bool kv_int8 = false, bool prefill_int8_xmx = false, bool vocab_xmx = false, bool verify_mkl_attention = false, bool expert_layout = false, bool device_state = false, bool verify_graph = false, bool dense_layout = false, bool dense_split_k = false, int draft_vocab_limit = 0, bool experimental_tiel = false, bool experimental_clover = false, bool vision = false) :
         q_(select_device(device_index), [](sycl::exception_list errors) { for (const auto& error : errors) std::rethrow_exception(error); },
            profiling ? sycl::property_list{sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}}
                      : sycl::property_list{sycl::property::queue::in_order{}}), profiling_(profiling), prefill_xmx_(prefill_xmx), context_(context), chunk_(chunk) {
@@ -833,11 +854,11 @@ public:
         turn_checkpoint_enabled_ = turn_checkpoint::enabled(turn_setting);
         graph_extent_ = std::min(context_, 128);
         const bool gpu_mkl_prefill = prefill_mkl && !prefill_npu && !std::getenv("STRATA_REVIEW_NPU_SPLIT");
-        const bool explicit_large_chunk = chunk == qwen_prefill_max_chunk;
+        const bool explicit_large_chunk = chunk == 2048 || chunk == qwen_prefill_max_chunk;
         if (chunk < 1 || (chunk > standard_max_chunk && !explicit_large_chunk))
-            throw std::runtime_error("Intel chunk must be in 1..1024 or the explicit Qwen/Tiel 2048 mode");
-        if (explicit_large_chunk && (!gpu_mkl_prefill || experimental_clover))
-            throw std::runtime_error("Intel chunk 2048 requires GPU-only Qwen or Tiel prefill with --prefill-mkl");
+            throw std::runtime_error("Intel chunk must be in 1..1024, 2048 or 4096");
+        if (explicit_large_chunk && !gpu_mkl_prefill)
+            throw std::runtime_error("Intel chunks above 1024 require GPU-only prefill with --prefill-mkl");
         if (mtp_depth < 0 || mtp_depth >= verify_capacity || (mtp_depth && chunk < std::max(4, mtp_depth + 1)))
             throw std::runtime_error("Experimental Intel MTP needs depth 1..7 and chunk >= max(4, depth+1)");
         try {
@@ -925,26 +946,33 @@ public:
             context_shape.clover_vision_aliases=clover_vision_workspace_aliases_;
             context_shape.direct_kv_prefill=direct_kv_prefill_;
             const int context_limit=context_policy::model_limit(metadata_number("context_length",0),clover_?context_policy::lfm_limit:context_policy::full_limit);
-            const char* auto_chunk = std::getenv("TINYSTRATA_INTEL_CHUNK_AUTO");
-            const bool adaptive_chunk = !explicit_large_chunk && selected_device.integrated &&
-                context <= context_limit && auto_chunk && std::string(auto_chunk) == "1";
-            if (adaptive_chunk) {
-                // Managed profiles still launch with their original chunk preference. Promote
-                // the measured B390 Qwen and Tiel recipe after selecting the real device and model.
-                const bool prefer_large_chunk = chunk_ == standard_max_chunk && !clover_ &&
-                    selected_device.vendor_id == 0x8086 && selected_device.device_id == 0xB082 && moe_ptl_h_aot &&
-                    gpu_mkl_prefill && kv_int8 && decode_dp4a && expert_layout && dense_layout;
-                const int preferred_chunk = prefer_large_chunk ? qwen_prefill_max_chunk : chunk_;
-                chunk_ = context_policy::uma_chunk(preferred_chunk,context,context_limit,remaining_memory,selected_device.max_allocation,
-                    [&](uint64_t tokens,int rows){auto shape=context_shape;shape.chunk=rows;return context_policy::qwen(tokens,shape);});
-                context_shape.chunk=chunk_;
-            }
+            const bool adaptive_chunk = gpu_mkl_prefill && context_policy::chunk_auto();
+            const auto chunk_shape = [&](int rows) {
+                auto shape = context_shape;
+                shape.chunk = rows;
+                if (gpu_mkl_prefill && measured_b390_device && clover_ && vision_enabled_ &&
+                        kv_int8_ && !verify_mkl_attention && !direct_kv_setting) {
+                    // Evaluate the same cache layout for manual and automatic chunks
+                    // so a slider estimate matches reloading with that row count.
+                    // Tiling frees the FP32 prefix and the oneMKL score matrix.
+                    const int target = context ? context : std::min(context_limit, 65536);
+                    shape.direct_kv_prefill = !context_policy::fits(remaining_memory, selected_device.max_allocation,
+                        context_policy::qwen(target, shape));
+                }
+                return shape;
+            };
+            const auto chunks = context_policy::chunk_plan(chunk_, context, context_limit, remaining_memory,
+                selected_device.max_allocation, [&](uint64_t tokens, int rows) {
+                    return context_policy::qwen(tokens, chunk_shape(rows));
+                }, adaptive_chunk);
+            chunk_ = chunks.rows;
+            context_shape = chunk_shape(chunk_);
+            direct_kv_prefill_ = context_shape.direct_kv_prefill;
             const bool paired_gdn_supported = measured_b390_device && selected_device.capabilities.subgroup16 &&
                 hk_ == 16 && hv_ == 32;
-            const int measured_gdn_chunk = clover_ ? 512 : qwen_prefill_max_chunk;
-            // Enable only full measured prefill chunks. Partial chunks and MTP
-            // verification keep the original recurrence.
-            if (paired_gdn_supported && chunk_ == measured_gdn_chunk)
+            // Full chunks only. Partial chunks and MTP verification keep the original recurrence.
+            const bool full_chunk_fast_path = chunk_ >= (clover_ ? 512 : 2048);
+            if (paired_gdn_supported && full_chunk_fast_path)
                 gdn_paired_prefill_min_rows_ = chunk_;
             const char* paired_gdn_setting = std::getenv("STRATA_REVIEW_INTEL_GDN_PAIRED");
             if (paired_gdn_setting) {
@@ -956,18 +984,6 @@ public:
             if (gdn_paired_prefill_min_rows_ || paired_gdn_setting)
                 std::fprintf(stderr, "Intel gdn_paired_prefill=%d min_rows=%d\n",
                     int(gdn_paired_prefill_min_rows_ != 0), gdn_paired_prefill_min_rows_);
-            if (adaptive_chunk && measured_b390_device && clover_ && vision_enabled_ &&
-                    kv_int8_ && !verify_mkl_attention && !direct_kv_setting) {
-                // Keep the faster expansion when it can admit a complete
-                // 16K input plus output. Under pressure a tiled cache can
-                // retain that turn without allocating a full FP32 prefix.
-                const int target = context ? context : std::min(context_limit, 16384 + context_policy::auto_quantum);
-                const auto expanded = context_policy::qwen(target, context_shape);
-                context_shape.direct_kv_prefill = true;
-                direct_kv_prefill_ = !context_policy::fits(remaining_memory, selected_device.max_allocation, expanded) &&
-                    context_policy::fits(remaining_memory, selected_device.max_allocation, context_policy::qwen(target, context_shape));
-                context_shape.direct_kv_prefill = direct_kv_prefill_;
-            }
             const auto chosen=context_policy::select(context,context_limit,remaining_memory,selected_device.max_allocation,
                 [&](uint64_t tokens){return context_policy::qwen(tokens,context_shape);});
             context=context_=chosen.tokens;graph_extent_=std::min(context_,128);
@@ -1074,11 +1090,11 @@ public:
             if(actual_allocations_.device!=chosen.bytes.owned_device||actual_allocations_.host_visible!=chosen.bytes.owned_host_visible||actual_allocations_.largest>chosen.bytes.largest)
                 throw std::logic_error("Qwen context planner differs from actual engine allocations");
 #ifdef TINYSTRATA_INTEL_MKL
-            const int direct_iq_chunk = clover_ ? 512 : qwen_prefill_max_chunk;
-            const bool direct_iq_experts = expert_layout && chunk_ == direct_iq_chunk &&
+            const bool direct_iq_experts = expert_layout && full_chunk_fast_path &&
                 moe_route_policy::measured_device({selected_device.vendor_id, selected_device.device_id,
                     selected_device.integrated, moe_ptl_h_aot});
-            if (prefill_mkl) gemm_ = std::make_unique<PrefillGemm>(q_, context_, chunk_, direct_iq_experts ? direct_iq_chunk : 0);
+            const int projection_rows = clover_ ? std::min(chunk_, clover_projection_rows) : chunk_;
+            if (prefill_mkl) gemm_ = std::make_unique<PrefillGemm>(q_, direct_kv_prefill_ ? 0 : context_, chunk_, direct_iq_experts ? projection_rows : 0);
 #endif
             if (decode_dp4a) dp4a_ = std::make_unique<DecodeDp4a>(q_, verify_xmx || prefill_int8_xmx || expert_layout, dense_split_k);
             if (use_graph && !profiling) prepare_graph();
@@ -1088,7 +1104,8 @@ public:
                          mtp_depth_, vision_enabled_ ? "on" : "off", memory == WeightMemory::Host ? "host" : memory == WeightMemory::Shared ? "shared" : "device");
             print_memory("engine_ready", device);
             context_policy::report(chosen,context_limit,remaining_memory,selected_device.max_allocation);
-            std::printf("INFO int8_tiled_prefill=%d chunk=%d chunk_auto=%d\n", int(direct_kv_prefill_), chunk_, int(adaptive_chunk));
+            context_policy::report_chunks(chunks);
+            std::printf("INFO int8_tiled_prefill=%d\n", int(direct_kv_prefill_));
             std::fflush(stdout);
             if(clover_vision_workspace_aliases_)std::fprintf(stderr,"Intel clover_image_workspace_aliases=1 saved_bytes=%llu MTP=0 single_owned_allocation_per_alias=1\n",
                 (unsigned long long)(uint64_t(chunk_)*45568*sizeof(float)));
@@ -1678,7 +1695,7 @@ int main(int argc, char** argv) {
         argc = arguments.argc(); argv = arguments.argv();
         if (strata::intel::print_device_report_if_requested(argc, argv)) return 0;
         std::string path, token_list, token_file, dump_path;
-        int count = 32, context = 0, device = 0, chunk = 128, mtp_depth = 0, draft_vocab = 0;
+        int count = 32, context = 0, device = 0, chunk = 1024, mtp_depth = 0, draft_vocab = 0;
         bool serve = false, use_graph = true, profiling = false, prefill_xmx = false, prefill_npu = false, prefill_mkl = false, decode_dp4a = false, verify_xmx = false, kv_int8 = false, prefill_int8_xmx = false, vocab_xmx = false, verify_mkl_attention = false, stochastic_mtp = false, expert_layout = false, device_state = false, verify_graph = false, dense_layout = false, dense_split_k = false, experimental_tiel = false, experimental_clover = false, explicit_kv = false, vision = false;
         std::string clover_mode = "causal";
         int clover_drafts = 0;
@@ -1708,7 +1725,7 @@ int main(int argc, char** argv) {
             if (option == "--host-profile") { strata::intel::host_profile::enabled = true; continue; }
             if (option == "--no-graph") { use_graph = false; continue; }
             if (option == "--help") {
-                std::puts("tinystrata-intel --model MODEL [--serve | --tokens IDS | --tokens-file FILE] [--n N] [--max-context auto|N] [--device N] [--chunk 1..1024|2048] [--mtp 0..7] [--kv-type fp32|int8] [--draft-vocab 0|64..4096] [--dump-full-logits FILE] [--experimental-tiel | --experimental-clover] [--vision] [--host-profile]\ntinystrata-intel --device-info [--device N]\nExperimental Intel multimodal driver. Qwen/Tiel KV defaults to FP32; MTP and draft vocabulary selection default to 0 (off); --vision enables bounded SVE1 image input through GENI; ordinary GEN remains available. A nonzero draft vocabulary requires --serve --mtp-stochastic --mtp --vocab-xmx. --host-profile enables host phase wall timers without changing decode graphs. --experimental-tiel selects the separately pinned Ornith IQ3_XXS artifact. --experimental-clover selects the pinned Clover AD-IQ3_S-IQ3_XXS artifact with INT8 KV and causal D0 only (--clover-mode causal --clover-draft 0). It preserves Clover response-only penalties and stopping ramps; Clover MTP remains disabled; Clover images use the Qwen-compatible projector and interleaved M-RoPE.");
+                std::puts("tinystrata-intel --model MODEL [--serve | --tokens IDS | --tokens-file FILE] [--n N] [--max-context auto|N] [--device N] [--chunk 1..1024|2048|4096] [--mtp 0..7] [--kv-type fp32|int8] [--draft-vocab 0|64..4096] [--dump-full-logits FILE] [--experimental-tiel | --experimental-clover] [--vision] [--host-profile]\ntinystrata-intel --device-info [--device N]\nExperimental Intel multimodal driver. Qwen/Tiel KV defaults to FP32; MTP and draft vocabulary selection default to 0 (off); --vision enables bounded SVE1 image input through GENI; ordinary GEN remains available. A nonzero draft vocabulary requires --serve --mtp-stochastic --mtp --vocab-xmx. --host-profile enables host phase wall timers without changing decode graphs. --experimental-tiel selects the separately pinned Ornith IQ3_XXS artifact. --experimental-clover selects the pinned Clover AD-IQ3_S-IQ3_XXS artifact with INT8 KV and causal D0 only (--clover-mode causal --clover-draft 0). It preserves Clover response-only penalties and stopping ramps; Clover MTP remains disabled; Clover images use the Qwen-compatible projector and interleaved M-RoPE.");
                 return 0;
             }
             if (option == "--capabilities") {
@@ -1737,7 +1754,7 @@ int main(int argc, char** argv) {
                 constexpr const char* aot_target = "";
 #endif
                 std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],\"kv_types\":[\"fp32\",\"int8\"],\"images\":true,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"vision_max_embedding_bytes\":268435456,\"mtp\":true,\"experimental_mtp_max_depth\":7,\"serve\":true,"
-                            "\"capabilities_schema\":1,\"context_auto\":true,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
+                            "\"capabilities_schema\":1,\"context_auto\":true,\"chunk_policy_version\":1,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":262144,\"experimental_models\":%s,\"experimental_profiles\":%s,"
                             "\"experimental_model_contracts\":{\"clover-35b-a3b-preview\":{\"version\":2,\"architecture\":\"clover_moe\",\"kv_types\":[\"int8\"],\"mtp\":false,\"experimental_mtp_max_depth\":0,\"images\":true,\"thinking\":\"on_off\",\"mode\":\"causal_d0\",\"context_max\":131072}},"
                             "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                             "\"weight_types\":{\"scalar\":[0,1,8,10,11,14,18,21,22,23,30],\"dp4a\":[8,10,11,14,18,21,22,23],\"int8_xmx\":%s}}\n",

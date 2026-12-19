@@ -124,12 +124,18 @@ async function readResourceContext({signal, model}) {
   return {limitSetting: result.context};
 }
 
-async function applyResourceContext({model, maxContext, onProgress}) {
+async function applyResourceContext({model, maxContext, chunk, onProgress}) {
+  const accepted = ({context}) => {
+    if (context?.model !== model || !Number.isSafeInteger(context.allocated_tokens) || context.allocated_tokens <= 0) return false;
+    if (maxContext !== undefined && (context.requested !== maxContext ||
+        maxContext !== "auto" && context.allocated_tokens !== maxContext)) return false;
+    if (chunk === undefined) return true;
+    const saved = context.chunk;
+    if (saved?.requested !== chunk || ![1024, 2048, 4096].includes(saved.actual)) return false;
+    return saved.forced ? saved.actual === 1024 : chunk === "auto" || saved.actual === chunk;
+  };
   try {
-    const result = await applyResourceModelSetting(model, "v1/model/context", {model, max_context: maxContext}, onProgress,
-      ({context}) => context?.model === model && context.requested === maxContext &&
-        Number.isSafeInteger(context.allocated_tokens) && context.allocated_tokens > 0 &&
-        (maxContext === "auto" || context.allocated_tokens === maxContext));
+    const result = await applyResourceModelSetting(model, "v1/model/context", {model, max_context: maxContext, chunk}, onProgress, accepted);
     return result.context;
   } catch (error) {
     if (error.status === 409) throw new Error(tr("resources.busy", "Wait for the current operation to finish."));

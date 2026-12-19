@@ -1170,7 +1170,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
  }
 
  /// #463's A/B: STRATA_ADAPT_NOWAIT=1 lets a verify window start before the adaptive tier's copies have landed (0.1.37)
-@@ -1859,6 +1879,65 @@
+@@ -1859,6 +1879,85 @@
      std::_Exit(code);
  }
 
@@ -1187,12 +1187,32 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
 +    return limit;
 +}
 +
++// The Windows launcher ranks all three options using the measured model profile.
++// Missing or malformed rankings must preserve the original 1024-token launch.
++static std::array<int64_t,3> tinystrata_qwen4_chunks(bool automatic, int64_t requested) {
++    const std::array<int64_t,3> fixed{requested, 0, 0};
++    const char* setting = std::getenv("TINYSTRATA_INTEL_CHUNK_ORDER");
++    if (!automatic || !setting) return fixed;
++    std::array<int64_t,3> rows{};
++    std::string_view order(setting);
++    for (size_t i = 0; i < rows.size(); ++i) {
++        const size_t n = order.find(',');
++        if ((i == rows.size() - 1) != (n == order.npos)) return fixed;
++        const auto item = order.substr(0, n);
++        if (item != "1024" && item != "2048" && item != "4096") return fixed;
++        rows[i] = item == "1024" ? 1024 : item == "2048" ? 2048 : 4096;
++        if (std::find(rows.begin(), rows.begin() + i, rows[i]) != rows.begin() + i) return fixed;
++        if (n != order.npos) order.remove_prefix(n + 1);
++    }
++    return rows;
++}
++
 +static void tinystrata_qwen4_capabilities() {
 +    std::puts(
 +        R"({"backend":"sycl","experimental":true,"model_families":[],"kv_types":["int8"],)"
 +        R"("images":true,"image_protocol":"geni_sve1","vision_contract_version":1,"vision_max_embedding_bytes":268435456,)"
 +        R"("mtp":true,"experimental_mtp_max_depth":1,"serve":true,"capabilities_schema":1,"context_auto":true,)"
-+        R"("os_headroom_control":true,"allocation_budget":true,"max_context":262144,)"
++        R"("os_headroom_control":true,"allocation_budget":true,"max_context":262144,"chunk_policy_version":1,)"
 +        R"("experimental_models":["qwen4-35b-a3b"],"experimental_profiles":{"b390-qwen4":1},)"
 +        R"("experimental_model_contracts":{"qwen4-35b-a3b":{"version":1,"architecture":"qwen4exp","kv_types":["int8"],)"
 +        R"("mtp":true,"experimental_mtp_max_depth":1,"images":true,"thinking":"off_low_high_xhigh",)"
@@ -1236,7 +1256,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
  int main(int argc, char **argv) try {
      // **UNBUFFERED, BECAUSE THE INTERESTING OUTPUT IS THE OUTPUT BEFORE A CRASH.**  `stdout` redirected to a
      // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
-@@ -1869,6 +1948,13 @@
+@@ -1869,6 +1968,13 @@
          _putenv("SYCL_UR_USE_LEVEL_ZERO_V2=1");
      if (std::getenv("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS") == nullptr)
          _putenv("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1");
@@ -1250,7 +1270,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
  #endif
      // `strata --version` / `-V` (also `strata generate --version`): the version and nothing else, before any GPU is touched, as the CUDA
      // and HIP engines have answered it. `strata update` runs it as the engine's smoke test, and the Intel package build runs it with
-@@ -1920,8 +2006,16 @@
+@@ -1920,8 +2026,16 @@
          setenv("CUDA_MODULE_LOADING", "EAGER", 0);
  #endif
      }
@@ -1267,7 +1287,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      bool borrow_explicit = false;   // SYCL port: --prefill-borrow / --no-prefill-borrow given (else chosen by context)
      bool have_tokens = false;
      bool have_logits_stride = false;
-@@ -1933,6 +2027,9 @@
+@@ -1933,6 +2047,9 @@
          };
          bool parsed = true;
          if (a == "--help" || a == "-h") { usage(); return 0; }
@@ -1277,7 +1297,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          else if (a == "--pack") o.pack = next("--pack");
          else if (a == "--tokens") {
              if (have_tokens) { std::fprintf(stderr, "supply one token input only\n"); return 2; }
-@@ -1953,7 +2050,21 @@
+@@ -1953,7 +2070,21 @@
              have_tokens = true;
          }
          else if (a == "--max-new") o.max_new = std::atoll(next("--max-new"));
@@ -1300,7 +1320,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          else if (a == "--rope-scaling") o.rope_scaling = next("--rope-scaling");
          else if (a == "--rope-scale") o.rope_scale = std::atof(next("--rope-scale"));
          else if (a == "--rope-freq-base") o.rope_freq_base = std::atof(next("--rope-freq-base"));
-@@ -2095,6 +2206,12 @@
+@@ -2095,6 +2226,12 @@
          else if (a == "--window-hashes") o.window_hashes = next("--window-hashes");
          else if (a == "--mtp") o.mtp = next("--mtp");
          else if (a == "--mtp-window") o.mtp_window = std::atoll(next("--mtp-window"));
@@ -1313,7 +1333,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          else if (a == "--pcie-frac") o.pcie_frac = std::atof(next("--pcie-frac"));
          else if (a == "--adapt-every") o.adapt_every = std::atoi(next("--adapt-every"));
          else if (a == "--adapt-decay") o.adapt_decay = strata::program::adapt_decay_checked(std::atof(next("--adapt-decay")));   // #1284: outside 0..1 -> 0.7, said
-@@ -2273,6 +2390,39 @@
+@@ -2273,6 +2410,41 @@
          cudaDeviceProp ad{};
          if (cudaGetDeviceProperties(&ad, 0) == cudaSuccess) strata::core::apply_arch_defaults(ad.gcnArchName);
          else (void) cudaGetLastError();
@@ -1326,6 +1346,8 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
 +            throw std::runtime_error("Intel Qwen4 serves one request on one integrated GPU");
 +        if (o.kv != "int8" || o.kv_resident != 0)
 +            throw std::runtime_error("Intel Qwen4 requires fully resident INT8 KV");
++        if (o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096)
++            throw std::runtime_error("Intel Qwen4 requires --prefill 1024, 2048 or 4096");
 +        if (o.ple_io != "direct")
 +            throw std::runtime_error("Intel Qwen4 reads the PLE table directly from storage");
 +        if (o.expert_profile.empty())
@@ -1353,7 +1375,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      }
  #endif
      strata::core::set_coupled_draft(o.coupled_draft);
-@@ -2820,6 +2970,12 @@
+@@ -2820,6 +2992,12 @@
                                   "and the normal build is faster on it\n", isa_floor);
      }
 
@@ -1366,7 +1388,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      std::string err;
      if (!o.native_head_gguf.empty() && !o.stream_token) {
          std::fprintf(stderr, "--native-head-gguf requires --stream-token\n");
-@@ -4274,6 +4430,64 @@
+@@ -4274,6 +4452,69 @@
                                   "follows)\n", st.dev, (double) fb / 1073741824.0);
          }
 
@@ -1400,7 +1422,12 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
 +            planned_draft += std::filesystem::file_size(folder / "draft_vocab.bin") / sizeof(int32_t)
 +                * (head_row + sizeof(int32_t));
 +        }
-+        const uint64_t planned_prefill = (160 + (o.prefill_chunk * 680) / 1024) * tinystrata_mib;
++        // Size the elastic address range for the smallest workspace. Only the
++        // initial KV pages are backed now. Price the selected buffers at READY.
++        const char* grow = std::getenv("STRATA_KV_GROW");
++        const bool elastic = o.serve && (grow && *grow ? *grow != '0' : o.kv_grow) && strata::core::vmm_available();
++        const int64_t plan_rows = elastic ? 1024 : o.prefill_chunk;
++        const uint64_t planned_prefill = (160 + (plan_rows * 680) / 1024) * tinystrata_mib;
 +        const uint64_t fixed = experts + planned_prefill + planned_head + planned_draft +
 +            tinystrata_verify_workspace + uint64_t(o.vram_reserve_mib) * tinystrata_mib;
 +        const uint64_t kv_room = tinystrata_context_start_budget > fixed ? tinystrata_context_start_budget - fixed : 0;
@@ -1431,7 +1458,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      // ---- CUDA0's session, and the stages' sessions: sized to each device's own layer range (the carve).  A
      // stage that runs [lb, le) carves only those layers' GDN rows and QSA pools - before the carve every stage
      // held all 48 layers' state whatever layers it ran, which is the same disease the chunked-QSA-prefill PR
-@@ -4327,6 +4541,13 @@
+@@ -4327,6 +4568,13 @@
              bool remote = false;
              for (const int r : o.expert_cache_remote) remote = remote || r > 0;
              const bool asked = ev != nullptr && ev[0] != '\0' ? ev[0] != '0' : o.kv_grow;
@@ -1445,7 +1472,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              const bool on = asked && !multi_gpu && o.kv_resident <= 0 &&
                              !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 && !remote &&
                              strata::core::vmm_available() &&
-@@ -4338,6 +4559,7 @@
+@@ -4338,6 +4586,7 @@
              const char* iv = std::getenv("STRATA_KV_GROW_INIT");
              strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
              strata::core::ExpertCache::set_vmm(on);
@@ -1453,7 +1480,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          }
          if (DPCT_CHECK_ERROR(
                  sbuf = (void *)sycl::malloc_device(
-@@ -4560,7 +4782,26 @@
+@@ -4560,7 +4809,26 @@
      strata::core::MtpDrafter mtp;
      // the draft layer's geometry (the canonical model's MTP head), `static` because MtpDrafter keeps a reference; the batch
      // slots' draft-KV copies use this one too
@@ -1480,7 +1507,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;
      if (!o.mtp.empty()) {
          if (o.spec < 2) {
-@@ -4882,7 +5123,11 @@
+@@ -4882,7 +5150,11 @@
      // and gives that cache the difference.  A recommendation to try, so it is not the default.
      auto owned_prefill_mib = [&]() -> int64_t {
          if (!(o.prefill_chunk > 0 && !pf_borrow)) return 0;
@@ -1492,7 +1519,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          if (!exact) return 160 + (o.prefill_chunk * 680) / 1024;
          const int64_t mib = ((int64_t) strata::prefill::Prefill::bytes_needed_owned(g, ss, o.prefill_chunk) + (1 << 20) - 1) >> 20;
          std::fprintf(stderr, "strata generate: STRATA_OWNED_PRICE=exact: the prompt path's own buffers for a %lld-token chunk: %lld MiB (the 0.1.39 rule: %lld MiB)\n",
-@@ -4913,6 +5158,17 @@
+@@ -4913,6 +5185,17 @@
              }
              mtp_bind += bytes + (48 << 20);
          }
@@ -1510,7 +1537,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + mtp_bind + pipe_first;
          const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
          int64_t slots = ((int64_t) free_b - reserve) / blob;
-@@ -5023,6 +5279,7 @@
+@@ -5023,6 +5306,7 @@
                                "the context " + std::to_string(session_mib) + " MiB at " + std::to_string(o.max_context) + " tokens, the draft head " +
                                std::to_string(mtp_bind >> 20) + " MiB. Lower " + (o.batch > 1 ? "the number of requests at once (--batch / parallel), " : "") +
                                "use --kv q4_0 (smaller K/V), turn off the draft layer, or close other programs that use the GPU";
@@ -1518,7 +1545,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          }
      } else if (multi_gpu && o.expert_cache > 0) {
          // an explicit cache size leaves room for the prompt path's buffers and the reserve, or the first prompt
-@@ -5087,7 +5344,10 @@
+@@ -5087,7 +5371,10 @@
          const auto& lay = strata::kernels::cpu::expert_layout();
          const uint64_t budget = (uint64_t) o.expert_cache * lay.max_blob;   // what the uniform sizing granted
          uint64_t used = 0;
@@ -1530,7 +1557,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
          const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
          for (const auto& pr : profile) {
-@@ -5096,6 +5356,15 @@
+@@ -5096,6 +5383,15 @@
              used += b;
              sized_slots.push_back((int64_t) lay.blob_bytes(pr.first));
          }
@@ -1546,7 +1573,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
          // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
          if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
-@@ -6840,6 +7109,9 @@
+@@ -6840,6 +7136,9 @@
      // fit, the cache simply holds fewer experts while a long one is live.
      struct KvGrow {
          bool on = false;
@@ -1556,7 +1583,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          int64_t top = 0, lo = 0;          // slots [lo, top) hold no expert; their whole chunks may be with the K/V
          int64_t floor = 128;              // the cache keeps at least these slots
          int64_t step = 8192;              // the K/V grows in whole steps of cells
-@@ -6848,6 +7120,16 @@
+@@ -6848,6 +7147,16 @@
          int64_t grows = 0, trims = 0, fresh = 0, evicted = 0, refilled = 0;
      } kvg;
      auto kvg_start = [&](int64_t top) {
@@ -1573,7 +1600,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          kvg.on = strata::core::qsa_kv_elastic() && xcache.vmm_range() != nullptr && d_res != nullptr &&
                   !host_res.empty() && srcp != nullptr && top > kvg.floor;
          if (!kvg.on) return;
-@@ -6871,6 +7153,17 @@
+@@ -6871,6 +7180,17 @@
          const int64_t need = strata::core::qsa_kv_elastic_need(target);
          if (need == 0) { kvg.cells = strata::core::qsa_kv_elastic_cells(); return true; }
          quiesce();
@@ -1591,7 +1618,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          strata::core::VmmRange& r = *xcache.vmm_range();
          const uint64_t G = strata::core::vmm_granularity();
          std::vector<int32_t> owner;   // slot -> residency index
-@@ -7022,6 +7315,15 @@
+@@ -7022,6 +7342,15 @@
      auto kvg_trim = [&](int64_t cells) -> bool {
          if (!kvg.on) return true;
          const int64_t target = std::max<int64_t>(kvg.step, (cells + kvg.step - 1) / kvg.step * kvg.step);
@@ -1607,7 +1634,72 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          if (kvg.cells < target + 2 * kvg.step || kvg.lo >= kvg.top) return true;
          strata::core::qsa_kv_elastic_shrink(target, [&](strata::core::VmmChunk h) { kvg.spare.push_back(h); });
          kvg.cells = strata::core::qsa_kv_elastic_cells();
-@@ -7965,7 +8267,7 @@
+@@ -7563,6 +7892,7 @@
+                 return err.find("do not fit") != std::string::npos ? 2 : 1;
+             return 0;
+         };
++#if !defined(TINYSTRATA_WINDOWS_INTEL)
+         static constexpr int64_t kStepChunks[] = {6144, 4096, 3072, 2048, 1536, 1024, 512};
+         {
+             // First by arithmetic: a prompt path without a loan allocates its buffers, so the chunk must leave
+@@ -7664,6 +7994,7 @@
+                                      "context, or read prompts in smaller chunks (--prefill 512)\n");
+             return 1;
+         }
++#endif
+         if (peer.valid() && o.peer_prefill_rows != 0) {
+             const int64_t rows = o.peer_prefill_rows > 0 ? o.peer_prefill_rows : o.prefill_chunk * K / 2;
+             if (!sp.set_peer(&peer, rows, err)) {
+@@ -7948,6 +8279,48 @@
+             return 1;
+         }
+         if (pipe) mtp.set_source_R(ver.final_R_all());   // the serial decode's rows (the last stage's even verifier)
++#if defined(TINYSTRATA_WINDOWS_INTEL)
++        // Admission reserves at least C1024 before loading all Experts. Choose
++        // the real workspace after the encoder, Experts, verifier and MTP bind.
++        constexpr uint64_t first_window_workspace = 64 * tinystrata_mib;
++        const char* hint = std::getenv("TINYSTRATA_INTEL_CHUNK_AUTO");
++        const bool automatic_chunk = hint && std::string_view(hint) == "1" && o.prefill_chunk == 1024;
++        const auto chunk_order = tinystrata_qwen4_chunks(automatic_chunk, o.prefill_chunk);
++        const uint64_t granularity = kvg.direct ? strata::core::vmm_granularity() : 0;
++        const auto chunk_bytes = [&](int64_t rows) {
++            return strata::prefill::Prefill::bytes_needed_owned(g, ss, rows);
++        };
++        const auto kv_fits = [&](uint64_t available, int64_t tokens) {
++            if (available < first_window_workspace || tokens > o.max_context) return false;
++            if (!kvg.direct) return true; // All pages are already resident.
++            return granularity && uint64_t(strata::core::qsa_kv_elastic_need(tokens)) <=
++                                   (available - first_window_workspace) / granularity;
++        };
++        const auto required_context = [&](int64_t rows) -> int64_t {
++            if (!o.tinystrata_context_auto) return o.max_context;
++            return automatic_chunk && rows > 1024 ? 65536 : tinystrata_context_min;
++        };
++        size_t cursor = 0;
++        const auto allocate_chunk = [&] {
++            while (cursor < chunk_order.size()) {
++                const int64_t rows = chunk_order[cursor++];
++                if (!rows) break;
++                const uint64_t available = strata::core::device_free_bytes();
++                const uint64_t bytes = chunk_bytes(rows);
++                if (available < bytes || !kv_fits(available - bytes, required_context(rows))) continue;
++                o.prefill_chunk = rows;
++                err.clear();
++                const int rc = init_prompt_paths();
++                if (rc == 1) throw std::runtime_error(err);
++                if (rc == 0 && kv_fits(strata::core::device_free_bytes(), required_context(rows))) return;
++                // A concurrent allocation may have changed the WDDM or host budget.
++                sp.reset();
++            }
++            strata::intel::print_memory("prefill_admission", strata::core::tinystrata_windows_device());
++            throw std::runtime_error("Qwen4 GPU memory allocation failed: the requested prompt workspace and KV do not fit");
++        };
++        allocate_chunk();
++#endif
+         if (use_df2) {   // DFlash2 in the serve loop: one card, one request at a time; no MTP to draft instead, so anything it cannot do ends the start
+             std::string why_not;
+             df2.set_max_drafts((o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec) - 1);   // the widest window - 1: the head and the walk run for that many rows
+@@ -7965,7 +8338,7 @@
              // the prompt's rows are not given to the drafter (its first drafts are poor), which attributes the drafter's share of the prompt read time
              sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                  static const bool skip = std::getenv("STRATA_DF2_NO_PROMPT_CTX") != nullptr;
@@ -1616,7 +1708,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                  if (skip) return true;
                  const Clock::time_point t = Clock::now();
                  const bool ok = df2.context(taps, rows, pos0, e);
-@@ -8264,6 +8566,11 @@
+@@ -8264,6 +8637,11 @@
                      {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                      {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
                      {"no_fast_select", o.no_fast_select}, {"vision", o.vision}};
@@ -1628,7 +1720,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                  config_fp = strata::core::session_config_fingerprint(c);
              }
              id.model = *model_fp;
-@@ -8682,8 +8989,9 @@
+@@ -8682,8 +9060,9 @@
              std::vector<int32_t> nxt((size_t) T);
              for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
              // E-9: batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
@@ -1640,7 +1732,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              if (use_df2) {   // the drafter's token history covers the batched prompt rows too (its begin_request compares it with the next prompt)
                  std::vector<int32_t> tk((size_t) T);
                  for (int64_t t = 0; t < T; ++t) tk[(size_t) t] = (int32_t) cur[(size_t) (p0 + t)];
-@@ -9450,6 +9758,11 @@
+@@ -9450,6 +9829,11 @@
                  std::fprintf(stderr, "strata serve: the expert profile was not saved: %s\n", e.c_str());
              profile_saved_at = Clock::now();
          };
@@ -1652,7 +1744,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          // stdin is read on its own thread, so a STOP line reaches a request that is still running (the client went
          // away, or pressed Esc): the flag is checked between prompt chunks and between verify windows.
          // 0.1.44: the reader is detached and may sit in read(2) past QUIT (the server writes more, or closes stdin, while
-@@ -9516,6 +9829,7 @@
+@@ -9516,6 +9900,7 @@
              in_lines.pop_front();
              return true;
          };
@@ -1660,30 +1752,48 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          sp.should_stop = [&] { return stop_req.load(); };
          // STRATA_TRACE=1: one stderr line per step of a request (the log shows where a request stops)
          const bool trace = std::getenv("STRATA_TRACE") != nullptr;
-@@ -9524,6 +9838,31 @@
+@@ -9524,6 +9909,49 @@
              std::fprintf(stderr, "strata trace: %s %lld %lld\n", what, a, b);
              std::fflush(stderr);
          };
 +#if defined(TINYSTRATA_WINDOWS_INTEL)
-+        const uint64_t tinystrata_ready_budget = strata::core::device_free_bytes();
-+        constexpr uint64_t first_window_workspace = 64 * tinystrata_mib;
++        uint64_t tinystrata_ready_budget = strata::core::device_free_bytes();
++        if (automatic_chunk && o.prefill_chunk > 1024 && !kv_fits(tinystrata_ready_budget, required_context(o.prefill_chunk))) {
++            sp.reset();
++            allocate_chunk();
++            tinystrata_ready_budget = strata::core::device_free_bytes();
++        }
 +        if (tinystrata_ready_budget < first_window_workspace) {
 +            strata::intel::print_memory("engine_admission", strata::core::tinystrata_windows_device());
 +            throw std::runtime_error("Qwen4 needs 64 MiB for its first inference window after the Windows reserve. Available: " +
 +                std::to_string(tinystrata_ready_budget / tinystrata_mib) + " MiB.");
 +        }
-+        if (kvg.direct && o.tinystrata_context_auto) {
-+            const uint64_t kv_ready_budget = tinystrata_ready_budget - first_window_workspace;
-+            const uint64_t granularity = strata::core::vmm_granularity();
-+            int64_t lo = std::min(o.max_context, std::max(kvg.cells, tinystrata_context_min)) / tinystrata_context_step;
++        // Reprice the other two menu choices from the same live budget. Do
++        // not charge already mapped KV pages or the active workspace twice.
++        const uint64_t before_prompt = tinystrata_ready_budget + chunk_bytes(o.prefill_chunk);
++        const auto chunk_context = [&](int64_t rows) -> int64_t {
++            const uint64_t bytes = chunk_bytes(rows);
++            if (bytes > before_prompt) return 0;
++            const uint64_t available = before_prompt - bytes;
++            if (!o.tinystrata_context_auto || !kvg.direct)
++                return kv_fits(available, o.max_context) ? o.max_context : 0;
++            int64_t lo = tinystrata_context_min / tinystrata_context_step;
 +            int64_t hi = o.max_context / tinystrata_context_step;
++            if (!kv_fits(available, tinystrata_context_min)) return 0;
 +            while (lo < hi) {
 +                const int64_t middle = lo + (hi - lo + 1) / 2;
-+                const uint64_t need = strata::core::qsa_kv_elastic_need(middle * tinystrata_context_step);
-+                if (need <= kv_ready_budget / granularity) lo = middle;
++                if (kv_fits(available, middle * tinystrata_context_step)) lo = middle;
 +                else hi = middle - 1;
 +            }
-+            o.max_context = lo * tinystrata_context_step;
++            return lo * tinystrata_context_step;
++        };
++        const auto c1024 = chunk_context(1024), c2048 = chunk_context(2048), c4096 = chunk_context(4096);
++        const int64_t capacity = o.prefill_chunk == 4096 ? c4096 : o.prefill_chunk == 2048 ? c2048 : c1024;
++        if (capacity < required_context(o.prefill_chunk))
++            throw std::runtime_error("Qwen4 GPU memory allocation failed: insufficient KV after prompt setup");
++        if (kvg.direct && o.tinystrata_context_auto) {
++            const uint64_t kv_ready_budget = tinystrata_ready_budget - first_window_workspace;
++            o.max_context = capacity;
 +            std::fprintf(stderr, "Intel Qwen4 context_auto=%lld ready_budget=%llu remaining_kv_budget=%llu\n",
 +                    (long long)o.max_context, (unsigned long long)tinystrata_ready_budget,
 +                    (unsigned long long)kv_ready_budget);
@@ -1692,7 +1802,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          {
              // what is left once everything is allocated: under WDDM a GPU filled to the brim does not fail, it pages -
              // and a page-in while the verify graph spins on a host flag stalls the request for good
-@@ -9629,6 +9968,35 @@
+@@ -9629,6 +10057,38 @@
                      }
                  }).detach();
          }
@@ -1713,11 +1823,14 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
 +        };
 +        std::printf("INFO backend=sycl arch=qwen4exp memory_model=uma single_weight_store=1 device_index=%u "
 +                    "device_vendor=%u device_id=%u device_integrated=1 adapter_luid=%s adapter_node_mask=%u gpu_arch=%s "
-+                    "max_context=%lld kv=%s kv_type=%s chunk=%lld mtp=%d mtp_max=%d drafting=%s mtp_position_limit=%lld "
++                    "max_context=%lld kv=%s kv_type=%s chunk=%lld chunk_auto=%d "
++                    "chunk_context_1024=%lld chunk_context_2048=%lld chunk_context_4096=%lld "
++                    "mtp=%d mtp_max=%d drafting=%s mtp_position_limit=%lld "
 +                    "lookup_draft=0 vision=%d kv_used_tokens=0 context_bytes_device=%llu "
 +                    "context_budget_device=%llu\n",
 +                    tinystrata_device_index, intel_gpu.vendor_id, intel_gpu.device_id, intel_gpu.adapter_luid.c_str(),
 +                    intel_gpu.adapter_node_mask, intel_gpu.architecture.c_str(), (long long)o.max_context, o.kv.c_str(), o.kv.c_str(), (long long)o.prefill_chunk,
++                    int(automatic_chunk), (long long)c1024, (long long)c2048, (long long)c4096,
 +                    use_mtp ? 1 : 0, use_mtp ? 2 : 0, use_mtp ? "mtp" : "off",
 +                    (long long)(use_mtp ? o.tinystrata_mtp_max_position : 0), int(o.vision),
 +                    (unsigned long long)strata::core::session_bytes(g, o.max_context, K, 0, g.n_layers),
@@ -1728,7 +1841,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          strata::uc_probe("ready");
          std::printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
          std::fflush(stdout);
-@@ -9834,6 +10202,9 @@
+@@ -9834,6 +10294,9 @@
          int admit_slot = -1;               ///< the slot the request being read will continue in (BGEN)
          long long admit_max_new = 0;
          auto batch_on = [&] { for (const BSlot& b : bs) if (b.active) return true; return false; };
@@ -1738,7 +1851,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          auto try_next_line = [&](std::string& out) -> bool {
              std::lock_guard<std::mutex> lk(in_mu);
              if (in_lines.empty()) return false;
-@@ -9841,6 +10212,7 @@
+@@ -9841,6 +10304,7 @@
              in_lines.pop_front();
              return true;
          };
@@ -1746,7 +1859,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          // the session a request just left behind (its prompt) -> slot b's sessions, on every stage
          auto copy_to_slot = [&](int b, const std::vector<int32_t> &ids,
                                  std::string &e) -> bool {
-@@ -10359,7 +10731,9 @@
+@@ -10359,7 +10823,9 @@
                      strata::core::progress_at("idle");
                  }
              } busy_scope;
@@ -1756,7 +1869,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              err.clear();
              // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
              // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
-@@ -10685,6 +11059,12 @@
+@@ -10685,6 +11151,12 @@
                  continue;
              }
              const int64_t n = (int64_t) ids.size();
@@ -1769,7 +1882,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              req_imgs.clear();
              if (geni && !o.vision) { std::printf("ERR this engine was started without --vision\n"); continue; }
              if (o.max_context < 8 || n < 0 || max_new < 0 || n > o.max_context - 8 || max_new > o.max_context - 8 - n) {
-@@ -10712,20 +11092,30 @@
+@@ -10712,20 +11184,30 @@
                      if (!f) ve = "cannot open " + emb_path;
                      while (f && ve.empty()) {
                          int32_t hdr[5];
@@ -1802,7 +1915,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      int64_t p = 0, i = 0;
                      size_t k = 0;
                      while (ve.empty() && i < n) {
-@@ -10848,10 +11238,15 @@
+@@ -10848,10 +11330,15 @@
              }
              };
              if (kvg.on) {   // the elastic K/V: this prompt's cells (it gives back what it does not need below)
@@ -1820,7 +1933,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      return 1;
                  }
              }
-@@ -11156,11 +11551,11 @@
+@@ -11156,11 +11643,11 @@
              }
              // KV streaming: the drafter's ring may hold cells past `resume` from a longer turn; the main layers'
              // host copies and slots are always current (every writer writes both), so they need nothing
@@ -1834,7 +1947,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              if (use_df2) {   // the drafter's ring goes on from the live conversation, or starts over (a parked or edited one)
                  std::vector<int32_t> idv(ids.begin(), ids.end());
                  bool cold = false;
-@@ -11373,7 +11768,8 @@
+@@ -11373,7 +11860,8 @@
                      }();
                      if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
                          return false;
@@ -1844,7 +1957,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      if (use_df2) {
                          if (!df2.context(ver.tap_dev(), T, q, e)) return false;
                          df2.note_rows(win.data(), T, q);
-@@ -11548,6 +11944,7 @@
+@@ -11548,6 +12036,7 @@
                      q = r;
                      if (q >= b0) continue;
                      int ys = -1;
@@ -1852,7 +1965,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      {   // a BSTOP that came meanwhile ends its slot at its next window; a BYIELD is for this read
                          std::lock_guard<std::mutex> lk(in_mu);
                          for (auto it = in_lines.begin(); it != in_lines.end();) {
-@@ -11563,6 +11960,7 @@
+@@ -11563,6 +12052,7 @@
                              }
                          }
                      }
@@ -1860,7 +1973,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      if (ys >= 0) {
                          // only where the rest is read the same way after it (more than a chunk and more than a short
                          // read left), text only, and into a slot that is not decoding
-@@ -12726,6 +13124,13 @@
+@@ -12726,6 +13216,13 @@
                  for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                  return true;
              };
@@ -1874,7 +1987,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              while (!pl_ran && !cancelled && produced_n < max_new) {
                  bool dfr_lookup = false;
                  int dfr_T = 0, dfr_match = 0;
-@@ -12744,10 +13149,11 @@
+@@ -12744,10 +13241,11 @@
                          for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                      }
                  }
@@ -1888,7 +2001,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      wr.chain_rows = 1; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                      wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                      T = strata::spec::choose_window(wr);
-@@ -12760,7 +13166,7 @@
+@@ -12760,7 +13258,7 @@
                  if (o.suffix_draft > 0 && !first_window) {
                      const int k = sfx.propose(S - 1, sbuf.data());
                      sfx_match = sfx.last_match();
@@ -1897,7 +2010,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                          const strata::spec::DraftPolicy::Pick pk = policy.choose(T, k, sfx_match);
                          if (pk.lookup) { T = pk.t; from_sfx = true; }
                      }
-@@ -12823,6 +13229,13 @@
+@@ -12823,6 +13321,13 @@
                                                    dpct::get_current_device()
                                                        .queues_wait_and_throw();
                                                        apply_pending(true); })) {
@@ -1911,7 +2024,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      std::printf("ERR the K/V cannot grow: no VRAM is left\n");
                      return 1;
                  }
-@@ -12973,11 +13386,19 @@
+@@ -12973,11 +13478,19 @@
                  if (use_df2 && (eos || produced_n >= max_new)) {
                      const Clock::time_point tctx = Clock::now();
                      if (!df2.context(ver.tap_dev(), a + 1, p, err)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
@@ -1934,7 +2047,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                  draft_trace.finish();
                  {
                      const Clock::time_point tw3 = Clock::now();
-@@ -13182,6 +13603,10 @@
+@@ -13182,6 +13695,10 @@
                  std::snprintf(chain_txt, sizeof(chain_txt), " %lld %lld %lld %lld %lld", (long long) chain_ok,
                                (long long) chain_drafts, (long long) sfx_ok, (long long) sfx_drafts, (long long) dec_windows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -1945,7 +2058,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s\n",
                          (long long) produced_n,
                          (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
-@@ -13344,6 +13769,9 @@
+@@ -13344,6 +13861,9 @@
          // reclaims them). Their destructors ran against a runtime already shutting down and aborted (exit 139).
          try {
              dpct::get_current_device().queues_wait_and_throw();
@@ -1955,7 +2068,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
              // Release the direct-access USM host mirror before process teardown.
              gguf_src.close();
          } catch (const std::exception& e) {
-@@ -14595,6 +15023,8 @@
+@@ -14595,6 +15115,8 @@
 
      if (dump != nullptr) std::printf("%-24s %s\n", "logits dumped", o.dump_logits.c_str());
 
@@ -1964,7 +2077,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      strata::core::session_graphs_free(gr);
      strata::core::doorbell_free(db);
      sycl::free(d_next, dpct::get_in_order_queue());
-@@ -14608,6 +15038,11 @@
+@@ -14608,6 +15130,11 @@
  catch (sycl::exception const &exc) {
    const std::string what = exc.what();
    if (exc.code() == sycl::errc::memory_allocation || what.find("OUT_OF_DEVICE_MEMORY") != std::string::npos) {
@@ -1976,7 +2089,7 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
      // the one plain refusal for a start no sizing could fit (the sizing above already shrank the prompt chunk, the reserve and the resident K/V window)
      std::cerr << "strata: this card does not have the memory for this start: the GPU ran out of memory while the engine was loading (" << what << "). Lower the number of "
                   "requests at once (--batch / parallel), use --kv q4_0 (a smaller K/V), turn off the draft layer, or close other programs that use the GPU" << std::endl;
-@@ -14622,3 +15057,10 @@
+@@ -14622,3 +15149,10 @@
              << ", line:" << __LINE__ << std::endl;
    std::exit(1);
  }

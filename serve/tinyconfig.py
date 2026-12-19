@@ -275,10 +275,10 @@ def migrate_settings(cfg: dict) -> tuple[dict, bool]:
     original = cfg
     if cfg.get("backend") == "sycl":
         from copy import deepcopy
-        # Intel has one physical RAM pool. Discrete expert-budget and historical
-        # chunk migrations must not rewrite explicit Intel settings before they
-        # are validated. Keep normal generation defaults and saved user values.
-        new = deepcopy(cfg)
+        # Keep discrete memory policy out of Intel profiles. Retired Intel
+        # chunk sizes migrate to auto, while current manual settings survive.
+        from serve.intel_chunks import migrate
+        new = migrate(deepcopy(cfg))
         new["vision_mode"] = check_vision_options(new)
         new, _ = migrate_generation_settings(new)
         return new, new != original

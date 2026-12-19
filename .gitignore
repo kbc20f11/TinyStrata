@@ -96,6 +96,7 @@
 !/tests/test_intel_telemetry.py
 !/tests/test_intel_context_telemetry.py
 !/tests/test_intel_backend.py
+!/tests/test_intel_chunks.py
 !/tests/test_intel_launch.py
 !/tests/test_intel_server_integration.py
 !/tests/test_intel_capabilities.py

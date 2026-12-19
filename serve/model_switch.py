@@ -103,6 +103,7 @@ MODEL_FIELDS = (
     'totals', 'last_timings', 'latencies', 'last_request_at', 'status',
     'intel_gemma_mtp', 'intel_gemma_mtp_resolved',
     'intel_memory_reserve_supported', 'intel_allocation_budget_supported',
+    'intel_chunk_supported',
 )
 
 
@@ -202,6 +203,15 @@ class ModelSwitcher:
                     raise
                 target = self.active_id
             context = self.profiles.context_info(target)
+            if (target == self.active_id and self._intel and
+                    getattr(self.svc, 'intel_chunk_supported', False)):
+                from serve import intel_chunks
+                loaded = not self._busy and self.svc.loaded()
+                info = getattr(self.svc.engine, 'info', {}) if loaded else {}
+                chunk = intel_chunks.settings(self.profiles.get(target).config, target, info,
+                    forced=loaded and getattr(self.svc, 'vision_paused_reason', None) == 'low_vram')
+                if chunk:
+                    context['chunk'] = chunk
             if target == self.active_id and not self._busy and self.svc.loaded():
                 # reported_ctx() may return a previous READY while restarting.
                 # Discovery of an allocation must use this engine's actual value.
@@ -217,9 +227,9 @@ class ModelSwitcher:
                                 'pending': self._context_pending},
                     'operation': operation}
 
-    def start_context(self, model, max_context):
-        """Change only the token ceiling. Preserve KV format, growth policy and Expert placement."""
-        if max_context != 'auto' and type(max_context) is not int:
+    def start_context(self, model, max_context=..., *, chunk=None):
+        """Reload once for both controls, saving only after a successful READY."""
+        if max_context is not ... and max_context != 'auto' and type(max_context) is not int:
             raise ValueError('max_context must be an integer token count or "auto"')
         with self._lock:
             self._require_idle_reload(model, 'context settings')
@@ -227,11 +237,25 @@ class ModelSwitcher:
                 raise ModelControlError(409, 'install the model before changing its context')
             profile = self.profiles.get(self.active_id)
             current = self.profiles.context_info(self.active_id)
-            if max_context == current['requested']:
+            changes = {}
+            if chunk is not None:
+                from serve import intel_chunks
+                intel_chunks.validate(chunk)
+                if not self._intel or not getattr(self.svc, 'intel_chunk_supported', False):
+                    raise ValueError('The current model does not support prompt chunk selection')
+                if getattr(self.svc, 'vision_paused_reason', None) == 'low_vram' and self.svc.loaded():
+                    raise ModelControlError(409, 'The prompt chunk is fixed at 1024 while images are paused')
+                if intel_chunks.requested(profile.config) != chunk:
+                    changes['chunk'] = chunk
+            if max_context is ...:
+                max_context = current['requested']
+            if max_context != current['requested']:
+                changes['max_context'] = max_context
+            if not changes:
                 return self.context_settings()
             if max_context != 'auto' and max_context > current['model_limit']:
                 raise ValueError(f"{model} supports at most {current['model_limit']} context tokens")
-            cfg, _ = engine_config.apply(profile.config, {'max_context': max_context})
+            cfg, _ = engine_config.apply(profile.config, changes)
             self._validate_intel_runtime(self.active_id, cfg)
             try:
                 previous_content = profile.path.read_bytes() if profile.path.is_file() else None
@@ -1068,6 +1092,14 @@ class ModelSwitcher:
                     if context is not None and context.requested != 'auto' and bundle.engine.max_context != context.requested:
                         raise ValueError(f'engine reported {bundle.engine.max_context} context tokens, '
                                          f'expected {context.requested}')
+                    if context is not None and self._intel and getattr(bundle.fresh, 'intel_chunk_supported', False):
+                        from serve import intel_chunks
+                        expected = intel_chunks.requested(context.config)
+                        if getattr(bundle.fresh, 'vision_paused_reason', None) == 'low_vram':
+                            expected = 1024
+                        actual = bundle.engine.info.get('chunk')
+                        if actual not in intel_chunks.SIZES or expected not in ('auto', actual):
+                            raise ValueError(f'engine reported prompt chunk {actual}, expected {expected}')
                     if (reserve is not None and was_loaded and
                             bundle.engine.info.get('os_headroom_bytes') != reserve.gib * 2 ** 30):
                         raise ValueError('The Intel engine did not apply the requested Windows memory reserve')

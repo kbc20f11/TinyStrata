@@ -120,17 +120,19 @@ def context_tokens(cfg: dict) -> int | None:
 def _chunk(cfg, values):
     model = canonical_model(cfg)
     value = values.get("--chunk", "auto")
-    if value in ("auto", "0"):
-        if model == QWEN4_MODEL:
+    if _profile(cfg) == MODEL_PROFILES[model]:
+        # The startup value is also the fallback when Vision cannot be loaded.
+        # The native engine chooses the effective auto size after allocation.
+        from serve.intel_chunks import validate
+        if value in ("auto", "0"):
             return 1024
-        if model == CLOVER_MODEL and _profile(cfg) == MODEL_PROFILES[model]:
-            # A resident GPU encoder shares the B390 memory budget. The
-            # existing 512-row kernels save 162 MiB of language workspace;
-            # explicit chunks and the measured text-only default stay intact.
-            return 512 if cfg.get("vision_mode") == "gpu" else 1024
+        # Validation also runs before the saved settings migration.
+        size = _integer(value, "Intel chunk", 1, 4096)
+        return 1024 if size < 1024 else validate(size)
+    if value in ("auto", "0"):
         if model in TARGET_ONLY_MODELS:
             return 512
-        return 1024 if _profile(cfg) in MODEL_PROFILES.values() else 128
+        return 128
     return _integer(value, "Intel chunk", 1, 512 if model in (GEMMA_MODEL, LFM_MODEL) else 1024)
 
 
@@ -346,6 +348,8 @@ def configure_backend(cfg: dict, *, profile: str | None = None, explicit_kv: str
         new["intel_profile"] = profile
     selected = _profile(new)
     new.setdefault("vision_mode", "no")
+    from serve.intel_chunks import migrate
+    new = migrate(new)
     args = new.setdefault("args", [])
     values, _ = _options(new)
     if canonical_model(new) == GEMMA_MODEL:
@@ -414,12 +418,10 @@ def runtime_environment(cfg: dict, inherited: Mapping | None = None) -> dict[str
         # The fused XMX kernels unpack Expert weights in the matrix tile.
         name = "STRATA_PF_XMX"
         environment.setdefault(key_for(name), "2")
-    if cfg.get("args") and canonical_model(cfg) in (QWEN_MODEL, TIEL_MODEL, CLOVER_MODEL):
-        values, _ = _options(cfg)
-        # Only pass the adaptive workspace hint for a managed automatic chunk.
-        # Older installed native generations keep their original preset.
-        name = "TINYSTRATA_INTEL_CHUNK_AUTO"
-        environment[key_for(name)] = str(int(values.get("--chunk", "auto") in ("auto", "0")))
+    if cfg.get("args") and cfg.get("intel_profile") in MODEL_PROFILES.values():
+        from serve.intel_chunks import AUTO_ENV, ORDER_ENV, B390_ORDER, requested
+        environment[key_for(AUTO_ENV)] = str(int(requested(cfg) == "auto"))
+        environment[key_for(ORDER_ENV)] = ",".join(map(str, B390_ORDER[canonical_model(cfg)]))
     if directories:
         key = key_for("PATH")
         environment[key] = ";".join([*dict.fromkeys(directories), *([environment[key]] if environment.get(key) else [])])

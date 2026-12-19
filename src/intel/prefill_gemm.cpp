@@ -20,12 +20,14 @@ struct PrefillGemm::Impl {
     bool q6_tile = true;
     const int direct_iq_chunk;
     static constexpr size_t weight_elements = context_policy::gemm_weight_elements;
-    static constexpr size_t input_elements = context_policy::gemm_input_elements;
-    explicit Impl(sycl::queue& queue, int context, int max_tokens, int direct_iq_chunk)
+    size_t input_elements;
+    explicit Impl(sycl::queue& queue, int context, int max_tokens, int direct_iq_chunk, int max_input_width, int max_expert_rows)
         : q(queue), score_elements(size_t(context) * max_tokens), direct_iq_chunk(direct_iq_chunk) {
-        if (context < 1 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > context_policy::gemm_max_tokens)
+        if (context < 0 || context > context_policy::full_limit || max_tokens < 1 || max_tokens > context_policy::gemm_max_tokens ||
+            max_input_width < 1 || max_expert_rows < 1)
             throw std::invalid_argument("Invalid GEMM attention scratch shape");
-        output_elements = context_policy::gemm_output_elements(max_tokens);
+        input_elements = context_policy::gemm_input_elements(max_tokens, max_input_width);
+        output_elements = context_policy::gemm_output_elements(max_tokens, max_expert_rows);
         if (const char* raw = std::getenv("STRATA_REVIEW_INTEL_PREFILL_Q6_TILE")) {
             const std::string_view value(raw);
             if (value != "0" && value != "1") throw std::invalid_argument("STRATA_REVIEW_INTEL_PREFILL_Q6_TILE must be 0 or 1");
@@ -35,8 +37,8 @@ struct PrefillGemm::Impl {
             weights = sycl::malloc_device<sycl::half>(weight_elements, q);
             input = sycl::malloc_device<sycl::half>(input_elements, q);
             output = sycl::malloc_device<float>(output_elements, q);
-            scores = sycl::malloc_device<float>(score_elements, q);
-            if (!weights || !input || !output || !scores) throw std::runtime_error("Intel GEMM scratch allocation failed");
+            if (score_elements) scores = sycl::malloc_device<float>(score_elements, q);
+            if (!weights || !input || !output || (score_elements && !scores)) throw std::runtime_error("Intel GEMM scratch allocation failed");
         } catch (...) {
             if (weights) sycl::free(weights, q);
             if (input) sycl::free(input, q);
@@ -52,7 +54,7 @@ struct PrefillGemm::Impl {
     ~Impl() {
         try { q.wait_and_throw(); } catch (...) {}
         for (void* p : {static_cast<void*>(weights), static_cast<void*>(input), static_cast<void*>(output), static_cast<void*>(scores)})
-            try { sycl::free(p, q); } catch (...) {}
+            if (p) try { sycl::free(p, q); } catch (...) {}
     }
     void validate(int rows, int width, int tokens, bool selected) const {
         if (rows < 1 || width < 1 || tokens < 1 || size_t(rows) * width > weight_elements ||
@@ -65,8 +67,8 @@ struct PrefillGemm::Impl {
             tokens, rows, width, 1.f, input, width, weights, transposed_storage ? rows : width, 0.f, destination, output_stride ? output_stride : rows, oneapi::mkl::blas::compute_mode::standard, dependencies);
     }
 };
-PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, int direct_iq_chunk)
-    : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_iq_chunk)) {}
+PrefillGemm::PrefillGemm(sycl::queue& q, int context, int max_tokens, int direct_iq_chunk, int max_input_width, int max_expert_rows)
+    : impl_(std::make_unique<Impl>(q, context, max_tokens, direct_iq_chunk, max_input_width, max_expert_rows)) {}
 PrefillGemm::~PrefillGemm() = default;
 sycl::event PrefillGemm::dense(int type, const uint8_t* weights, const float* input, float* output, int rows, int width, int tokens, int output_stride) {
     auto& p = *impl_;
@@ -209,7 +211,7 @@ sycl::event PrefillGemm::selected(int type, const uint8_t* weights, size_t exper
 sycl::event PrefillGemm::attention_small(const float* queries, const float* gates, const float* keys, const float* values,
     float* output, int heads, int kv_heads, int context, int position, int tokens) {
     auto& p = *impl_;
-    if (heads < 1 || kv_heads < 1 || heads % kv_heads || tokens < 1 || tokens > 8 || position < 0 || position + tokens > context)
+    if (!p.scores || heads < 1 || kv_heads < 1 || heads % kv_heads || tokens < 1 || tokens > 8 || position < 0 || position + tokens > context)
         throw std::invalid_argument("Invalid grouped GEMM attention geometry");
     const int group = heads / kv_heads, rows = tokens * group;
     // The caller zeroes the padded KV tail. Keep GEMM shapes stable while the
@@ -260,7 +262,7 @@ sycl::event PrefillGemm::attention(const float* queries, const float* gates, con
     float* output, int heads, int kv_heads, int context, int position, int tokens) {
     auto& p = *impl_;
     const int visible = position + tokens;
-    if (heads < 1 || kv_heads < 1 || heads % kv_heads || position < 0 || tokens < 1 || visible > context || size_t(tokens) * visible > p.score_elements)
+    if (!p.scores || heads < 1 || kv_heads < 1 || heads % kv_heads || position < 0 || tokens < 1 || visible > context || size_t(tokens) * visible > p.score_elements)
         throw std::invalid_argument("Invalid GEMM causal attention shape");
     float* scores = p.scores;
     sycl::event last;

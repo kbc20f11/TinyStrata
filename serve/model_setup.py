@@ -158,6 +158,12 @@ def validate_intel_executable(cfg: dict, *, allow_legacy: bool = True):
     from serve.intel_capabilities import probe_capabilities, validate_capabilities
     proof = probe_capabilities(cfg)
     model = canonical_model(cfg)
+    from serve import intel_chunks, intel_models
+    legacy_limit = 512 if model in (intel_models.GEMMA_MODEL, intel_models.LFM_MODEL) else 1024
+    size = intel_chunks.requested(cfg)
+    if (intel_chunks.managed(cfg) and not intel_chunks.supported(proof)
+            and size != "auto" and size > legacy_limit):
+        raise ValueError("Update the installed Intel engine before selecting a larger prompt chunk")
     required = None
     if not proof.legacy and model in QWEN_ENGINE_MODELS:
         required = {"scalar": [0, 8, 10, 11, 14, 21, 22, 23, 30]}

@@ -79,7 +79,7 @@ def _budget(cfg: dict, gpu_env: dict | None) -> tuple[int, int, int] | None:
     measured_floor = 0
     if (report.get("device_id") == 0xB082 and cfg.get("model_source") == "managed"
             and intel_backend.canonical_model(cfg) == QWEN4_MODEL and "--mtp" in args
-            and args[args.index("--prefill") + 1] == "1024"
+            and args[args.index("--prefill") + 1] in ("1024", "2048", "4096")
             and args[args.index("--max-context") + 1] == "auto"
             and (cfg["vision"].get("max_tokens") or 4096) == 4096):
         measured_floor = 20 << 30

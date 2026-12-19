@@ -6,7 +6,9 @@ class PrefillGemm {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 public:
-    explicit PrefillGemm(sycl::queue& queue, int context = 1, int max_tokens = 1024, int direct_iq_chunk = 0);
+    // A zero context requests matrix-only scratch without attention scores.
+    explicit PrefillGemm(sycl::queue& queue, int context = 1, int max_tokens = 1024, int direct_iq_chunk = 0,
+                         int max_input_width = 4096, int max_expert_rows = 2048);
     ~PrefillGemm();
     // Zero stride uses rows; larger strides write directly into a row slice.
     sycl::event dense(int type, const uint8_t* weights, const float* input, float* output,

@@ -127,7 +127,7 @@ public:
                 int requested_mtp=0,const std::string& draft_path={})
         :queue_(select_device(device),sycl::property::queue::in_order{}),
             device_(inspect_device(queue_.get_device())),context_(context),chunk_(chunk),requested_mtp_(requested_mtp),vision_(vision){
-        if(context<0||context>context_policy::full_limit||chunk<1||chunk>512)throw std::runtime_error("Gemma context must be auto or1..262144; chunk1..512 required");
+        if(context<0||context>context_policy::full_limit||chunk<1||chunk>context_policy::gemm_max_tokens)throw std::runtime_error("Gemma context must be auto or1..262144; chunk 1..4096 required");
         bool measured_runtime=false;
 #ifdef TINYSTRATA_INTEL_AOT_TARGET
         measured_runtime=std::string(TINYSTRATA_INTEL_AOT_TARGET)=="intel_gpu_ptl_h";
@@ -151,15 +151,27 @@ public:
             context_policy::GemmaSpec context_shape;
             context_shape.chunk=chunk_;context_shape.mkl=prefill_mkl;context_shape.pv_split=pv_split_;context_shape.vision=vision_;
             auto remaining=memory_budget(device_);
-            auto estimate=[&](uint64_t tokens){return context_policy::gemma(tokens,context_shape);};
+            const bool automatic=context_policy::chunk_auto();
+            auto estimate=[&](uint64_t tokens,int rows){
+                auto shape=context_shape;shape.chunk=rows;
+                return context_policy::gemma(tokens,shape);
+            };
             context_policy::Selection chosen;
+            context_policy::ChunkPlan chunks;
+            const auto choose=[&](auto footprint){
+                chunks=context_policy::chunk_plan(chunk,context,g.model_context,remaining,device_.max_allocation,footprint,automatic);
+                chunk_=chunks.rows;
+                context_shape.chunk=chunk_;
+                chosen=context_policy::select(context,g.model_context,remaining,device_.max_allocation,
+                    [&](uint64_t tokens){return footprint(tokens,chunk_);});
+            };
             const auto budget_fallback=[&]{
                 assistant_.reset();mtp_=0;assistant_context_=0;mtp_fallback_="uma_budget";
                 remaining=memory_budget(device_);
             };
             const auto choose_target_only=[&]{
                 context_shape.logit_rows=1;
-                chosen=context_policy::select(context,g.model_context,remaining,device_.max_allocation,estimate);
+                choose(estimate);
             };
             if(requested_mtp_){
                 constexpr uint64_t pinned_assistant_bytes=251939328;
@@ -168,7 +180,7 @@ public:
                 if(error||bytes!=pinned_assistant_bytes)mtp_fallback_="assistant_missing";
                 else{
                     context_shape.logit_rows=uint64_t(requested_mtp_+1);
-                    auto forecast=estimate(context?uint64_t(context):context_policy::auto_quantum);
+                    auto forecast=estimate(context?uint64_t(context):context_policy::auto_quantum,automatic?1024:chunk);
                     forecast.allocation(bytes,1,memory!=WeightMemory::Device);
                     if(!context_policy::fits(remaining,device_.max_allocation,forecast))mtp_fallback_="uma_budget";
                     else try{
@@ -184,8 +196,8 @@ public:
                     if(assistant_)try{
                         remaining=memory_budget(device_);
                         const int draft_limit=assistant_->geometry().model_context;
-                        chosen=context_policy::select(context,g.model_context,remaining,device_.max_allocation,[&](uint64_t tokens){
-                            auto target=estimate(tokens);
+                        choose([&](uint64_t tokens,int rows){
+                            auto target=estimate(tokens,rows);
                             const auto draft=gemma_assistant_workspace(assistant_->geometry(),std::min(int(tokens),draft_limit),pv_split_,gpu_drafts_);
                             target.device=context_policy::add(target.device,draft.device);
                             target.host_visible=context_policy::add(target.host_visible,draft.host_visible);
@@ -236,7 +248,7 @@ public:
                 attention_=std::make_unique<GemmaAttention>(queue_,context_,chunk_,g.heads,g.full_dim,cache_elements,
                     prefill_mkl,pv_split_,int(context_shape.logit_rows),arc_b390&&pv_split_,arc_b390);
 #ifdef TINYSTRATA_INTEL_MKL
-                if(prefill_mkl)gemm_=std::make_unique<PrefillGemm>(queue_,1,chunk_);
+                if(prefill_mkl)gemm_=std::make_unique<PrefillGemm>(queue_,1,chunk_,0,g.heads*g.full_dim,g.width);
 #endif
             };
             try{allocate_target_workspace();}
@@ -254,6 +266,7 @@ public:
             stops_=g.terminal_tokens;
             std::fprintf(stderr,"Intel Gemma terminal_ids=");for(int id:stops_)std::fprintf(stderr,"%d,",id);std::fprintf(stderr," full_vocabulary_lookup=1\n");
             std::fprintf(stderr,"Intel Gemma4 layers=%d width=%d SWA_window=%d full_dim=%d swa_dim=%d experts=%d picks=%d KV=int8 cache_bytes=%llu single_weight_store=1\n",g.layers,g.width,g.window,g.full_dim,g.swa_dim,g.experts,g.picks,(unsigned long long)g.cache_bytes(context_,workspace_));
+            context_policy::report_chunks(chunks);
             context_policy::report(chosen,g.model_context,remaining,device_.max_allocation);
             std::printf("INFO gemma_image_workspace=%d gemma_image_payload_host_reserve=%llu\n",workspace_,(unsigned long long)(vision_?gemma_vision::host_reservation(context_,g.width):0));std::fflush(stdout);
         }catch(...){release();throw;}
@@ -576,7 +589,7 @@ int main(int argc,char** argv){
     try{
         strata::paths::Utf8Arguments arguments(argc,argv);argc=arguments.argc();argv=arguments.argv();
         if(strata::intel::print_device_report_if_requested(argc,argv))return 0;
-        std::string model,draft_model,tokens,token_file,dump;unsigned device=0;int context=0,chunk=512,mtp=0;bool server=false,vision=false;
+        std::string model,draft_model,tokens,token_file,dump;unsigned device=0;int context=0,chunk=1024,mtp=0;bool server=false,vision=false;
 #ifdef TINYSTRATA_INTEL_MKL
         bool mkl=true;
 #else
@@ -604,14 +617,14 @@ int main(int argc,char** argv){
                 std::printf("{\"backend\":\"sycl\",\"experimental\":true,\"model_families\":[],"
                     "\"experimental_models\":[\"gemma-4-26b-a4b-it\"],\"experimental_profiles\":{\"b390-gemma4\":1,\"gemma4-target-only\":1},"
                     "\"experimental_model_contracts\":{\"gemma-4-26b-a4b-it\":{\"version\":3,\"architecture\":\"gemma4\",\"kv_types\":[\"int8\"],\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"images\":true,\"thinking\":\"on_off\",\"mode\":\"target_with_assistant\",\"context_max\":262144}},"
-                    "\"kv_types\":[\"int8\"],\"images\":true,\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"serve\":true,\"capabilities_schema\":1,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"context_auto\":true,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":262144,\"target_only\":false,"
+                    "\"kv_types\":[\"int8\"],\"images\":true,\"mtp\":true,\"experimental_mtp_max_depth\":3,\"assistant\":true,\"serve\":true,\"capabilities_schema\":1,\"image_protocol\":\"geni_sve1\",\"vision_contract_version\":1,\"context_auto\":true,\"chunk_policy_version\":1,\"os_headroom_control\":true,\"allocation_budget\":true,\"max_context\":262144,\"target_only\":false,"
                     "\"build\":{\"mkl\":%s,\"int8_xmx\":%s,\"aot_target\":\"%s\"},"
                     "\"weight_types\":{\"scalar\":[0,2,14],\"dp4a\":[],\"int8_xmx\":[]}}\n",mkl,int8_xmx,aot);return 0;}
             if(option=="--serve"){server=true;continue;}if(option=="--vision"){vision=true;continue;}if(option=="--prefill-mkl"){mkl=true;continue;}if(option=="--no-prefill-mkl"){mkl=false;continue;}
             if(i+1>=argc)throw std::runtime_error("Missing value for "+option);const std::string value=argv[++i];
             if(option=="--model")model=value;else if(option=="--draft-model")draft_model=value;else if(option=="--tokens")tokens=value;else if(option=="--tokens-file")token_file=value;else if(option=="--dump")dump=value;
             else if(option=="--device")device=unsigned(strata::intel::integer(value,1024));
-            else if(option=="--max-context")context=strata::intel::context_policy::parse(value,strata::intel::context_policy::full_limit);else if(option=="--chunk")chunk=strata::intel::integer(value,512);
+            else if(option=="--max-context")context=strata::intel::context_policy::parse(value,strata::intel::context_policy::full_limit);else if(option=="--chunk")chunk=strata::intel::integer(value,strata::intel::context_policy::gemm_max_tokens);
             else if(option=="--kv-type"){if(value!="int8"&&value!="auto")throw std::runtime_error("Gemma SYCL requires INT8 KV");}
             else if(option=="--mtp")mtp=strata::intel::integer(value,3);
             else if(option=="--weight-memory"){if(value=="host")memory=strata::intel::WeightMemory::Host;else if(value=="shared")memory=strata::intel::WeightMemory::Shared;else if(value=="device")memory=strata::intel::WeightMemory::Device;else throw std::runtime_error("Invalid weight memory kind");}

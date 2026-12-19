@@ -10,6 +10,13 @@
     contextHint: "This limit includes input and output for all chats using this model.",
     contextOverflow: "This chat exceeds the selected limit. You may need to compact it before sending.",
     contextSaved: "Context limit updated.",
+    chunkSize: "Tokens read at once",
+    chunkHint: "Larger batches can speed up long inputs but leave less room for conversation history.",
+    chunkForced: "Limited to 1,024 tokens because there is not enough memory for images.",
+    chunkEstimate: "Estimated context after reload · {size}",
+    chunkConflict: "Only about {size} may fit. Try a lower context limit or a smaller batch.",
+    chunkOverflow: "The estimated limit of {size} is smaller than this chat. You may need to compact it before sending.",
+    chunkSaved: "Input settings updated.",
     used: "Used", available: "Available", unavailable: "Not available", tokens: "{n} tokens", usage: "{used} / {total} tokens ({pct}%)",
     compact: "Compact now", compactNote: "Summarize older exchanges while keeping recent turns. The full original history stays saved; summaries can omit details.",
     compactDisabled: "There are no older exchanges to summarize yet.", compacting: "Summarizing earlier conversation…", compacted: "Compacted: {before} → {after} tokens", summary: "View summary",
@@ -160,6 +167,15 @@
           <p class="resource-dialog__note" id="${id}-context-note"></p>
           <p class="resource-dialog__note" data-context-warning role="status" hidden></p>
         </section>
+        <section class="resource-dialog__range resource-dialog__context" data-chunk-controls hidden>
+          <div><label for="${id}-chunk" data-chunk-label></label>
+            <output for="${id}-chunk" data-chunk-value></output>
+          </div>
+          <input id="${id}-chunk" type="range" min="0" max="3" step="1" data-chunk-range aria-describedby="${id}-chunk-note">
+          <div class="resource-dialog__context-ticks" data-chunk-ticks></div>
+          <p class="resource-dialog__note" id="${id}-chunk-note"></p>
+          <p class="resource-dialog__note" data-chunk-estimate role="status" hidden></p>
+        </section>
         <section data-placement hidden>
           <div class="resource-dialog__fixed-placement" data-fixed-placement hidden>
             <h3 data-fixed-label></h3><p><span data-gpu-label></span> <strong data-gpu-actual></strong><span data-cpu-label></span> <strong data-cpu-actual></strong></p>
@@ -205,6 +221,14 @@
       tick.addEventListener("click", () => selectLimit(limits[index]));
       return find("[data-context-ticks]").appendChild(tick);
     });
+    const chunkRange = find("[data-chunk-range]"), chunkPresets = ["auto", 1024, 2048, 4096];
+    const chunkTicks = chunkPresets.map(size => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => selectChunk(size));
+      return find("[data-chunk-ticks]").appendChild(button);
+    });
+    let chunkDraft = null;
     let limits = [], changingContext = false;
     const intelRange = find("[data-intel-memory-range]"), allocationScale = find("[data-allocation-scale]");
     let kind = "kv", opener = null, epoch = 0, snapshot = {}, cached = null, model = "", pending = false, reading = false, stopping = false;
@@ -220,11 +244,50 @@
     }
     contextRange.addEventListener("input", () => selectLimit(limits[+contextRange.value]));
     resetContext.addEventListener("click", () => selectLimit("auto"));
+    function selectChunk(size) {
+      if (kind !== "kv" || chunkRange.disabled || !chunkPresets.includes(size)) return;
+      chunkDraft = size;
+      failureText = ""; status = null; render();
+    }
+    chunkRange.addEventListener("input", () => selectChunk(chunkPresets[+chunkRange.value]));
+    function renderChunk(chunk, sample) {
+      const visible = chunk?.supported === true && chunkPresets.includes(chunk.requested);
+      find("[data-chunk-controls]").hidden = !visible;
+      if (!visible || chunk.forced || chunkDraft === chunk.requested) chunkDraft = null;
+      if (!visible) return;
+      // Keep the Auto stop distinct from pinning the size chosen on this load.
+      const selected = chunk.forced ? 1024 : chunkDraft ?? chunk.requested;
+      const label = selected !== "auto" ? number(selected) : chunk.requested === "auto" && chunk.actual
+        ? text("contextAutomatic", {size: number(chunk.actual)}) : text("contextAuto");
+      find("[data-chunk-label]").textContent = text("chunkSize");
+      find("[data-chunk-value]").textContent = label;
+      chunkRange.disabled = contextRange.disabled || !!chunk.forced || !chunk.actual;
+      chunkRange.value = String(chunkPresets.indexOf(selected));
+      chunkRange.setAttribute("aria-valuetext", label);
+      chunkTicks.forEach((tick, i) => {
+        const size = chunkPresets[i];
+        tick.textContent = size === "auto" ? text("contextAuto") : number(size);
+        tick.setAttribute("aria-label", size === "auto" ? text("contextAuto") : tokens(size));
+        tick.setAttribute("aria-pressed", String(selected === size));
+        tick.disabled = chunkRange.disabled;
+      });
+      find(`#${id}-chunk-note`).textContent = text(chunk.forced ? "chunkForced" : "chunkHint");
+      const preview = find("[data-chunk-estimate]");
+      // The engine's Auto estimate uses the saved context target, not a draft limit.
+      const capacity = selected === "auto" && dirty ? null : chunk.estimated_contexts?.[selected];
+      const known = Number.isSafeInteger(capacity) && capacity > 0;
+      const conflict = known && draft !== "auto" && draft > capacity;
+      const overflow = known && draft === "auto" && sample?.used >= capacity;
+      preview.hidden = !known || (!dirty && chunkDraft == null);
+      preview.dataset.state = conflict || overflow ? "error" : "estimate";
+      preview.textContent = preview.hidden ? "" : text(conflict ? "chunkConflict" : overflow ? "chunkOverflow" : "chunkEstimate",
+        {size: shortLimit(draft === "auto" ? capacity : Math.min(draft, capacity))});
+    }
     function renderLimit(setting, sample, busy) {
       const visible = setting?.model === model && Number.isSafeInteger(setting.model_limit) &&
         (setting.requested === "auto" || Number.isSafeInteger(setting.requested)) && typeof options.onContext === "function";
       find("[data-context-controls]").hidden = applyContext.hidden = !visible;
-      if (!visible) return;
+      if (!visible) { renderChunk(null); return; }
       const {requested, model_limit: max, allocated_tokens: actual} = setting;
       limits = contextPresets.filter(size => size <= max);
       const current = requested === "auto" ? actual : requested;
@@ -235,8 +298,7 @@
       // Returning to the current size also restores the saved policy (including auto).
       if (!dirty || draft === current || (draft !== "auto" && !limits.includes(draft))) draft = requested;
       dirty = draft !== requested;
-      // Auto is a policy, not a size. Until the engine reloads, only the current
-      // capacity is known (in particular on integrated GPUs).
+      // The dial shows the loaded capacity. A chunk preview is an estimate only.
       const selected = draft === "auto" ? actual : draft;
       const label = draft !== "auto" ? tokens(draft) : requested === "auto" && actual
         ? text("contextAutomatic", {size: shortLimit(actual)}) : text("contextAuto");
@@ -259,10 +321,11 @@
         tick.setAttribute("aria-pressed", String(size === selected));
       });
       find(`#${id}-context-note`).textContent = text(draft === "auto" && dirty ? "contextRecalculate" : "contextHint");
+      renderChunk(setting.chunk, sample);
       const warning = find("[data-context-warning]");
-      warning.hidden = !sample || !selected || (draft === "auto" && dirty) || sample.used < selected;
+      warning.hidden = !sample || !selected || (draft === "auto" && (dirty || chunkDraft != null)) || sample.used < selected;
       warning.textContent = warning.hidden ? "" : text("contextOverflow");
-      applyContext.disabled = contextRange.disabled || !dirty;
+      applyContext.disabled = contextRange.disabled || (!dirty && chunkDraft == null);
       applyContext.textContent = text("apply");
     }
     const get = () => {
@@ -468,6 +531,7 @@
       if (dialog.open) close();
       kind = next; opener = trigger || doc.activeElement; snapshot = get(); model = String(snapshot.model || "");
       cached = null; pending = false; reading = false; stopping = false; dirty = false; status = null; failureText = ""; lastSummary = ""; progressText = "";
+      chunkDraft = null;
       draft = kind === "intel-memory" ? snapshot.intelMemory?.gib ?? null : targetPercent(snapshot.placement?.requestedGpuPercent);
       render(); dialog.showModal(); render(); find(kind === "intel-memory" ? "[data-close]" : "[data-dismiss]").focus(); read(); return true;
     }
@@ -489,7 +553,8 @@
       try {
         const callback = {kv: options.onCompact, context: options.onContext, "intel-memory": options.onIntelMemory,
           placement: options.onPlacement}[selected];
-        const values = changingContext ? {maxContext: draft} : selected === "intel-memory" ? {gib: draft} : selected === "placement"
+        const values = changingContext ? {...(dirty ? {maxContext: draft} : {}), ...(chunkDraft != null ? {chunk: chunkDraft} : {})}
+          : selected === "intel-memory" ? {gib: draft} : selected === "placement"
           ? (countMode ? {gpuExperts: reset ? null : draft, reserveMiB: reset ? undefined : placementScale?.reserve ?? undefined}
             : {gpuPercent: reset ? null : draft}) : {};
         const result = await callback({signal, model: selectedModel, ...values,
@@ -499,7 +564,7 @@
         if (String(get().model || "") !== selectedModel) throw new Error(text("modelChanged"));
         if (changingContext) {
           cached = {limitSetting: result};
-          dirty = false; status = {key: "contextSaved"};
+          dirty = false; chunkDraft = null; status = {key: values.chunk != null ? "chunkSaved" : "contextSaved"};
         } else if (selected === "kv") {
           if (typeof result?.summary === "string") lastSummary = result.summary;
           status = finite(result?.beforeTokens) && finite(result?.afterTokens) ? {key: "compacted", values: {before: number(result.beforeTokens), after: number(result.afterTokens)}} : {key: "compacted", values: {before: "–", after: "–"}};

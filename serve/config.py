@@ -116,6 +116,10 @@ def check(key: str, value, cfg: dict):
         return value
     if key == "chunk" and not isinstance(value, bool) and isinstance(value, (int, float)) and value == 0:
         return "auto"
+    if key == "chunk" and cfg.get("backend") == "sycl":
+        from serve import intel_chunks
+        if intel_chunks.managed(cfg):
+            return intel_chunks.validate(value)
     _, lo, hi, whole = spec
     if key == "max_context" and cfg.get("arch") == "inkling2_loop":
         lo, hi = 256, 1048576

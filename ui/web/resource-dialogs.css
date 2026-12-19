@@ -44,7 +44,24 @@
 .resource-dialog__context-ticks button:is([aria-pressed="true"], :enabled:hover) { font-weight: var(--st-fw-bold); color: var(--st-accent-text); }
 .resource-dialog__context-ticks button:disabled { cursor: default; }
 .resource-dialog__context .resource-dialog__note { margin-top: var(--st-s-2); }
-.resource-dialog__context [data-context-warning] { color: var(--st-danger-text); }
+.resource-dialog__context [data-context-warning], .resource-dialog__context [data-chunk-estimate][data-state="error"] { color: var(--st-danger-text); }
+.resource-dialog__context [data-chunk-estimate] { color: var(--st-ink); font-variant-numeric: tabular-nums; }
+.resource-dialog__context [data-chunk-ticks] button { width: 52px; }
+.resource-dialog__context input[data-chunk-range] { margin-inline: 18px; width: calc(100% - 36px); }
+/* Keep the shared reload action visible when both controls are available. */
+.resource-dialog[open]:has([data-chunk-controls]:not([hidden])) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  & :is(.resource-dialog__header, .resource-dialog__body, .resource-dialog__actions) { padding-block: var(--st-s-3); }
+  & .resource-dialog__body { overflow: auto; }
+  & .resource-dialog__description, & .resource-dialog__usage { margin-block: 0 var(--st-s-2); }
+  & .resource-dialog__donut { width: 140px; height: 140px; }
+  & .resource-dialog__donut-value strong { font-size: var(--st-fs-xl); }
+  & .resource-dialog__donut-value span { width: 98px; }
+  & [data-compact-note] { margin-top: var(--st-s-2); }
+  & .resource-dialog__context { margin-top: var(--st-s-3); padding-top: var(--st-s-3); }
+  & .resource-dialog__context > div:first-child { margin-bottom: var(--st-s-1); }
+}
 .resource-dialog[data-kind="kv"] [data-action] { order: -1; margin-inline-end: auto; }
 .resource-dialog__allocation-scale { position: relative; height: 32px; --allocation-thumb-radius: 10px; }
 .resource-dialog__allocation-track { position: absolute; inset: 11px 0; overflow: hidden; border-radius: var(--st-r-pill); background: var(--st-line); }

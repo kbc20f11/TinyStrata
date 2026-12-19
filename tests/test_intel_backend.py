@@ -29,7 +29,7 @@ class IntelBackendPolicy(unittest.TestCase):
                 args = intel.engine_args(cfg)
                 self.assertEqual(value(args, "--mtp"), "0")
                 self.assertEqual(value(args, "--kv-type"), "int8")
-                self.assertEqual(value(args, "--chunk"), "1024" if model == intel.CLOVER_MODEL and profile != "generic" else "512")
+                self.assertEqual(value(args, "--chunk"), "1024" if profile != "generic" else "512")
                 self.assertEqual(value(args, "--max-context"), "auto")
                 self.assertNotIn("--mtp-stochastic", args)
                 self.assertNotIn("--verify-xmx", args)
@@ -62,13 +62,13 @@ class IntelBackendPolicy(unittest.TestCase):
             intel.configure_backend(configuration(arch="lfm2moe", model_name=intel.LFM_MODEL, enable_thinking=False))
 
     def test_clover_measured_profile_preserves_explicit_context_chunk_and_sampler(self):
-        original = configuration("--chunk", "384", "--max-context", "65536",
+        original = configuration("--chunk", "2048", "--max-context", "65536",
                                  arch="clover_moe", model_name=intel.CLOVER_MODEL,
                                  intel_profile="b390-clover", sampling={"temperature": .37})
         before = deepcopy(original)
         cfg = intel.configure_backend(original)
         args = intel.engine_args(cfg)
-        self.assertEqual(value(args, "--chunk"), "384")
+        self.assertEqual(value(args, "--chunk"), "2048")
         self.assertEqual(value(args, "--max-context"), "65536")
         self.assertEqual(value(args, "--mtp"), "0")
         self.assertEqual(value(args, "--draft-vocab"), "0")
@@ -81,11 +81,11 @@ class IntelBackendPolicy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "B390"):
             intel.configure_backend(generic)
 
-    def test_clover_gpu_images_reduce_only_automatic_workspace(self):
+    def test_clover_vision_and_text_use_same_auto_starting_size(self):
         base = configuration(arch="clover_moe", model_name=intel.CLOVER_MODEL,
                              intel_profile="b390-clover", vision_mode="gpu")
         before = deepcopy(base)
-        self.assertEqual(value(intel.engine_args(intel.configure_backend(base)), "--chunk"), "512")
+        self.assertEqual(value(intel.engine_args(intel.configure_backend(base)), "--chunk"), "1024")
         explicit = deepcopy(base); explicit["args"] += ["--chunk", "1024"]
         self.assertEqual(value(intel.engine_args(intel.configure_backend(explicit)), "--chunk"), "1024")
         text = {**base, "vision_mode": "no"}
@@ -241,7 +241,7 @@ class IntelBackendPolicy(unittest.TestCase):
         result = intel.configure_backend(configuration("--mtp", "3", "--draft-vocab", "0"), profile=intel.B390_PROFILE)
         self.assertEqual(value(intel.engine_args(result), "--draft-vocab"), "0")
 
-    def test_b390_auto1024_preserves_both_explicit512_profiles(self):
+    def test_b390_auto1024_migrates_both_retired_512_profiles(self):
         for model in (intel.QWEN_MODEL, intel.TIEL_MODEL):
             profile = intel.MODEL_PROFILES[model]
             fields = {"model_name": model, "intel_profile": profile}
@@ -251,16 +251,16 @@ class IntelBackendPolicy(unittest.TestCase):
             manual = configuration("--chunk", "512", sampling={"temperature": .37}, **fields)
             before = deepcopy(manual)
             configured = intel.configure_backend(manual)
-            self.assertEqual(value(intel.engine_args(configured), "--chunk"), "512")
-            self.assertEqual(value(configured["args"], "--chunk"), "512")
+            self.assertEqual(value(intel.engine_args(configured), "--chunk"), "1024")
+            self.assertEqual(value(configured["args"], "--chunk"), "auto")
             self.assertEqual(configured["sampling"], {"temperature": .37})
             self.assertEqual(manual, before)
 
     def test_explicit_context_chunk_kv_and_device_are_not_retuned(self):
-        result = intel.configure_backend(configuration("--max-context", "16384", "--chunk", "64", "--kv-type", "fp32", "--mtp", "0",
+        result = intel.configure_backend(configuration("--max-context", "16384", "--chunk", "4096", "--kv-type", "fp32", "--mtp", "0",
                                                       gpu=2), profile=intel.B390_PROFILE)
         command = intel.engine_args(result)
-        for flag, expected in (("--max-context", "16384"), ("--chunk", "64"), ("--kv-type", "fp32"), ("--device", "2")):
+        for flag, expected in (("--max-context", "16384"), ("--chunk", "4096"), ("--kv-type", "fp32"), ("--device", "2")):
             self.assertEqual(value(command, flag), expected)
         result = intel.configure_backend(configuration("--kv-type", "fp32"), explicit_kv="auto")
         self.assertEqual(value(result["args"], "--kv-type"), "auto")
@@ -346,7 +346,9 @@ class IntelBackendPolicy(unittest.TestCase):
             intel.configure_backend(configuration(), profile="xe2-guessed-from-name")
 
     def test_invalid_draft_and_mtp_dependencies_are_rejected(self):
-        for arguments in (("--mtp", "0", "--mtp-stochastic"), ("--mtp", "8"), ("--chunk", "1", "--mtp", "3"),
+        with self.assertRaisesRegex(ValueError, "Intel MTP"):
+            intel.configure_backend(configuration("--chunk", "1", "--mtp", "3"), profile="generic")
+        for arguments in (("--mtp", "0", "--mtp-stochastic"), ("--mtp", "8"), ("--chunk", "1025", "--mtp", "3"),
                           ("--draft-vocab", "63"), ("--draft-vocab", "4097"), ("--draft-vocab", "-1"),
                           ("--mtp", "0", "--draft-vocab", "64"), ("--mtp", "0", "--verify-graph")):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):

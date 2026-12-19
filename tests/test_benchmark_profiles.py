@@ -557,9 +557,9 @@ class IntelTextBenchmarkVariant(unittest.TestCase):
         for change in changes:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.configured({**self.original(), **change})
-        for setting, value in (('mtp', 0), ('kv_type', 'fp32'), ('chunk', 128), ('chunk', 512)):
-            modified, _ = config.apply(self.original(), {setting: value})
-            with self.subTest(setting=setting), self.assertRaises(ValueError):
+        for setting, value in (('mtp', 0), ('kv_type', 'fp32'), ('chunk', 128), ('chunk', 512), ('chunk', 2048)):
+            with self.subTest(setting=setting, value=value), self.assertRaises(ValueError):
+                modified, _ = config.apply(self.original(), {setting: value})
                 self.configured(modified)
         for flag in ('--profile', '--no-graph', '--verify-graph'):
             modified = self.original()
@@ -773,8 +773,8 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
             with self.subTest(model=model), patch.object(bench.subprocess, 'Popen', side_effect=AssertionError('No native')):
                 cfg = bench.intel_text_config(source, model, ROOT / 'unused-plan', 18019, CASES)
                 params = bench.intel_text_parameters(cfg); args = engine_args(cfg)
-                self.assertEqual((params['mtp'], params['kv'], params['context_tokens'], params['chunk_tokens']), (0, 'int8', 32768, 1024 if model == 'clover' else 512))
-                self.assertEqual(config.value_of(cfg, 'chunk'), 'auto')
+                self.assertEqual((params['mtp'], params['kv'], params['context_tokens'], params['chunk_tokens']), (0, 'int8', 32768, 1024))
+                self.assertEqual(config.value_of(cfg, 'chunk'), 1024)
                 self.assertEqual(params['draft_vocab'], 0)
                 self.assertFalse(params['assistant'])
                 self.assertEqual(params['mode'], 'causal_d0' if model == 'clover' else 'target_only')
@@ -809,20 +809,11 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
                 for key, value in bench.model_sampling(model, CASES).items():
                     self.assertEqual(body[key], value)
 
-    def test_clover_source_auto_is_resolved_without_changing_qwen_gemma_or_lfm(self):
-        from serve import intel_backend
-        original_chunk = intel_backend._chunk
-        def changed_source_auto(cfg, values):
-            if intel_backend.canonical_model(cfg) == intel_backend.CLOVER_MODEL and values.get('--chunk', 'auto') in ('auto', '0'):
-                return 1024
-            return original_chunk(cfg, values)
-        with patch.object(intel_backend, '_chunk', side_effect=changed_source_auto):
-            params = bench.intel_text_parameters(self.configured('clover'))
-            self.assertEqual(params['chunk_tokens'], 1024)
-            for model in ('gemma', 'lfm'):
-                self.assertEqual(bench.intel_text_parameters(self.configured(model))['chunk_tokens'], 512)
-            qwen = IntelTextBenchmarkVariant().configured()
-            self.assertEqual(bench.intel_text_parameters(qwen)['chunk_tokens'], 1024)
+    def test_text_diagnostic_pins_chunk_even_when_source_uses_auto(self):
+        for model in bench.INTEL_TARGET_ONLY:
+            cfg = self.configured(model)
+            self.assertEqual(bench.intel_text_parameters(cfg)['chunk_policy'], 'fixed C1024')
+            self.assertEqual(config.value_of(cfg, 'chunk'), 1024)
 
     def test_generic_wrong_model_and_unsupported_saved_choices_fail_closed(self):
         for model in bench.INTEL_TARGET_ONLY:
@@ -831,14 +822,10 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
                            {'draft_model': 'assistant.gguf'}, {'vision_mode': 'unsupported'}):
                 with self.subTest(model=model, change=change), self.assertRaises(ValueError):
                     bench.intel_text_config({**self.original(model), **change}, model, ROOT / 'unused', 18019, CASES)
-            for key, value in (('mtp', 3), ('kv_type', 'fp32'), ('chunk', 128)):
-                source, _ = config.apply(self.original(model), {key: value})
+            for key, value in (('mtp', 3), ('kv_type', 'fp32'), ('chunk', 128), ('chunk', 2048)):
                 with self.subTest(model=model, key=key), self.assertRaises(ValueError):
+                    source, _ = config.apply(self.original(model), {key: value})
                     bench.intel_text_config(source, model, ROOT / 'unused', 18019, CASES)
-        for model in ('gemma', 'lfm'):
-            source, _ = config.apply(self.original(model), {'chunk': 1024})
-            with self.assertRaises(ValueError):
-                bench.intel_text_config(source, model, ROOT / 'unused', 18019, CASES)
         source = self.original('clover'); source['args'] += ['--clover-mode', 'self-spec', '--clover-draft', '3']
         with self.assertRaises(ValueError):
             bench.intel_text_config(source, 'clover', ROOT / 'unused', 18019, CASES)
@@ -871,7 +858,7 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
             if model == 'lfm': info['mandatory_thinking'] = 1
             bench.validate_intel_text_engine(info, health, cfg)
             for change in ({'mtp': 3}, {'mtp': False}, {'kv': 'fp32'}, {'family': 'qwen35moe'},
-                           {'single_weight_store': None}, {'model': 'another-model'}, {'chunk': 512 if model == 'clover' else 1024}):
+                           {'single_weight_store': None}, {'model': 'another-model'}, {'chunk': 512}):
                 with self.subTest(model=model, change=change), self.assertRaises(ValueError):
                     bench.validate_intel_text_engine({**info, **change}, health, cfg)
             if model == 'clover':
@@ -919,7 +906,7 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
                 self.assertEqual(len(list(output.glob(model + '-*/config.json'))), 4)
                 self.assertEqual(report['models'][model]['sampling'], bench.model_sampling(model, CASES))
                 params = report['models'][model]['native_profile_parameters']
-                self.assertEqual((params['mtp'], params['chunk_tokens']), (0, 1024 if model == 'clover' else 512))
+                self.assertEqual((params['mtp'], params['chunk_tokens']), (0, 1024))
                 self.assertEqual(report['protocol_differences']['chunk_tokens'], params['chunk_tokens'])
                 self.assertNotIn('MTP3', report['protocol_differences']['native_profile'])
                 self.assertIn('MTP0', (output / 'report.md').read_text(encoding='utf-8'))
@@ -928,6 +915,68 @@ class IntelTargetOnlyBenchmark(unittest.TestCase):
 
 
 class IntelApplicationBenchmarkTests(unittest.TestCase):
+    def test_v3_auto_ranks_all_six_intel_profiles_after_admission(self):
+        from serve.intel_models import MODEL_PROFILES, VISION_MODELS
+        from serve.intel_chunks import B390_ORDER
+        for model in bench.INTEL_CONFIGS:
+            _, arch, name = bench.model_definition(model)
+            mtp = {'qwen': 3, 'tiel': 3, 'qwen4': 1}.get(model, 0)
+            images = name in VISION_MODELS
+            cfg = dict(backend='sycl', model_name=name, arch=arch, intel_profile=MODEL_PROFILES[name],
+                       args=['--max-context', 'auto', '--chunk', 'auto', '--mtp', str(mtp)])
+            if images:
+                cfg['vision'] = {'gpu': True}
+            health = dict(backend='sycl', model=name, intel_profile=cfg['intel_profile'], loaded=True, images=images)
+            args = ['--prefill', '1024'] if model == 'qwen4' else ['--chunk', '1024', '--kv-type', 'int8', '--mtp', str(mtp)]
+            info = dict(backend='sycl', arch=arch, memory_model='uma', device_id=0xB082, device_vendor=0x8086,
+                        device_integrated=1, single_weight_store=1, kv='int8', mtp=mtp, mtp_max=mtp + 1 if mtp else 0,
+                        drafting='mtp' if mtp else 'off', lookup_draft=0, images=images, vision=int(images), chunk_auto=1)
+            for order, sizes, choice in (((4096, 2048, 1024), (131072, 81920, 65536), 4096),
+                                         ((2048, 4096, 1024), (131072, 81920, 65536), 2048),
+                                         ((4096, 2048, 1024), (81920, 65536, 63488), 2048),
+                                         ((4096, 2048, 1024), (65536, 63488, 0), 1024),
+                                         ((4096, 2048, 1024), (32768, 16384, 0), 1024)):
+                with self.subTest(model=model, sizes=sizes, order=order), patch.dict(B390_ORDER, {name: order}):
+                    capacities = dict(zip(bench.INTEL_CHUNK_KEYS, sizes))
+                    context = capacities[f'chunk_context_{choice}']
+                    native = dict(info, **capacities, chunk=choice, max_context=context)
+                    ready = bench.engine_snapshot(native)
+                    metrics = bench.intel_measurement({'engine': native})
+                    for key, expected in capacities.items():
+                        self.assertEqual(ready[key], expected)
+                        self.assertEqual(metrics[key], expected)
+                    self.assertEqual(bench.validate_intel_engine(ready, dict(health, max_context=context), cfg, args,
+                                     capabilities={'chunk_policy_version': 1}), context)
+
+    def test_v3_rejects_missing_or_inconsistent_auto_evidence_and_silent_resizing(self):
+        from serve.intel_chunks import B390_ORDER
+        name = 'qwen3.6-35b-a3b'
+        cfg = dict(model_name=name, args=['--chunk', 'auto'])
+        args = ['--chunk', '1024']
+        info = dict(chunk=4096, chunk_auto=1, max_context=65536,
+                    chunk_context_1024=98304, chunk_context_2048=81920, chunk_context_4096=65536)
+        proof = {'chunk_policy_version': 1}
+        with patch.dict(B390_ORDER, {name: (4096, 2048, 1024)}):
+            for change in ({'chunk_auto': 0}, {'chunk': 512}, {'chunk': None}, {'chunk': 2048, 'max_context': 81920},
+                           {'max_context': 81920}, {'chunk_context_1024': False}, {'chunk_context_2048': -1},
+                           {'chunk_context_4096': 63488, 'max_context': 63488}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    bench.validate_intel_chunk(dict(info, **change), cfg, args, proof)
+            for key in bench.INTEL_CHUNK_KEYS:
+                invalid = info.copy()
+                del invalid[key]
+                with self.subTest(missing=key), self.assertRaises(ValueError):
+                    bench.validate_intel_chunk(invalid, cfg, args, proof)
+            manual = dict(cfg, args=['--chunk', '4096'])
+            low = dict(info, chunk_auto=0, chunk_context_4096=32768, max_context=32768)
+            bench.validate_intel_chunk(low, manual, manual['args'], proof)
+            fixed = dict(cfg, args=['--chunk', 'auto', '--max-context', '32768'])
+            bench.validate_intel_chunk(dict(low, chunk_auto=1), fixed, args, proof)
+            with self.assertRaises(ValueError):
+                bench.validate_intel_chunk(dict(low, chunk=1024, max_context=98304), manual, manual['args'], proof)
+            with self.assertRaises(ValueError):
+                bench.validate_intel_chunk(info, cfg, args, {})
+
     def test_qwen4_uma_expert_allocation_remains_available_as_native_info(self):
         engine = bench.engine_snapshot(dict(backend='sycl', memory_model='uma', arch='qwen4exp', device_id=0xB082,
                                            expert_cache_mib=13520, expert_slots=10240, os_headroom_bytes=1073741824))
@@ -984,6 +1033,7 @@ class IntelApplicationBenchmarkTests(unittest.TestCase):
             with patch.object(sys, 'argv', argv), \
                  patch('serve.model_setup.configure_vision', side_effect=self.configured_vision), \
                  patch('serve.model_setup.configure_assistant', side_effect=lambda cfg: cfg), \
+                 patch('serve.intel_capabilities.probe_capabilities', return_value=SimpleNamespace(report={})), \
                  patch.object(bench, 'intel_runtime_build', return_value={'fixture': True}), \
                  patch.object(bench, 'Service', side_effect=AssertionError('No native service in a plan')):
                 bench.main()
@@ -999,6 +1049,9 @@ class IntelApplicationBenchmarkTests(unittest.TestCase):
                     self.assertEqual(data['source_settings']['max_context'], 8192)
                     self.assertEqual(data['requested_context'], 'auto')
                     self.assertEqual(data['requested_chunk'], 'auto')
+                    argv = data['resolved_native_arguments']
+                    self.assertEqual(argv[argv.index('--chunk') + 1],
+                                     '512' if model in ('gemma', 'lfm', 'clover') else '1024')
                     self.assertEqual(data['requested_kv'], 'auto')
                     self.assertEqual(data['requested_mtp'], 3 if model in ('qwen', 'tiel') else 0)
                     self.assertEqual(data['image_supported'], model != 'lfm')
@@ -1070,6 +1123,7 @@ class IntelApplicationBenchmarkTests(unittest.TestCase):
             argv = ['benchmark/run.py', '--intel', '--model', 'all', '--config-dir', temp, '--output', str(output)]
             with patch.object(sys, 'argv', argv), patch.object(bench, 'benchmark_models', return_value=models), \
                  patch('serve.model_setup.configure_vision', side_effect=self.configured_vision), \
+                 patch('serve.intel_capabilities.probe_capabilities', return_value=SimpleNamespace(report={})), \
                  patch.object(bench, 'intel_runtime_build', return_value={'fixture': True}), \
                  patch.object(bench, 'intel_memory_from_log', return_value={}), \
                  patch.object(bench, 'Service', PrivateService), patch('builtins.print'):
