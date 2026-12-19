@@ -14,7 +14,6 @@
     chunkHint: "Larger batches can speed up long inputs but leave less room for conversation history.",
     chunkForced: "Limited to 1,024 tokens because there is not enough memory for images.",
     chunkEstimate: "Estimated context after reload · {size}",
-    chunkConflict: "Only about {size} may fit. Try a lower context limit or a smaller batch.",
     chunkOverflow: "The estimated limit of {size} is smaller than this chat. You may need to compact it before sending.",
     chunkSaved: "Input settings updated.",
     used: "Used", available: "Available", unavailable: "Not available", tokens: "{n} tokens", usage: "{used} / {total} tokens ({pct}%)",
@@ -250,18 +249,15 @@
       failureText = ""; status = null; render();
     }
     chunkRange.addEventListener("input", () => selectChunk(chunkPresets[+chunkRange.value]));
-    function renderChunk(chunk, sample) {
-      const visible = chunk?.supported === true && chunkPresets.includes(chunk.requested);
-      find("[data-chunk-controls]").hidden = !visible;
-      if (!visible || chunk.forced || chunkDraft === chunk.requested) chunkDraft = null;
-      if (!visible) return;
+    function renderChunk(chunk, requested, sample, disabled) {
+      if (chunk.forced || chunkDraft === chunk.requested) chunkDraft = null;
       // Keep the Auto stop distinct from pinning the size chosen on this load.
       const selected = chunk.forced ? 1024 : chunkDraft ?? chunk.requested;
       const label = selected !== "auto" ? number(selected) : chunk.requested === "auto" && chunk.actual
         ? text("contextAutomatic", {size: number(chunk.actual)}) : text("contextAuto");
       find("[data-chunk-label]").textContent = text("chunkSize");
       find("[data-chunk-value]").textContent = label;
-      chunkRange.disabled = contextRange.disabled || !!chunk.forced || !chunk.actual;
+      chunkRange.disabled = disabled || !!chunk.forced || !chunk.actual;
       chunkRange.value = String(chunkPresets.indexOf(selected));
       chunkRange.setAttribute("aria-valuetext", label);
       chunkTicks.forEach((tick, i) => {
@@ -273,21 +269,38 @@
       });
       find(`#${id}-chunk-note`).textContent = text(chunk.forced ? "chunkForced" : "chunkHint");
       const preview = find("[data-chunk-estimate]");
-      // The engine's Auto estimate uses the saved context target, not a draft limit.
-      const capacity = selected === "auto" && dirty ? null : chunk.estimated_contexts?.[selected];
+      // A saved limit from the CLI or API still constrains the preview.
+      const capacity = chunk.estimated_contexts?.[selected];
       const known = Number.isSafeInteger(capacity) && capacity > 0;
-      const conflict = known && draft !== "auto" && draft > capacity;
-      const overflow = known && draft === "auto" && sample?.used >= capacity;
-      preview.hidden = !known || (!dirty && chunkDraft == null);
+      const conflict = known && requested !== "auto" && requested > capacity;
+      const limit = requested === "auto" ? capacity : Math.min(requested, capacity);
+      const overflow = known && sample?.used >= limit;
+      preview.hidden = !known || chunkDraft == null;
       preview.dataset.state = conflict || overflow ? "error" : "estimate";
-      preview.textContent = preview.hidden ? "" : text(conflict ? "chunkConflict" : overflow ? "chunkOverflow" : "chunkEstimate",
-        {size: shortLimit(draft === "auto" ? capacity : Math.min(draft, capacity))});
+      preview.textContent = preview.hidden ? "" : conflict
+        ? text("chunkEstimate", {size: shortLimit(capacity)}) + " < " + text("contextLimit") + " " + shortLimit(requested)
+        : text(overflow ? "chunkOverflow" : "chunkEstimate", {size: shortLimit(limit)});
     }
     function renderLimit(setting, sample, busy) {
-      const visible = setting?.model === model && Number.isSafeInteger(setting.model_limit) &&
+      const valid = setting?.model === model && Number.isSafeInteger(setting.model_limit) &&
         (setting.requested === "auto" || Number.isSafeInteger(setting.requested)) && typeof options.onContext === "function";
-      find("[data-context-controls]").hidden = applyContext.hidden = !visible;
-      if (!visible) { renderChunk(null); return; }
+      // Intel exposes only the batch size. An older worker can still show usage and compact the chat.
+      const chunkOnly = snapshot.kv?.chunkOnly ?? (setting?.chunk != null);
+      const showLimit = valid && !chunkOnly;
+      const showChunk = valid && chunkOnly && setting.chunk?.supported === true && chunkPresets.includes(setting.chunk.requested);
+      const disabled = !valid || busy || pending || reading || !setting.allocated_tokens || setting.pending != null;
+      find("[data-context-controls]").hidden = !showLimit;
+      find("[data-chunk-controls]").hidden = !showChunk;
+      contextRange.disabled = !showLimit || disabled;
+      applyContext.hidden = !showLimit && !showChunk;
+      applyContext.textContent = text("apply");
+      if (!showChunk) { chunkDraft = null; chunkRange.disabled = true; }
+      if (!showLimit) {
+        if (kind === "kv") dirty = false;
+        if (showChunk) renderChunk(setting.chunk, setting.requested, sample, disabled);
+        applyContext.disabled = !showChunk || chunkRange.disabled || chunkDraft == null;
+        return;
+      }
       const {requested, model_limit: max, allocated_tokens: actual} = setting;
       limits = contextPresets.filter(size => size <= max);
       const current = requested === "auto" ? actual : requested;
@@ -308,7 +321,6 @@
       contextRange.hidden = !selected;
       contextRange.value = String(limits.indexOf(selected));
       contextRange.setAttribute("aria-valuetext", label);
-      contextRange.disabled = busy || pending || reading || !actual || setting.pending != null;
       resetContext.textContent = text("contextReset");
       resetContext.disabled = contextRange.disabled || draft === "auto";
       contextTicks.forEach((tick, index) => {
@@ -321,12 +333,10 @@
         tick.setAttribute("aria-pressed", String(size === selected));
       });
       find(`#${id}-context-note`).textContent = text(draft === "auto" && dirty ? "contextRecalculate" : "contextHint");
-      renderChunk(setting.chunk, sample);
       const warning = find("[data-context-warning]");
-      warning.hidden = !sample || !selected || (draft === "auto" && (dirty || chunkDraft != null)) || sample.used < selected;
+      warning.hidden = !sample || !selected || (draft === "auto" && dirty) || sample.used < selected;
       warning.textContent = warning.hidden ? "" : text("contextOverflow");
-      applyContext.disabled = contextRange.disabled || (!dirty && chunkDraft == null);
-      applyContext.textContent = text("apply");
+      applyContext.disabled = contextRange.disabled || !dirty;
     }
     const get = () => {
       const value = options.getSnapshot();
@@ -547,13 +557,14 @@
         return;
       }
       const selected = reset ? kind : action, selectedModel = model, current = ++epoch;
+      const contextChange = chunkDraft != null ? {chunk: chunkDraft} : {maxContext: draft};
       changingContext = selected === "context";
       control = new AbortController(); const signal = control.signal;
       pending = true; stopping = false; failureText = ""; status = null; progressText = ""; render();
       try {
         const callback = {kv: options.onCompact, context: options.onContext, "intel-memory": options.onIntelMemory,
           placement: options.onPlacement}[selected];
-        const values = changingContext ? {...(dirty ? {maxContext: draft} : {}), ...(chunkDraft != null ? {chunk: chunkDraft} : {})}
+        const values = changingContext ? contextChange
           : selected === "intel-memory" ? {gib: draft} : selected === "placement"
           ? (countMode ? {gpuExperts: reset ? null : draft, reserveMiB: reset ? undefined : placementScale?.reserve ?? undefined}
             : {gpuPercent: reset ? null : draft}) : {};

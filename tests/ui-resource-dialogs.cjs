@@ -52,6 +52,7 @@ async function resourcePolicyChecks(){
  ok(ctx.$('context-value').textContent==='0 / 262144'&&ctx.contextUsage(intel.engine).used===7112,'empty chat and engine KV retain their separate counts');
  vm.runInContext('resourcePlacementSettings.set(health.model,{supported:true,gpu_percent:20,gpu_experts:2048,expert_total:10240,count_step:40})',ctx);
  let snapshot=ctx.resourceSnapshot();
+ ok(snapshot.kv.chunkOnly,'Intel hides manual KV sizing even before chunk settings arrive');
  ok(snapshot.placement.fixed&&snapshot.placement.adjustable===false&&snapshot.placement.gpuPct===100&&snapshot.placement.cpuPct===0,'UMA policy overrides stale adjustable managed-endpoint settings');
  ok(snapshot.placement.total===undefined&&snapshot.placement.gpu===undefined&&snapshot.placement.requestedGpuExperts===undefined,'UMA policy never fabricates expert counts or retains a stale target');
  const request={model:ctx.health.model,signal:new AbortController().signal};
@@ -76,6 +77,7 @@ async function resourcePolicyChecks(){
  for(const backend of ['cuda','hip','sycl']){
   ctx.health.backend=backend;
   paint({engine:{backend,memory_model:'discrete',expert_total:10000,expert_slots:3200,kv_used_tokens:0,max_context:32768},hardware_static:{gpu_memory_model:'discrete'},live:{state:'idle'}});
+  ok(ctx.resourceSnapshot().kv.chunkOnly===(backend==='sycl'),'KV controls follow the backend for '+backend);
   ok(!ctx.$('chat-placement').disabled&&ctx.$('chat-placement').attributes['aria-haspopup']==='dialog'&&ctx.$('placement-gpu').textContent==='32%','discrete '+backend+' keeps measured placement and an operable dialog');
   ok(ctx.resourceSnapshot().placement.adjustable===true&&ctx.resourceSnapshot().placement.gpu===3200,'discrete '+backend+' retains managed settings and measured resident counts');
   ok(ctx.$('context-value').textContent==='0 / 32768','empty discrete KV remains a valid zero');
@@ -328,8 +330,10 @@ async function chunkChecks(){
  const ticks=f.find('[data-chunk-ticks]').children;
  const reopen=async()=>{f.api.close();f.api.openKV();await tick();};
  const move=i=>{range.value=String(i);range.emit('input');};
- f.state.kv={used:65536,total:131072,canCompact:true};
+ f.state.kv={used:65536,total:131072,canCompact:true,chunkOnly:true};
  await reopen();
+ ok(f.find('[data-context-controls]').hidden&&context.disabled&&!range.disabled&&!apply.hidden,
+    'Intel exposes the chunk slider without a manual context slider');
  ok(!f.find('[data-chunk-controls]').hidden&&+range.value===0&&value.textContent.startsWith('Auto (')&&
    value.textContent.replace(/\D/g,'')==='2048'&&apply.disabled&&estimate.hidden,
    'auto shows the actual input size without pinning it');
@@ -338,10 +342,11 @@ async function chunkChecks(){
  ticks[0].click();
  ok(apply.disabled&&estimate.hidden,'selecting auto again discards the pending change');
  f.find('[data-context-ticks]').children[3].click();
- ok(estimate.hidden&&!apply.disabled,'changing the context target invalidates the old auto estimate');
  f.find('[data-reset-context]').click();
+ context.emit('input');apply.click();
+ ok(estimate.hidden&&apply.disabled&&!writes.length,'hidden context controls cannot trigger an Intel reload');
  move(3);f.api.refresh();
- ok(!estimate.hidden&&estimate.textContent.includes('48K')&&estimate.dataset.state==='error'&&f.find('[data-context-warning]').hidden&&
+ ok(!estimate.hidden&&estimate.textContent.includes('48K')&&estimate.dataset.state==='error'&&
     f.find('[data-percent]').textContent==='50%','a smaller chunk capacity warns without changing live usage');
  f.state.busy=true;f.api.refresh();apply.click();
  ok(range.disabled&&ticks.every(t=>t.disabled)&&!writes.length,'busy models block input changes');
@@ -350,17 +355,29 @@ async function chunkChecks(){
    'one reload adjusts only the chunk, even below 64K');
  complete();await tick();await reopen();
  ok(+range.value===3&&apply.disabled&&estimate.hidden,'the saved chunk is selected when reopening the dialog');
- f.find('[data-context-ticks]').children[3].click();
- ok(estimate.dataset.state==='error'&&estimate.textContent.includes('48K')&&!apply.disabled,
-    'a fixed limit above the estimate warns and can still be attempted');
+ setting.requested=98304;setting.allocated_tokens=98304;
+ setting.chunk={...setting.chunk,requested:1024,actual:1024};await reopen();move(3);
+ ok(estimate.dataset.state==='error'&&estimate.textContent.includes('48K')&&estimate.textContent.includes('96K')&&
+    f.find('[data-context-controls]').hidden,'a fixed API limit is respected when previewing a smaller capacity');
+ ticks[2].click();
+ ok(estimate.dataset.state==='estimate'&&estimate.textContent.includes('96K'),'a smaller fixed API limit caps the preview');
+ apply.click();
+ ok(writes.length===2&&writes[1].chunk===2048&&!('maxContext' in writes[1]),'changing the chunk preserves the API context preference');
+ complete();await tick();
  ticks[1].click();apply.click();
- ok(writes.length===2&&writes[1].chunk===1024&&writes[1].maxContext===196608,'context and chunk apply in one reload');
+ ok(writes.length===3&&writes[2].chunk===1024&&!('maxContext' in writes[2]),'the 1024 preset changes only the chunk');
  complete();await tick();delete setting.chunk.estimated_contexts.auto;ticks[0].click();
  ok(estimate.hidden&&!apply.disabled,'auto can be restored without inventing a capacity');
  setting.chunk={...setting.chunk,requested:4096,actual:1024,forced:true};await reopen();
- ok(range.disabled&&+range.value===1&&!context.disabled&&apply.disabled,'a paused image encoder forces 1024 without changing the saved preference');
+ ok(range.disabled&&+range.value===1&&context.disabled&&apply.disabled,'a paused image encoder forces 1024 without changing the saved preference');
  setting.chunk={...setting.chunk,supported:false};await reopen();
- ok(f.find('[data-chunk-controls]').hidden&&!context.disabled,'unsupported engines retain the context slider alone');
+ ok(f.find('[data-chunk-controls]').hidden&&apply.hidden&&context.disabled,'unsupported Intel engines cannot edit the context limit');
+ delete setting.chunk;await reopen();
+ ok(f.find('[data-context-controls]').hidden&&apply.hidden&&!f.find('[data-action]').disabled,
+   'older Intel engines still show usage and allow compaction without any size slider');
+ f.state.kv.chunkOnly=false;await reopen();
+ ok(!f.find('[data-context-controls]').hidden&&!context.disabled&&f.find('[data-chunk-controls]').hidden,
+   'switching back to a non-Intel backend restores manual context controls');
  f.api.destroy();
 }
 async function main(){

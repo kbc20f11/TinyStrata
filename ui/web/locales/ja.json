@@ -605,7 +605,6 @@
   "resources.chunkHint": "増やすと長文を速く読み込める場合がありますが、会話に使えるメモリが減ります。",
   "resources.chunkForced": "画像用のメモリが足りないため、1,024トークンに固定しています。",
   "resources.chunkEstimate": "変更後のコンテキスト上限の目安　{size}",
-  "resources.chunkConflict": "確保できるのは約{size}です。コンテキスト上限か、一度に読み込む量を減らしてください。",
   "resources.chunkOverflow": "変更後の上限は約{size}です。今の会話が収まらないため、次の送信時に圧縮が必要になる場合があります。",
   "resources.chunkSaved": "読み込み設定を変更しました。",
   "resources.used": "使用中",

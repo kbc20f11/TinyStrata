@@ -101,7 +101,7 @@ function resourceSnapshot() {
   const fixed = fixedExpertPlacement(lastMetrics), placement = expertPlacement(engine);
   const configured = resourcePlacementSettings.get(health.model);
   return {model: health.model, busy: modelOperationBusy(),
-    kv: {...chatContextCount?.sample, counting: !!chatContextCount?.controller,
+    kv: {...chatContextCount?.sample, counting: !!chatContextCount?.controller, chunkOnly: intelMemoryPlacement(lastMetrics),
       canCompact: chatContextCount?.sample?.canCompact ?? StrataContextCompaction.canCompact(messages, {checkpoint: chat?.compaction})},
     intelMemory: resourceIntelMemory?.model === health.model ? resourceIntelMemory : null,
     placement: fixed ? {...fixed, reason: fixedExpertPlacementHint()} : {...placementPreferences(configured),
