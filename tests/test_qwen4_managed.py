@@ -186,6 +186,20 @@ class Qwen4RuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "auto, int8, fp16"):
             configure_backend(cfg, "hip", explicit_kv="fp8")
 
+    def test_native_dense_arena_requires_an_explicit_opt_in(self):
+        flag = "STRATA_NATIVE_DENSE_ARENA"
+        with patch.dict(os.environ, {}, clear=True):
+            for backend in ("cuda", "hip"):
+                for depth in (0, 1, 2, 3):
+                    cfg = {**self.config(), "backend": backend, "model_source": "managed"}
+                    cfg["args"] += ["--mtp", str(depth)]
+                    with self.subTest(backend=backend, depth=depth):
+                        self.assertNotIn(flag, child_env(cfg))
+                        if backend == "cuda":
+                            for value in ("0", "1"):
+                                self.assertEqual(child_env({**cfg, "env": {flag: value}})[flag], value)
+                            self.assertNotIn(flag, child_env(cfg))
+
     def test_windows_hip_managed_int8_uses_the_rdna4_prefill_defaults(self):
         flags = ("STRATA_HIP_WMMA", "STRATA_PF_BATCH_RELEASE")
         cfg = {**self.config(), "backend": "hip", "model_source": "managed"}
