@@ -94,6 +94,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX PRO 4000 Blackwell SFFでのQwen4測定結果](results/qwen4-rtx-pro-4000-blackwell-sff-20261204.md)
 
+[RTX 3060 12GB の全 7 モデルの v3 測定と長文・画像の確認（2026-12-20）](results/rtx-3060-12gb-v3-20261220.md)
+
 [RTX 3060 12GBでのQwen4入力処理のv3結果と新旧比較](results/qwen4-rtx3060-12gb-20261204.md#2026-12-13-cuda-int8-qsa)
 
 [RTX 3060 12GBでのQwen4とQwen3.6の測定結果](results/qwen4-rtx3060-12gb-20261204.md)
@@ -104,12 +106,26 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [BlackwellでのQwen4 MTP候補数別の比較](results/qwen4-mtp-rtx-pro-4000-blackwell-20261204.md)
 
-通常のインストーラー／API で測定するモデルを先にダウンロードし、普段の TinyStrata API を終了します。64 ビット PowerShell で実行してください。
+測定するモデルを先にダウンロードし、普段の TinyStrata と API を終了します。次の例は、ソースからインストールした環境で 64 ビット PowerShell を使う場合です。
 
 ```powershell
 $python = "$env:LOCALAPPDATA\TinyStrata-work\runtime\.venv\Scripts\python.exe"
 & $python "$env:LOCALAPPDATA\TinyStrata\benchmark\run.py" --model all
 ```
+
+CUDA・HIP の v3 では `--model all` の対象は Qwen3.6、Gemma、LFM、Clover、Tiel の 5 モデルです。**7 モデルすべてを測るには Qwen4 と Inkling も個別に指定します。**
+
+Windows の UI 版 EXE から導入した場合、ベンチマーク用のソースを別途取得します。以下は既定のインストール先を使う例です。ソースのルートで、`requirements.txt` と `cmake/qwen4-requirements.txt` の依存関係を入れた Python 環境から実行します。インストール先を変更した場合は `$configDir` を実際の設定フォルダーに合わせてください。
+
+```powershell
+$configDir = "$env:LOCALAPPDATA\TinyStrata\TinyStrata\TinyStrata-work\runtime\.tinystrata"
+foreach ($model in 'all', 'qwen4', 'inkling') {
+    & python .\benchmark\run.py --config-dir $configDir --protocol v3 --model $model
+    if ($LASTEXITCODE -ne 0) { throw "測定に失敗しました ($model)" }
+}
+```
+
+各結果の `result.json` で `complete` が `true` になり、合計 7 モデルで各 4 回の起動・終了が記録されたことを確認します。Inkling は v3 拡張として記録されます。
 
 ソースを取得したフォルダーでは、スクリプトのパスを `.\benchmark\run.py` に置き換えます。個別に測る場合は `--model qwen`、`--model gemma`、`--model lfm`、`--model clover`、`--model tiel` を使います。Clover の設定ファイルは `config-clover.json` です。既存のモデルと設定ファイルを使って計測専用 API を起動し、保存済みの設定は書き換えません。結果は `%LOCALAPPDATA%\TinyStrata-work\benchmarks\` に保存します。生成したログや結果は Git に含めません。
 
