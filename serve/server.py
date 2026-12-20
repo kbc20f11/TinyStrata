@@ -39,6 +39,7 @@ import select
 import signal
 import socket
 import socketserver
+import stat
 import struct
 import shutil
 import subprocess
@@ -46,6 +47,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from http.client import HTTPException
@@ -2653,6 +2655,12 @@ class StrataEngine:
 
 
 IMAGE_URL_MAX = 32 << 20        # Maximum image URL response body read into memory.
+OMITTED_HISTORY_IMAGE = "[過去の画像は読み取れなかったため省略しました]"
+OMITTED_HISTORY_HEADER = "X-TinyStrata-Omitted-History-Images"
+
+
+class UnreadableImage(ValueError):
+    """A missing or undecodable picture. Policy, resource and encoder failures must still fail the request."""
 
 
 def network_path(path: str) -> bool:
@@ -2937,7 +2945,7 @@ class Vision:
         return self.proc is not None and not self.stopped and self.proc.poll() is None
 
     @staticmethod
-    def inline_dimensions(source: str | bytes) -> tuple[int, int] | None:
+    def inline_dimensions(source: str | bytes, *, check_size=True) -> tuple[int, int] | None:
         """Read inline image headers only; never fetch, open a path or decode pixels."""
         try:
             if isinstance(source, bytes):
@@ -2992,8 +3000,8 @@ class Vision:
                     return None
             else:
                 return None
-            if (type(width) is not int or type(height) is not int or
-                    not 0 < width <= 65536 or not 0 < height <= 65536):
+            if (type(width) is not int or type(height) is not int or min(width, height) <= 0 or
+                    (check_size and max(width, height) > 65536)):
                 return None
             return width, height
         except Exception:  # an unreadable or unsupported header retains the cap
@@ -3083,7 +3091,7 @@ class Vision:
             try:
                 return base64.b64decode(source.split(",", 1)[1])
             except (IndexError, ValueError) as e:                # no comma, or not base64
-                raise ValueError(f"the image's data: URL could not be read ({e})") from None
+                raise UnreadableImage(f"the image's data: URL could not be read ({e})") from None
         if source.startswith(("http://", "https://")):
             return Vision.download(source)
         path = source[7:] if source.startswith("file://") else source
@@ -3093,9 +3101,13 @@ class Vision:
         if network_path(path) or host and not re.fullmatch(r"[A-Za-z]:|localhost", host, re.IGNORECASE):
             raise ValueError("an image file must be on this computer: network paths (\\\\host\\share, //host/share, "
                              "file://host/...) are not read")
-        if path and os.path.isfile(path):
+        if path and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]+://", path):
             try:
-                return Path(path).read_bytes()
+                file = Path(path)
+                if stat.S_ISREG(file.stat().st_mode):
+                    return file.read_bytes()
+            except FileNotFoundError:
+                raise UnreadableImage("the image file is missing") from None
             except OSError as e:
                 raise ValueError(f"the image could not be read from {path} ({e})") from None
         raise ValueError("an image must be a data: URL, an http(s) URL or a local file path")
@@ -3112,6 +3124,8 @@ class Vision:
                     raise ValueError(too_big)
                 data = r.read(IMAGE_URL_MAX + 1)
         except (OSError, HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code in (404, 410):
+                raise UnreadableImage(f"the image URL could not be read: {e}") from None
             raise ValueError(f"the image URL could not be read: {e}") from None
         if len(data) > IMAGE_URL_MAX:
             raise ValueError(too_big)
@@ -3133,6 +3147,8 @@ class Vision:
     def normalize(data: bytes) -> bytes:
         """The formats strata-vision's decoder (stb_image) reads pass through; anything else is converted to PNG.
         A JPEG with an EXIF Orientation other than 1 is turned upright first (needs Pillow)."""
+        if not data:
+            raise UnreadableImage("the image is empty")
         jpeg = data[:3] == b"\xff\xd8\xff"
         if (jpeg and not Vision._exif_rotated(data)) or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:2] == b"BM" or \
                 data[:6] in (b"GIF87a", b"GIF89a"):
@@ -3141,13 +3157,15 @@ class Vision:
             import io
             from PIL import Image
         except ImportError:
-            raise ValueError("this image format needs Pillow (python -m pip install pillow); JPEG, PNG, BMP and "
-                             "GIF work without it") from None
+            raise UnreadableImage("this image format needs Pillow (python -m pip install pillow); JPEG, PNG, BMP and "
+                                  "GIF work without it") from None
         try:
             im = Image.open(io.BytesIO(data))
             im.load()
             from PIL import ImageOps
             im = ImageOps.exif_transpose(im)             # the camera's orientation tag, applied (#1229)
+        except (OSError, SyntaxError) as e:
+            raise UnreadableImage(f"the image could not be read ({e})") from None
         except Exception as e:
             raise ValueError(f"the image could not be read ({e})") from None
         if im.mode in ("RGBA", "LA", "P") and "transparency" in im.info or im.mode in ("RGBA", "LA"):
@@ -3232,6 +3250,8 @@ class Vision:
                 except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
                     self.stopped = True                   # alive() is False, so the next request starts it again
                     raise ValueError(str(e)) from None
+                if line.startswith("ERR cannot read the image "):
+                    raise UnreadableImage("the image could not be read")
                 if not line.startswith("OK"):
                     raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                          "the vision encoder stopped"))
@@ -4058,9 +4078,13 @@ class Service:
 
     @staticmethod
     def inkling_image_rows(data: bytes) -> int:
-        dimensions = Vision.inline_dimensions(data)
+        dimensions = Vision.inline_dimensions(data, check_size=False)
         if dimensions is None:
-            raise ValueError("the image could not be read or exceeds the image size limit")
+            if len(data) > IMAGE_URL_MAX:
+                raise ValueError("the image exceeds the image size limit")
+            raise UnreadableImage("the image could not be read")
+        if max(dimensions) > 65536:
+            raise ValueError("the image exceeds the image size limit")
         return inkling_vision.tile_count(*dimensions)
 
     def vision_off_reason(self) -> str:
@@ -4851,6 +4875,68 @@ class Service:
                     content[n] = {"type": "text", "text": f"[image omitted: {why}]"}
         return fetched
 
+    def _read_prompt_images(self, messages, images, fetched, native, vision_files, cancel):
+        """Prepare each image once. Replace an unreadable *earlier* user image only in this prompt's copy."""
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        # A client can split one turn across multiple user messages, including late developer instructions.
+        # Only an assistant reply followed by a new question makes an earlier image historical.
+        answered = max((i for i, m in enumerate(messages)
+                        if i < last_user and m.get("role") == "assistant" and not m.get("tool_calls")), default=-1)
+        positions = ((i, j) for i, m in enumerate(messages) if i < answered and isinstance(m.get("content"), list)
+                     for j, part in enumerate(m["content"]) if part.get("type") == "image")
+        older = {n: (i, j) for n, (i, j) in enumerate(positions)
+                 if messages[i].get("role") == "user"}
+
+        def omit(n, error):
+            if cancel is not None and cancel.is_set():
+                raise ClientGone()
+            if n not in older:
+                raise error
+            i, j = older[n]
+            messages[i]["content"][j] = {"type": "text", "text": OMITTED_HISTORY_IMAGE}
+            self.embeddings.omitted_history_images += 1
+
+        prepared, pending = [], []
+        # Fetch outside the FIFO. A slow server must not hold the engine's turn.
+        for n, source in enumerate(images):
+            if cancel is not None and cancel.is_set():
+                raise ClientGone()
+            try:
+                if native:
+                    data = fetched[source] if source in fetched else Vision.normalize(Vision.load(source))
+                    prepared.append((data, self.inkling_image_rows(data)))
+                else:
+                    if source in fetched:
+                        source = fetched[source]
+                    elif source.startswith(("http://", "https://")):
+                        source = Vision.download(source)
+                    pending.append((n, source))
+            except UnreadableImage as error:
+                omit(n, error)
+        if not pending:
+            return prepared
+
+        def encode(sources):
+            if hasattr(self.vision, "retain_encoded"):
+                return vision_files.enter_context(self.vision.retain_encoded(sources, cancel))
+            if hasattr(self.vision, "encode_all"):
+                return self.vision.encode_all(sources, cancel)
+            return [self.vision.encode(src) for src in sources]
+
+        # Keep the encoder in one FIFO turn. Cache pins outlive the turn, through the final copy.
+        # Isolate historical pictures so a failed decode never forces a successful picture to be encoded again.
+        with self._turn(cancel):
+            if not older:
+                return encode([src for _, src in pending])
+            for n, src in pending:
+                if cancel is not None and cancel.is_set():
+                    raise ClientGone()
+                try:
+                    prepared.extend(encode([src]))
+                except UnreadableImage as error:
+                    omit(n, error)
+        return prepared
+
     def speculation_request_settings(self, req: dict | None = None) -> dict | None:
         """Validate inherited and explicit target-verified controls before request admission."""
         options = config.speculation_request_options(req)
@@ -5015,38 +5101,49 @@ class Service:
         self.embeddings.clover_limit_flexible = False
         # A paused encoder must reject tool results too, before any download
         # or the usual replacement of unreadable tool images with a note.
-        if self.vision_paused_reason and images_of(messages):
-            raise ValueError(self.vision_off_reason())
-        fetched = self._note_unreadable_tool_images(messages, cancel)
-        ids = self.encode_prompt(messages, tools, kwargs)
-        if force and kwargs.get("enable_thinking") is False:
-            ids = ids + self.tok.encode(force, parse_special=True)
+        images = images_of(messages)
+        if images:
+            if self.vision_paused_reason:
+                raise ValueError(self.vision_off_reason())
+            # Notes are specific to this request. A subsequent turn may be able to read the original image again.
+            messages = [dict(m, content=list(m["content"])) if isinstance(m.get("content"), list) else m
+                        for m in messages]
+            fetched = self._note_unreadable_tool_images(messages, cancel)
+            images = images_of(messages)  # a tool image may now be a note
+
+        def render():
+            ids = self.encode_prompt(messages, tools, kwargs)
+            if force and kwargs.get("enable_thinking") is False:
+                ids = ids + self.tok.encode(force, parse_special=True)
+            return ids
+        ids = render()
         self.embeddings.path = None
         self.embeddings.keys = None
         self.embeddings.pad = None
         self.embeddings.turn_at = None
-        images = images_of(messages)
         native_images = bool(images) and self.inkling_vision_available()
         inkling_images = []
         image_extra_tokens = 0
-        turn_at = (self.prompt_turn_at(messages, tools, kwargs, ids)
-                   if self.call_format != "inkling2" and (req or {}).get("strata_checkpoint") is not False else None)
         with contextlib.ExitStack() as vision_files:
+            if images:
+                if not self.vision_available():
+                    raise ValueError(self.vision_off_reason())
+                encoded = self._read_prompt_images(messages, images, fetched, native_images, vision_files, cancel)
+                if self.embeddings.omitted_history_images:
+                    images = images_of(messages)
+                    ids = render()
+            turn_at = (self.prompt_turn_at(messages, tools, kwargs, ids)
+                       if self.call_format != "inkling2" and (req or {}).get("strata_checkpoint") is not False else None)
             if not images:
                 self.embeddings.turn_at = turn_at
-            if native_images:
+                native_images = False
+            elif native_images:
                 pad = self.engine.info.get("image_pad")
                 if type(pad) is not int or ids.count(pad) != len(images):
                     raise ValueError("the prompt and its images do not match")
-                for source in images:
-                    if cancel is not None and cancel.is_set():
-                        raise ClientGone()
-                    data = fetched[source] if source in fetched else Vision.normalize(Vision.load(source))
-                    image_extra_tokens += self.inkling_image_rows(data) - 1
-                    inkling_images.append(data)
-            elif images:
-                if not self.vision_available():
-                    raise ValueError(self.vision_off_reason())
+                inkling_images = [data for data, _ in encoded]
+                image_extra_tokens = sum(rows - 1 for _, rows in encoded)
+            else:
                 gemma = self.call_format == "gemma"
                 mark = "<|image|>" if gemma else IMAGE_PAD
                 def one(text):
@@ -5057,24 +5154,6 @@ class Service:
                 pad = one(mark)
                 start = None if gemma else one(VISION_START)
                 begin, end = ([one("<|image>")], [one("<image|>")]) if gemma else ([], [])
-                # An image URL is downloaded first, outside the FIFO: under it, a slow server held every other request
-                # for as long as urlopen waited.
-                def fetch(src):
-                    if cancel is not None and cancel.is_set():
-                        raise ClientGone()
-                    return fetched[src] if src in fetched else Vision.download(src) \
-                        if src.startswith(("http://", "https://")) else src
-                images = [fetch(src) for src in images]
-                # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
-                # run on the GPU at the same time - an encode during a running request left that request stuck at
-                # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
-                # same FIFO as the requests.
-                with self._turn(cancel):
-                    if hasattr(self.vision, "retain_encoded"):
-                        encoded = vision_files.enter_context(self.vision.retain_encoded(images, cancel))
-                    else:
-                        encoded = (self.vision.encode_all(images, cancel) if hasattr(self.vision, "encode_all")
-                                   else [self.vision.encode(src) for src in images])
                 # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
                 # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
                 # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
@@ -5220,6 +5299,7 @@ class Service:
         """Delete the combined image file prepare() wrote when no run() took it over (a run deletes its own as it
         ends): a request can end before its answer starts - its client gone, anything raised after prepare() - and
         then nothing else would.  The handler calls this when a request is done."""
+        self.embeddings.omitted_history_images = 0
         path, self.embeddings.path = getattr(self.embeddings, "path", None), None
         if path is not None:
             Path(path).unlink(missing_ok=True)
@@ -6378,6 +6458,9 @@ def make_handler(svc: Service):
         def send_response(self, code, message=None):
             self.answer_started = True                 # a malformed-request answer can only replace one not yet begun
             super().send_response(code, message)
+            self.omitted_images = code == 200 and getattr(getattr(svc, "embeddings", None), "omitted_history_images", 0)
+            if self.omitted_images:
+                self.send_header(OMITTED_HISTORY_HEADER, str(self.omitted_images))
 
         def _chunked(self) -> bool:
             """#893: a body sent as Transfer-Encoding: chunked (a relay or proxy that does not buffer it).  By RFC 9112
@@ -6562,6 +6645,8 @@ def make_handler(svc: Service):
                 return
             self.send_header("Access-Control-Allow-Origin", allow)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            if self.omitted_images:
+                self.send_header("Access-Control-Expose-Headers", OMITTED_HISTORY_HEADER)
             # the headers the preflight asks for (SDKs add their own; "*" does not cover Authorization)
             asked = self.headers.get("Access-Control-Request-Headers")
             self.send_header("Access-Control-Allow-Headers",

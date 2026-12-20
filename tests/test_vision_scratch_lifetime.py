@@ -4,7 +4,10 @@ The pipe-driven child substitutes image computation; the protocol, filesystem,
 Windows handles, retries and cache publication use the production Vision code.
 """
 import base64
+import copy
 import hashlib
+import http.client
+import json
 import os
 from pathlib import Path
 import struct
@@ -58,7 +61,11 @@ for command in sys.stdin:
         if handle == ctypes.c_void_p(-1).value: raise ctypes.WinError(ctypes.get_last_error())
         handles.append(handle)
     count += 1
-    if 'error' in mode and count == 1:
+    if mode == 'history' and data.endswith(b'corrupt'):
+        print('ERR cannot read the image ' + source.name, flush=True)
+    elif mode == 'history' and data.endswith(b'limit'):
+        print('ERR image needs 5000 tokens; vision capacity is 4096', flush=True)
+    elif 'error' in mode and count == 1:
         output.write_bytes(b'incomplete')
         print('ERR unsupported image', flush=True)
     elif mode == 'bad-count':
@@ -225,6 +232,198 @@ class VisionScratchLifetime(unittest.TestCase):
                    for data in pictures]
         service.prepare([{'role': 'user', 'content': content}], None, {'enable_thinking': False}, max_new=32)
         return service.embeddings.path.read_bytes()
+
+    @staticmethod
+    def history(*sources):
+        return [{'role': 'user', 'content': [{'type': 'text', 'text': '資料の図を読んで'}] +
+                 [{'type': 'image', 'source': src} for src in sources]},
+                {'role': 'assistant', 'content': '先月の表です。'},
+                {'role': 'user', 'content': '今月分は？'}]
+
+    def test_history_preserves_other_images_order_pins_and_originals(self):
+        worker = self.worker('history')
+        worker.CACHE_LIMIT = 1
+        service = self.service(worker)
+        self.addCleanup(service.drop_embeddings)
+        inputs = [picture(1), picture(2) + b'corrupt', picture(3)]
+        urls = {f'https://example.invalid/{i}': data for i, data in enumerate(inputs)}
+        messages = self.history(*urls, 'data:image/png;base64,x')
+        messages[-1]['content'] = [{'type': 'text', 'text': '今月分は？'},
+                                    {'type': 'image', 'source': 'data:image/png;base64,' +
+                                     base64.b64encode(picture(4)).decode()}]
+        original = copy.deepcopy(messages)
+        with mock.patch.object(api.Vision, 'download', side_effect=urls.__getitem__) as get:
+            ids, _, _ = service.prepare(messages, None, {}, 32)
+        self.assertEqual([c.args[0] for c in get.call_args_list], list(urls))
+        self.assertEqual(len(self.attempts()), 4)  # failed decode once, three successes once each
+        self.assertEqual(service.embeddings.path.read_bytes(), b''.join(
+            b'SVE-fixture:' + hashlib.sha256(picture(i)).digest() for i in (1, 3, 4)))
+        self.assertEqual(worker._cache_pins, {})
+        self.assertEqual(messages, original)
+        self.assertEqual(service.embeddings.omitted_history_images, 2)
+        prompt = service.tok.decode(ids)
+        self.assertEqual(prompt.count(api.OMITTED_HISTORY_IMAGE), 2)
+        self.assertIn('先月の表です。', prompt)
+        self.assertIn('今月分は？', prompt)
+        self.assertNotIn('example.invalid', prompt)
+        self.assertNotIn('corrupt', prompt)
+        self.assertGreater(service.embeddings.turn_at, 0)
+
+    def test_deleted_file_recovers_and_later_uses_repaired_original(self):
+        service = self.service(self.worker())
+        self.addCleanup(service.drop_embeddings)
+        path = self.directory / '資料.png'
+        messages = self.history(str(path))
+        original = copy.deepcopy(messages)
+        ids, _, _ = service.prepare(messages, None, {}, 32)
+        self.assertIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(ids))
+        self.assertIsNone(service.embeddings.path)
+        self.assertEqual(messages, original)
+        path.write_bytes(picture(1))
+        with mock.patch.object(service, 'encode_prompt', wraps=service.encode_prompt) as render:
+            ids, _, _ = service.prepare(messages, None, {}, 32)
+        self.assertEqual(render.call_count, 1)
+        self.assertEqual(service.embeddings.omitted_history_images, 0)
+        self.assertNotIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(ids))
+        self.assertTrue(service.embeddings.path.is_file())
+        self.assertEqual(len(self.attempts()), 1)
+        self.assertEqual(messages, original)
+
+    def test_limits_encoder_and_network_failures_are_not_omissions(self):
+        worker = self.worker('history')
+        service = self.service(worker)
+        url = 'https://example.invalid/unavailable'
+        for code in (404, 410, 403, 500):
+            error = api.urllib.error.HTTPError(url, code, 'test', {}, None)
+            with self.subTest(code=code), mock.patch.object(api.urllib.request, 'urlopen', side_effect=error):
+                if code in (404, 410):
+                    ids, _, _ = service.prepare(self.history(url), None, {}, 32)
+                    self.assertIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(ids))
+                    with self.assertRaises(ValueError):
+                        service.prepare(self.history(url)[:1], None, {}, 32)
+                else:
+                    with self.assertRaisesRegex(ValueError, str(code)):
+                        service.prepare(self.history(url), None, {}, 32)
+        with mock.patch.object(api.urllib.request, 'urlopen') as open_url:
+            open_url.return_value.__enter__.return_value.headers = {'Content-Length': str(api.IMAGE_URL_MAX + 1)}
+            with self.assertRaisesRegex(ValueError, 'over'):
+                service.prepare(self.history(url), None, {}, 32)
+            open_url.side_effect = TimeoutError('timeout')
+            with self.assertRaisesRegex(ValueError, 'timeout'):
+                service.prepare(self.history(url), None, {}, 32)
+        with self.assertRaisesRegex(ValueError, 'network paths'):
+            service.prepare(self.history('file://host/share/missing.png'), None, {}, 32)
+        with mock.patch.object(Path, 'stat', side_effect=PermissionError('access refused')):
+            with self.assertRaisesRegex(ValueError, 'access refused'):
+                service.prepare(self.history('private.png'), None, {}, 32)
+        source = 'data:image/png;base64,' + base64.b64encode(picture(1) + b'limit').decode()
+        with self.assertRaisesRegex(ValueError, 'vision capacity'):
+            service.prepare(self.history(source), None, {}, 32)
+        with mock.patch.object(worker, 'encode', side_effect=ValueError('the vision encoder failed')):
+            with self.assertRaisesRegex(ValueError, 'encoder failed'):
+                service.prepare(self.history(source), None, {}, 32)
+        self.assertFalse(worker._cache_pins)
+        service.engine.max_context = 20
+        with self.assertRaisesRegex(ValueError, 'context window'):
+            service.prepare(self.history('data:image/png;base64,x'), None, {}, 32)
+
+    def test_current_image_and_cancellation_still_fail_with_bad_history(self):
+        worker = self.worker('history')
+        service = self.service(worker)
+        src = 'data:image/png;base64,' + base64.b64encode(picture(2) + b'corrupt').decode()
+        messages = self.history(src)
+        messages[-1] = copy.deepcopy(messages[0])
+        with self.assertRaisesRegex(ValueError, 'could not be read'):
+            service.prepare(messages, None, {}, 32)
+        cancel = threading.Event()
+        def disconnect(*args):
+            cancel.set()
+            raise api.UnreadableImage('unreadable')
+        with mock.patch.object(api.Vision, 'download', side_effect=disconnect) as download:
+            with self.assertRaises(api.ClientGone):
+                service.prepare(self.history('https://example.invalid/a', 'https://example.invalid/b'),
+                                None, {}, 32, cancel=cancel)
+        self.assertEqual(download.call_count, 1)
+        self.assertFalse(worker._cache_pins)
+
+    def test_inkling_header_failure_is_recoverable_but_size_limit_is_not(self):
+        service = self.service(None)
+        service.engine.info = {'image_pad': service.tok.encode(api.IMAGE_PAD, parse_special=True)[0]}
+        with mock.patch.object(service, 'inkling_vision_available', return_value=True):
+            for raw, oversized in [(b'\x89PNG\r\n\x1a\n', False),
+                                   (picture(1)[:16] + struct.pack('>I', 65537) + picture(1)[20:], True)]:
+                source = 'data:image/png;base64,' + base64.b64encode(raw).decode()
+                if oversized:
+                    with self.assertRaisesRegex(ValueError, 'size limit'):
+                        service.prepare(self.history(source), None, {}, 32)
+                else:
+                    ids, _, _ = service.prepare(self.history(source), None, {}, 32)
+                    self.assertIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(ids))
+                    self.assertEqual(service.embeddings.inkling_extra_tokens, 0)
+                    self.assertIsNone(service.embeddings.inkling_paths)
+
+    def test_omission_header_on_success_only_across_http_apis(self):
+        service = self.service(self.worker())
+        service.cors_origins = ['https://client.invalid']
+        server = api.Server(('127.0.0.1', 0), api.make_handler(service))
+        thread = threading.Thread(target=server.serve_forever, args=(.01,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+
+        def request(path, body, expected, omitted=None):
+            conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                conn.request('POST', path, json.dumps({'model': service.model, **body}),
+                             {'Content-Type': 'application/json', 'Origin': 'https://client.invalid'})
+                response = conn.getresponse()
+                data = response.read()
+                self.assertEqual(response.status, expected, data[:500])
+                self.assertEqual(response.getheader('X-TinyStrata-Omitted-History-Images'), omitted)
+                self.assertEqual(response.getheader('Access-Control-Expose-Headers'),
+                                 'X-TinyStrata-Omitted-History-Images' if omitted else None)
+                self.assertNotIn(api.OMITTED_HISTORY_IMAGE.encode(), data)
+                return data
+            finally:
+                conn.close()
+
+        invalid = 'data:image/png;base64,x'
+        for path, key, part in [
+            ('/v1/chat/completions', 'messages', {'type': 'image_url', 'image_url': {'url': invalid}}),
+            ('/v1/messages', 'messages', {'type': 'image', 'source': {
+                'type': 'base64', 'media_type': 'image/png', 'data': 'x'}}),
+            ('/v1/responses', 'input', {'type': 'input_image', 'image_url': invalid}),
+        ]:
+            messages = self.history()
+            messages[0]['content'] = [part]
+            for stream in (True, False):
+                with self.subTest(path=path, stream=stream):
+                    body = {'stream': stream}
+                    if path == '/v1/messages':
+                        body['max_tokens'] = 32
+                    elif path == '/v1/chat/completions':
+                        body['reasoning_effort'] = 'none'
+                    data = request(path, {key: messages, **body}, 200, '1')
+                    self.assertIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(service.engine.last_prompt))
+                    if stream:
+                        self.assertIn(b'data: ', data)
+                    elif path == '/v1/chat/completions':
+                        self.assertEqual(json.loads(data)['choices'][0]['message']['content'], 'ok')
+                    request(path, {key: messages[:1], **body}, 400)
+                    # Separate messages can contain one question. No assistant has answered the image yet.
+                    request(path, {key: [messages[0], messages[2]], **body}, 400)
+                    if path == '/v1/chat/completions':
+                        developer = {'role': 'developer', 'content': '簡潔に回答すること。'}
+                        request(path, {key: [messages[0], developer], **body}, 400)
+                        call = {'role': 'assistant', 'content': '', 'tool_calls': [
+                            {'type': 'function', 'id': 'lookup1', 'function': {'name': 'lookup', 'arguments': '{}'}}]}
+                        result = {'role': 'tool', 'tool_call_id': 'lookup1', 'content': 'found'}
+                        request(path, {key: [messages[0], call, result, developer], **body}, 400)
+                    request(path, {key: [*messages[:2], messages[0], messages[2]], **body}, 400)
+                    request(path, {key: messages[2:], **body}, 200)
+        local = {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'private.png'}}]}
+        request('/v1/chat/completions', {'messages': [local, *messages[1:]]}, 400)
 
     def test_parallel_requests_can_copy_under_cache_pressure(self):
         worker = self.worker(protocol='enc-tabs')
