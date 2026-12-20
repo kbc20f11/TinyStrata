@@ -27,7 +27,7 @@ import json
 import time
 import uuid
 
-from serve.frontend import Event, _late_system_to_user, _parts_of, effort_kwargs, tool_choice_of
+from serve.frontend import Event, _late_system_to_user, _parts_of, check_tool_schema, effort_kwargs, tool_choice_of
 
 ENCRYPTED_PREFIX = "strata.r1:"                   # our own reasoning replay strings; others' are ignored
 HOSTED_TOOLS = ("web_search", "web_search_preview", "file_search", "computer_use_preview", "computer_use",
@@ -256,6 +256,10 @@ def request_tools(req: dict):
         if ns_description:
             description = ns_description + ("\n\n" + description if description else "")
         if kind == "function":
+            try:
+                check_tool_schema(tool.get("parameters"), param + ".parameters")
+            except ValueError as exc:
+                raise ResponsesError(str(exc), param + ".parameters") from None
             params = tool.get("parameters") or {"type": "object", "properties": {}}
         else:                                        # custom: free-form text, maybe in a grammar the model reads
             fmt = tool.get("format") or {}

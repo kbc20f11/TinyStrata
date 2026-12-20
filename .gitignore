@@ -69,6 +69,7 @@
 !/tests/native-desktop-worker.cpp
 !/tests/test_model_download_ranges.py
 !/tests/test_fit_max_tokens.py
+!/tests/test_tool_schema.py
 !/tests/test_thinking_budget_reserve.py
 !/tests/test_parser_think_end_quotes.py
 !/tests/test_reasoning_boundary.py

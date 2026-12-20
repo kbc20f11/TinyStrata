@@ -550,6 +550,20 @@ def _stable_tool_order(tools: list[dict], name_of) -> list[dict]:
     return sorted(tools, key=lambda t: pos[name_of(t)])
 
 
+def check_tool_schema(schema, field: str) -> None:
+    """Check the part read by the argument decoders before starting a stream."""
+    if schema is None:
+        return
+    if not isinstance(schema, dict):
+        raise ValueError(f'{field} must be an object (the JSON schema of its parameters), not {type(schema).__name__}')
+    props = schema.get("properties", {})
+    if not isinstance(props, dict):
+        raise ValueError(f"{field}.properties must be an object")
+    for name, spec in props.items():
+        if not isinstance(spec, (dict, bool)):
+            raise ValueError(f"{field}.properties[{name!r}] must be an object or a boolean")
+
+
 def _tool_list(value, wrapper: str | None) -> list[dict]:
     """#592: a request's "tools" as a list of tool objects, each with a name - in the OpenAI shape
     {"type": "function", "function": {"name": ...}} (`wrapper` "function"; a bare {"name": ...} is still taken), or
@@ -571,12 +585,7 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
         fn = t.get(wrapper, t) if wrapper and t.get("type") == wrapper else t
         if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
             raise ValueError(f"tools[{i}] has no name: each tool must be {shape}")
-        schema = fn.get(key)
-        if schema is not None and not isinstance(schema, dict):
-            # it reached parse_tool_call and the stream parser as the tool's schema, whose .get("properties") raised
-            # AttributeError in the request thread - after the 200 and whatever the model had said before the call
-            raise ValueError(f'tools[{i}] ({fn["name"]}): "{key}" must be an object (the JSON schema of its '
-                             f"parameters), not {type(schema).__name__}")
+        check_tool_schema(fn.get(key), f'tools[{i}] ({fn["name"]}): "{key}"')
     return _stable_tool_order(tools, lambda t: (t.get(wrapper, t) if wrapper and t.get("type") == wrapper else t)["name"])
 
 
@@ -1108,6 +1117,12 @@ def coerce_tool_value(value: str, declared):
         return value
 
 
+def _tool_argument_types(schema: dict | None) -> dict:
+    # Boolean JSON subschemas don't declare a type for coercion.
+    props = ((schema or {}).get("parameters") or {}).get("properties") or {}
+    return {key: spec.get("type") for key, spec in props.items() if isinstance(spec, dict)}
+
+
 def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
     """`<function=NAME>\\n<parameter=P>\\nVALUE\\n</parameter>...</function>` -> ToolCall. Values are JSON-decoded
     when the tool's schema says the parameter is not a string (or, without a schema, when they parse as JSON
@@ -1117,7 +1132,7 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
         raise ValueError("malformed tool call: " + body[:80])
     name = body[len("<function="):body.index(">")].strip()      # `<function= capture>`: the model's stray space
     rest = body[body.index(">") + 1:]
-    props = ((schema or {}).get("parameters") or {}).get("properties") or {}
+    declared = _tool_argument_types(schema)
     args = {}
     while "<parameter=" in rest:
         rest = rest[rest.index("<parameter=") + len("<parameter="):]
@@ -1130,8 +1145,7 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
             value = value[1:]
         if value.endswith("\n"):
             value = value[:-1]
-        declared = (props.get(pname) or {}).get("type")
-        args[pname] = coerce_tool_value(value, declared)
+        args[pname] = coerce_tool_value(value, declared.get(pname))
     return ToolCall(name=name, arguments=args)
 
 
@@ -1258,9 +1272,9 @@ def parse_gemma_tool_call(body: str, schema: dict | None = None) -> ToolCall:
     model wrote it bare."""
     brace = body.find("{")
     args = _gemma_value(body, brace)[0] if brace >= 0 else {}
-    props = ((schema or {}).get("parameters") or {}).get("properties") or {}
+    declared = _tool_argument_types(schema)
     for key, value in args.items():
-        if (props.get(key) or {}).get("type") == "string" and not isinstance(value, str):
+        if declared.get(key) == "string" and not isinstance(value, str):
             args[key] = json.dumps(value, ensure_ascii=False)
     return ToolCall(name=gemma_call_name(body + GEMMA_CALL_END), arguments=args)
 
@@ -1702,8 +1716,7 @@ class OutputParser:
                     return out
                 name = rest[a + 10:b]
                 self.scall = ToolCall(name=name, arguments={})
-                props = ((self.schemas.get(name) or {}).get("parameters") or {}).get("properties") or {}
-                self.sdeclared = {k: (v or {}).get("type") for k, v in props.items()}
+                self.sdeclared = _tool_argument_types(self.schemas.get(name))
                 out.append(Event("tool_start", call=self.scall))
                 args("{")
                 self.sp += b + 1

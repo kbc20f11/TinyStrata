@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 
 from serve import PRODUCT_VERSION, USER_AGENT, config
+from serve.frontend import check_tool_schema
 from serve.stdio import print_diagnostic
 from serve.winjob import start_contained
 
@@ -421,7 +422,15 @@ class McpServer:
                     if "code -32601" in str(e) and not tools:   # a server without tools (prompts/resources only)
                         break
                     raise
-                tools += [x for x in page.get("tools") or [] if isinstance(x, dict) and x.get("name")]
+                for tool in page.get("tools") or []:
+                    if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
+                        continue
+                    try:
+                        check_tool_schema(tool.get("inputSchema"), "inputSchema")
+                    except ValueError as exc:
+                        print_diagnostic(f"[tinystrata] MCP {self.name!r} の {tool['name']!r} を除外しました。{exc}")
+                        continue
+                    tools.append(tool)
                 cursor = page.get("nextCursor")
                 if not cursor:
                     break
