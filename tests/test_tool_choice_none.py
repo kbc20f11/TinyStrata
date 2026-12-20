@@ -69,6 +69,44 @@ class ToolChoiceNone(unittest.TestCase):
         self.assertEqual(text, expected)
         self.assertEqual("".join(chunks), expected)
 
+    def test_terminal_qwen_repairs_on_each_wire_format(self):
+        # A thought running into a call and a complete wrapper with no parameter
+        # closers. Neither recovery should need a second pass through the engine.
+        for script in ("Check the weather. <actokens>19</actokens>" + CALL,
+                       "ok</think>\n<tool_call>\n<function=lookup>\n<parameter=city>\nTokyo\n</tool_call>"):
+            self.serve(server.ByteTokenizer(), [script] * 6, model_name=server.qwen4.MODEL)
+            requests = (
+                (self.handler._openai, {"messages": CHAT["messages"], "tools": CHAT["tools"]}),
+                (self.handler._responses, {"input": "Check the weather.", "tools": [{"type": "function", **TOOL}]}),
+                (self.handler._anthropic, {"messages": CHAT["messages"],
+                                           "tools": [{"name": "lookup", "input_schema": TOOL["parameters"]}]}),
+            )
+            for route, req in requests:
+                with self.subTest(script=script, route=route.__name__):
+                    result = self.request(route, req)
+                    stream = self.request(route, req, True)
+                    if route == self.handler._openai:
+                        choice, = result["choices"]
+                        self.assertEqual(choice["finish_reason"], "tool_calls")
+                        self.assertEqual(stream[-1]["choices"][0]["finish_reason"], "tool_calls")
+                        call, = choice["message"]["tool_calls"]
+                        name, args = call["function"]["name"], json.loads(call["function"]["arguments"])
+                        parts = [tc["function"] for ev in stream for tc in ev["choices"][0]["delta"].get("tool_calls", [])]
+                        streamed = "".join(part.get("arguments", "") for part in parts)
+                    elif route == self.handler._responses:
+                        call, = [item for item in result["output"] if item["type"] == "function_call"]
+                        name, args = call["name"], json.loads(call["arguments"])
+                        streamed = "".join(e["delta"] for e in stream if e["type"] == "response.function_call_arguments.delta")
+                    else:
+                        self.assertEqual(result["stop_reason"], "tool_use")
+                        call, = [item for item in result["content"] if item["type"] == "tool_use"]
+                        name, args = call["name"], call["input"]
+                        streamed = "".join(e["delta"]["partial_json"] for e in stream
+                                           if e.get("delta", {}).get("type") == "input_json_delta")
+                    self.assertEqual((name, args), ("lookup", {"city": "Tokyo"}))
+                    self.assertEqual(json.loads(streamed), args)
+            self.assertEqual(self.engine.turns, 6)
+
     def test_no_structured_calls_in_any_wire_format(self):
         responses = {"input": "Give an example.", "reasoning": {"effort": "none"},
                      "tools": [{"type": "function", **TOOL}], "tool_choice": "none"}

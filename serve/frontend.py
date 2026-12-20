@@ -1123,6 +1123,20 @@ def _tool_argument_types(schema: dict | None) -> dict:
     return {key: spec.get("type") for key, spec in props.items() if isinstance(spec, dict)}
 
 
+def _param_start(value: str) -> int:
+    return 2 if value.startswith("\r\n") else int(value.startswith("\n"))
+
+
+def _param_tail(value: str, crlf: bool) -> str:
+    return value[:-2] if crlf and value.endswith("\r\n") else value.removesuffix("\n")
+
+
+def _param_value(value: str) -> str:
+    """Exclude one formatting newline at each boundary, preserving line breaks in the value."""
+    skip = _param_start(value)
+    return _param_tail(value[skip:], skip == 2)
+
+
 def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
     """`<function=NAME>\\n<parameter=P>\\nVALUE\\n</parameter>...</function>` -> ToolCall. Values are JSON-decoded
     when the tool's schema says the parameter is not a string (or, without a schema, when they parse as JSON
@@ -1141,11 +1155,7 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
         end = param_end(rest, final=True, name=pname.strip())
         value = rest[:end] if end >= 0 else rest
         rest = rest[end + len(PARAM_END):] if end >= 0 else ""
-        if value.startswith("\n"):
-            value = value[1:]
-        if value.endswith("\n"):
-            value = value[:-1]
-        args[pname] = coerce_tool_value(value, declared.get(pname))
+        args[pname] = coerce_tool_value(_param_value(value), declared.get(pname))
     return ToolCall(name=name, arguments=args)
 
 
@@ -1293,6 +1303,74 @@ def gemma_model_turn(prompt: str, thinking: bool) -> str:
 RCALL_MAX = 32768        # the most of a `<tool_call>` inside the reasoning that is held while waiting for its end (#804)
 
 
+# Strata #10174 and #10203 (MIT, see NOTICE). Guessed boundaries need stronger evidence than
+# the normal parser, which also handles explicit, schema-free calls.
+_ARGUMENT_TYPES = {"string": (str,), "integer": (int,), "number": (int, float),
+                   "boolean": (bool,), "object": (dict,), "array": (list,)}
+
+
+def _declared_arguments(schema, args) -> bool:
+    params = schema.get("parameters") if isinstance(schema, dict) else None
+    if not isinstance(params, dict):
+        return False
+    props, required = params.get("properties", {}), params.get("required", [])
+    if not isinstance(props, dict) or not isinstance(required, list):
+        return False
+    try:
+        json.dumps(args, allow_nan=False)
+    except (ValueError, RecursionError):
+        return False
+    for key, value in args.items():
+        field = props.get(key)
+        declared = field.get("type") if isinstance(field, dict) else None
+        if not isinstance(declared, str) or type(value) not in _ARGUMENT_TYPES.get(declared, ()):
+            return False
+        if isinstance(value, str) and not value.strip():
+            return False
+    return all(isinstance(k, str) and k in args for k in required)
+
+
+def _restore_parameter_closers(body: str, schemas: dict) -> str | None:
+    """Only the terminal, line-oriented spelling with *all* parameter closers missing.
+
+    Insert the delimiters and let the existing scanner and final parser consume the same body.
+    Don't split a partly closed value or try to infer an argument from an unknown tag.
+    """
+    start = re.match(r"\s*<function=([^<>\s]+)>\r?\n", body)
+    if not start or start[1] not in schemas or PARAM_END in body:
+        return None
+    # Preserve all bytes already sent to clients, including embedded CRLF.
+    lines = body[start.end():].rstrip().split("\n")
+    if not lines or lines.pop() != CALL_END:
+        return None
+    if lines and lines[-1].removesuffix("\r") == FUNC_END:
+        lines.pop()
+    seen = set()
+    parts = [body[:start.end()]]
+    for line in lines:
+        opener = re.fullmatch(r"<parameter=([^<>\s]+)>\r?", line)
+        if opener:
+            if opener[1] in seen:
+                return None
+            if seen:
+                parts.extend((PARAM_END, "\n"))
+            seen.add(opener[1])
+        elif not seen or re.search(r"</?(?:parameter|function|tool_call|think)\b", line):
+            return None
+        parts.extend((line, "\n"))
+    if not seen:
+        return None
+    schema = schemas[start[1]]
+    restored = "".join(parts) + PARAM_END + "\n" + FUNC_END
+    try:
+        call = parse_tool_call(restored, schema)
+    except (ValueError, RecursionError):
+        return None
+    if _declared_arguments(schema, call.arguments):
+        return restored + "\n" + CALL_END
+    return None
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
@@ -1321,6 +1399,8 @@ class OutputParser:
         # they were acts: only whitespace (or more calls) after them, then the end of the turn or `</think>`.  The
         # reasoning text before them is tracked (code fence, inline code, current line) to tell an act from a quote.
         self.pending: list[list] = []
+        self._inline_reasoning = False
+        self._has_text = False
         self.rescued = 0             # calls delivered from the reasoning
         self.refused = 0             # declared calls kept as reasoning text (quoted, or the turn was cut)
         self.fence, self.line, self.ticks = "", "", 0
@@ -1423,6 +1503,7 @@ class OutputParser:
     def _track(self, text: str) -> str:
         """Follow the reasoning text that has gone out: the open code fence, the current line, and the backticks of
         the current paragraph.  Returns the text."""
+        self._has_text = self._has_text or bool(text.strip())
         # Most token fragments stay on the current line. Fence and paragraph
         # bookkeeping happens only when a newline completes that line.
         if "\n" not in text:
@@ -1479,19 +1560,35 @@ class OutputParser:
         inline code."""
         return not self.fence and not self.line.strip() and not self.ticks and not self._in_indented_block()
 
+    def _inline_reasoning_opener(self) -> bool:
+        """Qwen sometimes omits the newline before the last call in reasoning (#10174).
+        A colon can equally introduce a usage example. Only the opt-in recovery mode
+        accepts it on its own. The default needs the model's token-count marker.
+        """
+        if not (self.recover or self.repair_tail):
+            return False
+        line = self.line
+        if not ((self.recover and line.rstrip().endswith((":", "：")))
+                or re.search(r"(?:^|[。.!?！？][ \t]*)<actokens>[0-9]+</actokens>$", line)):
+            return False
+        if re.search(r"\b(?:examples?|format|syntax)\b|例|書式|構文", line, re.I):
+            return False
+        return not self._in_code() and not self._in_quoted_text()
+
     def _in_indented_block(self) -> bool:
         """Four spaces or a tab after a blank line, or another indented code line."""
         return (self._prev_blank or self._indented) and self.line.startswith(("    ", "\t"))
 
     def _snap(self) -> tuple:
-        return (self.fence, self.line, self.ticks, self._prev_blank, self._indented)
+        return (self.fence, self.line, self.ticks, self._prev_blank, self._indented, self._has_text)
 
     def _restore(self, snap: tuple) -> None:
-        self.fence, self.line, self.ticks, self._prev_blank, self._indented = snap
+        self.fence, self.line, self.ticks, self._prev_blank, self._indented, self._has_text = snap
 
     def _reset_track(self) -> None:
         self.fence, self.line, self.ticks = "", "", 0
         self._prev_blank = self._indented = False
+        self._has_text = False
 
     def _in_code(self) -> bool:
         """The next character is inside a code fence, inline code or an indented code block."""
@@ -1630,9 +1727,11 @@ class OutputParser:
                 if raw:
                     out.append(Event("reasoning", self._track(raw)))
         self.pending = []
+        self._inline_reasoning = False
         return out
 
     def _reset_scan(self):
+        self._unclosed_candidate = False
         self._call_end_checked = 0   # search progress for the current wrapped call's closing tag
         self._function_end_checked = 0
         self._scan_parts: list[str] = []
@@ -1746,31 +1845,42 @@ class OutputParser:
                     return out          # a tag still arriving (or trailing text): wait
             elif self.ss == "str":
                 if not self.sval_started:
-                    if not rest:
+                    if not rest or (rest == "\r" and not self._final):
                         return out
-                    if rest[0] == "\n":          # the value's leading newline is not part of it
-                        self.sp += 1
-                        rest = rest[1:]
+                    skip = _param_start(rest)
+                    self._value_crlf = skip == 2
+                    self.sp += skip
+                    rest = self.buf[self.sp:]
                     self.sval_started = True
                     self.svstart = self.sp
                 # A possible parameter closer needs the entire value to check quoted openers and nested calls.
                 end = -1
                 if PARAM_END in rest:
+                    self._unclosed_candidate = False
                     self._restore_scan_body()
                     rest = self.buf[self.sp:]
                     end = param_end(self.buf[self.svstart:], self._final, name=self.spname)
                 end = end - (self.sp - self.svstart) if end >= 0 else end
                 if end >= 0:
-                    value = rest[:end]
-                    if value.endswith("\n"):
-                        value = value[:-1]
+                    value = _param_tail(rest[:end], self._value_crlf)
                     args(json.dumps(value)[1:-1] + '"')
                     self.sp += end + len(PARAM_END)
                     self.ss = "between"
                     continue
                 # an undecided </parameter> (-2) is held from its start, like a tag still arriving
                 safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
+                if self._unclosed_candidate and not self._final:
+                    # A missing closer may put the next line's tag inside this string.
+                    # Keep the uncertain suffix until the normal closer or the end of the turn.
+                    tags = ("\n" + PARAM_START, "\n" + FUNC_END, "\n" + CALL_END)
+                    safe = min(safe, len(rest) - self._hold(rest, tags))
+                    for tag in tags:
+                        pos = rest.find(tag)
+                        if pos >= 0:
+                            safe = min(safe, pos)
                 if safe > 0 and rest[safe - 1] == "\n":   # may be the trailing newline before </parameter>
+                    safe -= 1
+                if safe > 0 and rest[safe - 1] == "\r":
                     safe -= 1
                 if safe > 0:
                     args(json.dumps(rest[:safe])[1:-1])
@@ -1780,12 +1890,8 @@ class OutputParser:
                 end = param_end(rest, self._final, name=self.spname)
                 if end < 0:
                     return out
-                value = rest[:end]
-                if value.startswith("\n"):
-                    value = value[1:]
-                if value.endswith("\n"):
-                    value = value[:-1]
-                v = coerce_tool_value(value, self.sdeclared.get(self.spname))
+                self._unclosed_candidate = False
+                v = coerce_tool_value(_param_value(rest[:end]), self.sdeclared.get(self.spname))
                 args(json.dumps(v, ensure_ascii=False))
                 self.sp += end + len(PARAM_END)
                 self.ss = "between"
@@ -2010,7 +2116,7 @@ class OutputParser:
                 if end >= 0 and (think < 0 or think >= end):
                     call = None
                     # Keep the same validation for every call after a quoted boundary.
-                    strict = joined or bool(self.pending and self.pending[0][0].startswith(THINK_END))
+                    strict = self._inline_reasoning or joined or bool(self.pending and self.pending[0][0].startswith(THINK_END))
                     try:
                         block = body[:end].strip()
                         name = block[len(FUNC_START):].split(">", 1)[0].strip()
@@ -2018,11 +2124,15 @@ class OutputParser:
                         complete = block.startswith(FUNC_START) and block.endswith(FUNC_END)
                         if schema is not None and (not strict or complete):
                             call = parse_tool_call(body[:end], schema)
-                            if strict:
+                            if self._inline_reasoning:
+                                if (function_end(block) != len(block) or block.count(PARAM_START) != len(call.arguments)
+                                        or not _declared_arguments(schema, call.arguments)):
+                                    call = None
+                            elif strict:
                                 required = (schema.get("parameters") or {}).get("required")
                                 if isinstance(required, list) and not all(key in call.arguments for key in required):
                                     call = None
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         pass
                     raw = self.buf[:start + end + len(CALL_END)]
                     if call is not None or self.pending:
@@ -2030,6 +2140,7 @@ class OutputParser:
                         if strict and call is None:
                             out += self._release(False)
                     else:
+                        self._inline_reasoning = False
                         out.append(Event("reasoning", self._track(raw)))
                     self.buf = body[end + len(CALL_END):]
                     self.state = "reasoning"
@@ -2058,7 +2169,9 @@ class OutputParser:
                     if self.buf.startswith(CALL_START):
                         self.state = "rcall"
                     elif self.buf.startswith(THINK_END):
-                        out += self._release(True)
+                        # A quoted example inside an otherwise normal reasoning/answer pair
+                        # must not become an action. Only rescue inline calls at natural EOF.
+                        out += self._release(not self._inline_reasoning)
                     elif CALL_START.startswith(self.buf) or THINK_END.startswith(self.buf):
                         return out
                     else:
@@ -2069,7 +2182,13 @@ class OutputParser:
                 if tool >= 0 and (i < 0 or tool < i):
                     if tool:
                         out.append(Event("reasoning", self._track(self.buf[:tool])))
-                    if self._opener_ok():
+                    if self._inline_reasoning_opener():
+                        follower = self.buf[tool + len(CALL_START):].lstrip()
+                        if FUNC_START.startswith(follower) and len(follower) < len(FUNC_START):
+                            self.buf = self.buf[tool:]
+                            return out
+                        self._inline_reasoning = follower.startswith(FUNC_START)
+                    if self._inline_reasoning or self._opener_ok():
                         self.buf = self.buf[tool:]
                         self.state = "rcall"
                     else:                            # mid-sentence, in a fence or in inline code: a quote
@@ -2206,6 +2325,7 @@ class OutputParser:
                     return out
                 if i and self.buf[:i].strip():
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n"))))
+                self._unclosed_candidate = bool(self.schemas) and (self.recover or self.repair_tail) and not self._has_text
                 self.buf = self.buf[i + len(CALL_START):]
                 self.state = "call"
             elif self.state == "broken_call":
@@ -2234,10 +2354,13 @@ class OutputParser:
                     out.append(Event("content", self._track(CALL_START + self.buf[:i + len(CALL_END)])))
                 else:
                     out.append(Event("tool_call", call=call))
+                    self._has_text = True
                 self.buf = self.buf[i + len(CALL_END):]
                 self.state, self.lead = "content", call is not None
             else:
                 drop = None
+                if self._unclosed_candidate and len(self.buf) > RCALL_MAX:
+                    self._unclosed_candidate = False
                 if self.bare:                       # no wrapper: the call ends at its </function>; a stray
                     i = self._function_end()        # </tool_call> after it is the wrapper's closer, dropped
                     if i >= 0:
@@ -2298,6 +2421,11 @@ class OutputParser:
             return [Event(kind, text)] if text else []
         out = []
         self._restore_scan_body()
+        if self.state == "call" and self._unclosed_candidate and len(self.buf) <= RCALL_MAX and reason in (None, "stop"):
+            repaired = _restore_parameter_closers(self.buf, self.schemas)
+            if repaired is not None:
+                self.buf = repaired
+        self._unclosed_candidate = False
         if self.buf and self.state in ("call", "rcall"):
             self._final = True
             out += self.feed("")
@@ -2346,6 +2474,7 @@ class OutputParser:
             call.id = self.scall.id
         self._reset_scan()
         self.state, self.lead = "content", True
+        self._has_text = True
         return [Event("tool_call", call=call)]
 
 
