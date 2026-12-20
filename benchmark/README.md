@@ -96,6 +96,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX 3060 12GB の全 7 モデルの v3 測定と長文・画像の確認（2026-12-20）](results/rtx-3060-12gb-v3-20261220.md)
 
+[RTX 3060 12GB 全 7 モデルのドライバー設定別診断（2026-12-21）](results/rtx-3060-12gb-v3-20261220.md#2026年12月21日-ドライバー設定を変更した診断)
+
 [RTX 3060 12GBでのQwen4入力処理のv3結果と新旧比較](results/qwen4-rtx3060-12gb-20261204.md#2026-12-13-cuda-int8-qsa)
 
 [RTX 3060 12GBでのQwen4とQwen3.6の測定結果](results/qwen4-rtx3060-12gb-20261204.md)
