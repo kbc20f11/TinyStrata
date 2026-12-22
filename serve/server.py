@@ -159,11 +159,14 @@ VISION_START = "<|vision_start|>"
 # sets it; 0 turns it off.
 REPEAT_STOP_TOKENS = 256
 ANSWER_RESERVE_MIN = 512      # #984: the tokens kept for the answer when a thinking budget is cut down to fit max_tokens
+_INKLING_HOLD = object()       # private sampling key, never accepted from a JSON request
 # #123: what closes the thinking when it reaches reasoning_budget_tokens (the model's own end-of-thinking tag after it)
 # #1053 (opt-in "reasoning_close_retry": true): a reply that ends on its stop token still inside <think>, with no answer
 # and no call, is continued once with the thinking closed (the same way the budget's wrap-up closes it)
 REASONING_CLOSE = "\n</think>\n\n"
-REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
+REASONING_WRAP_TEXT = "\n\nI have thought about this long enough; time to give my answer."
+REASONING_WRAP_UP = REASONING_WRAP_TEXT + REASONING_CLOSE
+QWEN4_REASONING_WRAP_UP = REASONING_WRAP_TEXT + THINK_END
 # #728: opt-in handling of reasoning that repeats whole passages (which the single-token guard above cannot see).
 # "reasoning_loop_recovery": "stop" ends the reply there; "recover" (or true) goes on from the same output with the
 # low-effort instruction in place of the xhigh one.  Both off by default.
@@ -1095,6 +1098,7 @@ class StrataEngine:
         # limit to advertise; generation handlers load before planning a turn.
         self.max_context = 0 if self.context_auto else int(requested_ctx)
         self.can_stop = False            # the engine honours a STOP line mid-request (READY <ctx> stop)
+        self.inkling_hold = False
         self.last = {}
         self.info = {}                   # INFO key=value facts (engine 0.1.8+): kv, expert slots, ... (Monitor tab)
         requested_chunk = args[args.index("--chunk") + 1] if "--chunk" in args else "auto"
@@ -1176,6 +1180,8 @@ class StrataEngine:
                 f = line.split()
                 self.max_context = int(f[1])
                 self.can_stop = "stop" in f[2:]
+                # Earlier Inkling engines advertised hold/holdb but did not stop a verified draft.
+                self.inkling_hold = "inkling_hold" in f[2:]
                 break
         loading.set()
         if self.max_context <= 0:
@@ -1612,6 +1618,11 @@ class StrataEngine:
         keys = ""
         inkling = arch == "inkling2_loop"
         if inkling:
+            if _INKLING_HOLD in sampling:
+                count, end, begin = sampling[_INKLING_HOLD]
+                keys += f" hold={count}:{end}"
+                if begin is not None:
+                    keys += f":{begin}"
             for image in sampling.get("_tinystrata_inkling_images", ()):
                 keys += f" image={image}"
         pad = sampling.get("image_pad")
@@ -5394,6 +5405,9 @@ class Service:
         elif self.model == qwen4.MODEL:
             # Qwen4 places the answer immediately after the closing thought tag.
             reasoning_close = THINK_END
+            # The next turn renders trimmed reasoning and content on either side
+            # of the tag. Extra newlines break prefix reuse after a budget stop.
+            reasoning_wrap = QWEN4_REASONING_WRAP_UP
         # A leading newline also prevents Qwen4's bare close from looking like a quoted tag
         # when the last generated character was a quote or a backtick.
         budget_close = "\n" + reasoning_close if reasoning_close == THINK_END else reasoning_close
@@ -5577,13 +5591,24 @@ class Service:
                     if live_stats is not None:
                         yield "stats", live_stats.snapshot(force=True)
                     prompt, thought = ids, 0            # thought: the reasoning tokens so far (the budget's count)
+                    inkling_begin = inkling_end = None
+                    if (budget and self.call_format == "inkling2" and not par
+                            and getattr(self.engine, "inkling_hold", False) is True):
+                        channels = getattr(self.tok, "special_tokens", {})
+                        inkling_begin = channels.get(inkling_dialect.CONTENT_THINK)
+                        inkling_end = channels.get(think_end)
                     for ev in opening:
                         yield "event", ev
                     while True:
                         segment_before = getattr(self.engine, "last", None)
                         segments_before = len(segments)     # (#879: a pass sent again leaves no segment)
-                        gen = self.engine.generate(prompt, max_new - n, sampling, cancel, embeddings=emb) if emb \
-                            else self.engine.generate(prompt, max_new - n, sampling, cancel)
+                        hold = None
+                        if inkling_end is not None and inkling_begin is not None and budget:
+                            hold = (max(1, budget - thought), inkling_end,
+                                    None if parser.state == "reasoning" else inkling_begin)
+                        leg_sampling = {**sampling, _INKLING_HOLD: hold} if hold else sampling
+                        gen = self.engine.generate(prompt, max_new - n, leg_sampling, cancel, embeddings=emb) if emb \
+                            else self.engine.generate(prompt, max_new - n, leg_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
@@ -5663,6 +5688,8 @@ class Service:
                                     # at a clean point: no tag held back, no character split across tokens
                                     if thought >= budget and not parser.buf and not detok.pending():
                                         wrap = True
+                                        if hold and inkling_end not in seg:
+                                            continue    # read DONE hold instead of cancelling a finished pass
                                         break
                                 if force:
                                     if any(ev.kind in ("tool_start", "tool_call") for ev in evs):
@@ -5776,6 +5803,13 @@ class Service:
                                     print("[strata] unreadable terminal tool markup: continuing the answer once",
                                           flush=True)
                                     continue
+                        # A hold can land in a split UTF-8 character. Complete it from the
+                        # live prefix one token at a time, then close the channel.
+                        if (hold and not (wrap or opens or repeated or looped or cancel.is_set())
+                                and finish == "length" and seg and n < max_new
+                                and segment_done is not segment_before and (segment_done or {}).get("finish") == "hold"):
+                            prompt = prompt + seg
+                            continue
                         if not (wrap or opens) or cancel.is_set():
                             break
                         # #123: the thinking reached reasoning_budget_tokens.  Close it the way the model would (a

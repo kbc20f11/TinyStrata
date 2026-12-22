@@ -1284,7 +1284,8 @@ function syncComposerInput(on = !!busy) {
   const note = $("s-images-note");
   note.hidden = missing || !visionPaused();
   if (!note.hidden) {
-    const history = messages.some(m => m.images?.some(i => i.url) || m.tools?.some(t => t.vision && t.images?.length));
+    const history = messages.some(m => m.role === "user" && m.images?.some(i => i.url) ||
+      m.role === "assistant" && m.tools?.some(t => t.vision && t.images?.length));
     const reason = visionPauseMessage() + (history ? "履歴の画像は送信しません。" : "") +
       (imageDraftBlocked ? "送信するには添付画像を外してください。" : "");
     if (note.textContent !== reason) note.textContent = reason;
@@ -2336,8 +2337,19 @@ function startTerminalClock(owner) {
 
 function msgEl(m, i, citationView = null) {
   const el = document.createElement("div");
-  el.className = `st-msg st-msg--${m.role}`;
   el.dataset.i = i;
+  // A partial history record has no trustworthy author. Keep the original
+  // index and readable text without rendering Markdown, tools or attachments.
+  if (m.role !== "user" && m.role !== "assistant") {
+    el.className = "st-msg st-msg--unknown";
+    const label = tr("chat.unknownAuthor", "Unknown author") + " · " + tr("chat.excluded", "Excluded from prompts and summaries");
+    if (typeof m.text === "string" && m.text.trim()) {
+      el.innerHTML = `<details class="st-collapse"><summary>${esc(label)}${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body"></div></details>`;
+      el.querySelector(".st-collapse__body").textContent = m.text;
+    } else el.appendChild(node("div", "st-msg__meta", label));
+    return el;
+  }
+  el.className = `st-msg st-msg--${m.role}`;
   if (m.role === "user") {
     if (m.files && m.files.length) {
       const wrap = document.createElement("div");
@@ -3192,7 +3204,7 @@ function apiMessages(rows = messages.filter((m) => !(busy && busy.msg === m)), s
       const text = userText(m);
       out.push({role: "user", content: imgs.length ? [{type: "text", text},
         ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
-    } else {
+    } else if (m.role === "assistant") {
       out.push(...assistantMessages(m, includeImages));
     }
   }
@@ -3475,7 +3487,7 @@ async function send(payload, targetChat = chat) {
 // existing offsets and the model's reasoning never enter the cleanup request.
 async function proofreadCompletedAnswer(owner) {
   const {controller, msg: m, messages: rows} = owner;
-  const user = rows.at(-2);
+  const user = rows.findLast(row => row !== m && (row.role === "user" || row.role === "assistant"));
   if (owner.cut || controller.signal.aborted || rows.at(-1) !== m || user?.role !== "user" ||
       (m.tools || []).some(t => t.state === "writing" || t.state === "running")) return;
   const query = user.text || "", original = m.text;
@@ -3808,6 +3820,7 @@ $("export-btn").onclick = () => {
     `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${reason ?? t.result}\n\`\`\`\n\n</details>\n\n`;
   }).join("");
   const md = messages.map((m) => m.role === "user" ? `## あなた\n\n${m.text}\n` :
+    m.role !== "assistant" ? `## ${tr("chat.unknownAuthor", "Unknown author")}\n\n${typeof m.text === "string" ? m.text.replace(/^/gm, "    ") : ""}\n` :
     `## ${health.model}\n\n${m.reasoning ? `<details><summary>思考</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));

@@ -11,7 +11,10 @@ const b = page("https://other.example.com/a", "<details>Data here</details> " + 
 const catalog = C.create();
 assert.equal(C.kind(tool("web_search", hit)), "candidate");
 assert.equal(C.annotate("web_search", hit, catalog), hit, "a snippet cannot earn a citation id");
-assert.deepEqual(catalog.observe({tools: [tool("web_search", hit)]}), []);
+assert.deepEqual(catalog.observe({role: "assistant", tools: [tool("web_search", hit)]}), []);
+for (const role of [undefined, "", "unknown", "user", "system"])
+  assert.deepEqual(catalog.observe({role, tools: [tool("read_webpage", b)]}), []);
+assert.equal(catalog.byNumber(1), undefined, "unattributed tool output cannot supply a citation");
 
 const annotatedA = C.annotate("read_webpage", a, catalog);
 const annotatedB = C.annotate("read_webpage", b, catalog);
@@ -27,9 +30,9 @@ const blank = page(a.sources[0].url, " ");
 for (const result of [failed, invalid, blank]) assert.equal(C.annotate("read_webpage", result, catalog), result);
 
 const history = JSON.parse(JSON.stringify([
-  {tools: [tool("web_search", hit), tool("read_webpage", annotatedA)]},
-  {tools: [tool("read_webpage", annotatedB)]},
-  {text: "Use [source:1] and [source:2], not [source:109]."},
+  {role: "assistant", tools: [tool("web_search", hit), tool("read_webpage", annotatedA)]},
+  {role: "assistant", tools: [tool("read_webpage", annotatedB)]},
+  {role: "assistant", text: "Use [source:1] and [source:2], not [source:109]."},
 ]));
 const frozen = JSON.stringify(history);
 const earlier = C.forReply(history, history[0]);
@@ -43,7 +46,7 @@ assert.equal(C.selectExcerpt(afterReload.catalog.byNumber(2).text).excerpt.lengt
 assert.equal(C.selectExcerpt(afterReload.catalog.byNumber(2).text).clipped, true);
 assert.equal(JSON.stringify(history), frozen, "read-only display must not rewrite saved history");
 
-const legacy = {tools: [
+const legacy = {role: "assistant", tools: [
   tool("read_webpage", {...a, text: "An earlier fetched page without a JSON envelope."}),
   tool("read_webpage", {...b, text: undefined}),
   tool("read_webpage", {...invalid, text: undefined}),
@@ -54,7 +57,7 @@ const old = C.forReply([legacy], legacy);
 assert.deepEqual(old.sources.map((source) => [source.sourceNumber, C.selectExcerpt(source.text).excerpt]), [
   [1, "An earlier fetched page without a JSON envelope."], [2, ""],
 ]);
-const malformed = {tools: [tool("read_webpage", page(a.sources[0].url, "Excerpt", {toString: "invalid title"}))]};
+const malformed = {role: "assistant", tools: [tool("read_webpage", page(a.sources[0].url, "Excerpt", {toString: "invalid title"}))]};
 assert.equal(C.forReply([malformed], malformed).sources[0].title, "reference.example.com");
 for (const reference of ["[source:1]", "(source:12)", "（source:１）", "（ＳＯＵＲＣＥ：１２）", "［source：１］", "[Source : 1 ]"])
   assert.equal(C.hasMarker(reference), true, reference);

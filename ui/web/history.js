@@ -145,16 +145,30 @@
   // with it. {keep, draft, hidden}: the messages that stay, the draft for the box (null for an answer), how many are hidden.
   function rewind(messages, i) {
     const m = messages[i];
-    if (!m) return null;
+    if (m?.role !== "user" && m?.role !== "assistant") return null;
     if (m.role === "user") return {keep: messages.slice(0, i), draft: draftOf(m), hidden: messages.length - i};
     return {keep: messages.slice(0, i + 1), draft: null, hidden: messages.length - i - 1};
   }
-  // Regenerate the answer at i (or the last user turn): the list up to and including the user turn before it
+  // An orphaned reply must never resend a question from an earlier exchange.
+  function questionIndex(messages, i) {
+    if (messages[i]?.role === "user") return i;
+    if (messages[i]?.role !== "assistant") return -1;
+    for (let j = i - 1; j >= 0; j--) {
+      if (messages[j].role === "user") return j;
+      if (messages[j].role === "assistant") break;
+    }
+    return -1;
+  }
   function regenerate(messages, i) {
-    let u = i;
-    while (u >= 0 && messages[u] && messages[u].role !== "user") u--;
-    if (u < 0 || !messages[u]) return null;
-    return {keep: messages.slice(0, u + 1), hidden: messages.length - u - 1};
+    const u = questionIndex(messages, i);
+    if (u < 0) return null;
+    // Preserve unattributed records in the exchange when replacing its answer.
+    const keep = messages.slice(0, i === u ? i + 1 : i);
+    for (let j = i + 1; j < messages.length; j++) {
+      if (messages[j].role === "user" || messages[j].role === "assistant") break;
+      keep.push(messages[j]);
+    }
+    return {keep, question: messages[u], hidden: messages.length - keep.length};
   }
   // Edit the answer at i: its text replaced, its thinking, tool calls, error and stats dropped, everything after it hidden
   function editAnswer(messages, i, text, meta = "Edited") {
@@ -170,7 +184,7 @@
   }
 
   const api = {TITLE_MAX, newChat, hasConversation, chatTitle, cleanMessages, cleanChat, groupKey, searchTerms, searchChats, matchRanges, lostAttachments, draftOf, rewind,
-               regenerate, editAnswer, branch};
+               questionIndex, regenerate, editAnswer, branch};
   root.StrataHistory = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -439,4 +439,5 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-toast .st-toast__close .st-icon { color: inherit; }
 .context-summary { margin-block: var(--st-s-3); }
 .context-summary summary { color: var(--st-ink-muted); font-size: 0.85em; }
-.context-summary .st-collapse__body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }
+.context-summary .st-collapse__body,
+.st-msg--unknown .st-collapse__body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }

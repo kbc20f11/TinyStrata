@@ -17,6 +17,42 @@ CALL = ("<tool_call>\n<function=read_shipment>\n"
         "<parameter=id>\nLH-128-A\n</parameter>\n</function>\n</tool_call>")
 
 
+class TestFunctionEnvelope(unittest.TestCase):
+    def parse(self, text, split, **kwargs):
+        parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, **kwargs)
+        return parser.feed(text[:split]) + parser.feed(text[split:]) + parser.finish("stop")
+
+    def test_repair_only_a_complete_declared_call_at_every_split(self):
+        for text in (CALL_START + CALL, PREFIX + CALL_START + "\n" + CALL_START + CALL,
+                     *(CALL.replace("<function=", opening) for opening in ("<function =", "<function:", "<=", "<"))):
+            for split in range(len(text) + 1):
+                with self.subTest(text=text, split=split):
+                    events = self.parse(text, split, repair_tail=True)
+                    self.assertEqual([e.call.name for e in events if e.kind == "tool_start"], ["read_shipment"])
+                    self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [{"id": "LH-128-A"}])
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"),
+                                     PREFIX if text.startswith(PREFIX) else "")
+
+    def test_unknown_quoted_and_damaged_calls_never_start(self):
+        repeated = CALL_START + CALL
+        for text in (CALL.replace("read_shipment", "other"), repeated.replace("read_shipment", "other"),
+                     repeated.replace("id>", "amount>"), repeated[:-1], repeated.replace("</function>", ""),
+                     "「" + repeated + "」", "~~~\n" + repeated + "\n~~~", "```\n" + repeated + "\n```"):
+            for split in range(len(text) + 1):
+                with self.subTest(text=text, split=split):
+                    events = self.parse(text, split, repair_tail=True)
+                    self.assertFalse(any(e.kind.startswith("tool") for e in events))
+                    self.assertEqual("".join(e.text for e in events), text)
+
+    def test_recovery_and_a_following_normal_call(self):
+        text = CALL_START + CALL + CALL.replace("read_shipment", "read_invoice")
+        for option in ("recover", "repair_tail"):
+            parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, **{option: True})
+            events = [e for c in text for e in parser.feed(c)] + parser.finish("stop")
+            self.assertEqual([e.call.name for e in events if e.kind == "tool_call"],
+                             ["read_shipment", "read_invoice"])
+
+
 class GeneratedPrefixTokenizer(server.ByteTokenizer):
     """The model can choose a different token boundary from encode()."""
 
@@ -45,6 +81,20 @@ class QwenToolTailRecovery(unittest.TestCase):
         named = CALL_START + "\n<function=read_shipment>\n"
         self.assertEqual(forced_call("required", TOOLS[:1]), named)
         self.assertEqual(forced_call({"type": "function", "function": {"name": "read_shipment"}}, TOOLS), named)
+
+    def test_repeated_openers_do_not_require_a_retry(self):
+        response, engine = self.reply([CALL_START + CALL, "unexpected second pass"])
+        self.assertEqual(engine.turns, 1)
+        self.assertEqual(response["finish_reason"], "tool_calls")
+        self.assertEqual(response["message"]["tool_calls"][0]["function"]["name"], "read_shipment")
+
+    def test_complete_undeclared_call_is_text_without_another_generation(self):
+        text = CALL.replace("read_shipment", "other")
+        response, engine = self.reply([text, "unexpected second pass"])
+        self.assertEqual(engine.turns, 1)
+        self.assertEqual(response["finish_reason"], "stop")
+        self.assertEqual(response["message"]["content"], text)
+        self.assertFalse(response["message"].get("tool_calls"))
 
     def test_unannounced_terminal_markup_can_recover_into_a_real_call(self):
         for malformed in (CALL_START, MALFORMED, CALL_START + "\n<function=read_ship"):

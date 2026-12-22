@@ -1330,6 +1330,28 @@ def _declared_arguments(schema, args) -> bool:
     return all(isinstance(k, str) and k in args for k in required)
 
 
+def _repair_function_opener(body: str, schemas: dict) -> str | None:
+    """Normalize a damaged opener only after a complete, declared call arrives."""
+    text = body.strip()
+    while text.startswith(CALL_START):
+        text = text[len(CALL_START):].lstrip()
+    # Strata #6032 and repeated wrappers. Do not infer a name from prose.
+    start = re.match(r"<(?:function[ \t]*[=:][ \t]*|=)?([^<>\s]+)>", text)
+    if not start or start[1] not in schemas or not text.endswith(FUNC_END):
+        return None
+    fixed = FUNC_START + start[1] + ">" + text[start.end():]
+    if function_end(fixed) != len(fixed):
+        return None
+    schema = schemas[start[1]]
+    try:
+        args = parse_tool_call(fixed, schema).arguments
+    except (ValueError, RecursionError):
+        return None
+    if fixed.count(PARAM_START) != len(args) or not _declared_arguments(schema, args):
+        return None
+    return fixed
+
+
 def _restore_parameter_closers(body: str, schemas: dict) -> str | None:
     """Only the terminal, line-oriented spelling with *all* parameter closers missing.
 
@@ -1640,6 +1662,10 @@ class OutputParser:
             return CALL_START + self.buf
         if self.state == "call" and self.scall is None and not self.bare:
             self._restore_scan_body()
+            # A complete call for a different tool is literal text, not a cut
+            # opener. Do not spend another generation trying to finish it.
+            if call_end(self.buf, final=True) >= 0:
+                return ""
             return CALL_START + self.buf
         if self.state == "content" and self._tail_start:
             tail = self.buf.strip()
@@ -1813,7 +1839,9 @@ class OutputParser:
                 b = rest.find(">", a + 10) if a >= 0 else -1
                 if b < 0:
                     return out
-                name = rest[a + 10:b]
+                name = rest[a + 10:b].strip()
+                if self.schemas and name not in self.schemas:
+                    return out  # Do not announce an undeclared call before _finish_call.
                 self.scall = ToolCall(name=name, arguments={})
                 self.sdeclared = _tool_argument_types(self.schemas.get(name))
                 out.append(Event("tool_start", call=self.scall))
@@ -2307,7 +2335,7 @@ class OutputParser:
                 if kind == "wait":
                     after = ""
                 if after and not after.startswith(FUNC_START) and not FUNC_START.startswith(after):
-                    if self._tail_start and after.startswith("<"):
+                    if (self._tail_start or (self.recover and self.schemas and self._ok_at(i))) and after.startswith("<"):
                         if i:
                             out.append(Event("content", self._track(self.buf[:i])))
                         self.buf, self.state = self.buf[i:], "broken_call"
@@ -2332,6 +2360,12 @@ class OutputParser:
                 # PolyStrata b0dfd379 / 461eeedf (MIT, see NOTICE): withhold only a terminal, unreadable attempt.
                 # If the model carries on with prose, the markup remains part of that answer.
                 close = self.buf.find(CALL_END, len(CALL_START))
+                if 0 <= close <= RCALL_MAX:
+                    repaired = _repair_function_opener(self.buf[len(CALL_START):close], self.schemas)
+                    if repaired is not None:
+                        self.buf = repaired + self.buf[close:]
+                        self.state = "call"
+                        continue
                 if close >= 0 and self.buf[close + len(CALL_END):].strip():
                     end = close + len(CALL_END)
                 elif len(self.buf) > RCALL_MAX:
@@ -2462,6 +2496,10 @@ class OutputParser:
         parse is the text it is instead of an error that ends the request."""
         name = body.strip()[len(FUNC_START):].split(">", 1)[0].strip()
         bare, self.bare = self.bare, False
+        if self.schemas and name not in self.schemas:
+            self._reset_scan()
+            self.state = "content"
+            return [Event("content", self._track(body if bare else CALL_START + body + CALL_END))]
         try:
             call = parse_tool_call(body, self.schemas.get(name))
         except ValueError:

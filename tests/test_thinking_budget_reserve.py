@@ -45,8 +45,16 @@ class ThinkingBudgetReserve(unittest.TestCase):
                   'amount JPY 84,200; invoice after quality approval.')
         limit = 2 * (len(answer) + 1)
         reason, content, done, _ = self.run_reply([self.THOUGHT, answer], limit)
-        self.assertTrue(reason.endswith(server.REASONING_WRAP_UP.split('</think>')[0]))
+        self.assertTrue(reason.endswith(server.QWEN4_REASONING_WRAP_UP.split('</think>')[0]))
         self.assertEqual((content, done['finish'], done['completion_tokens']), (answer, 'stop', limit))
+
+    def test_budget_wrap_matches_the_next_turn_template(self):
+        for model, close in ((QWEN4, '</think>'), ('qwen3.6-35b-a3b', '\n</think>\n\n')):
+            with self.subTest(model=model):
+                reason, content, done, _ = self.run_reply([self.THOUGHT, 'OK'], 320, budget=12, model=model)
+                self.assertEqual(content, 'OK')
+                self.assertEqual(reason, self.THOUGHT[:12] + server.REASONING_WRAP_TEXT + close.split('<')[0])
+                self.assertEqual(done['reasoning_tokens'], 12 + len(server.REASONING_WRAP_TEXT + close.rstrip()))
 
     def test_small_effective_limit_uses_only_the_dialect_close(self):
         answer = 'LH-128-A | Sato | JPY 84,200'
@@ -89,7 +97,7 @@ class ThinkingBudgetReserve(unittest.TestCase):
         self.assertEqual((reason, content), (thought, answer))
 
     def test_late_utf8_boundary_uses_the_bare_close_to_keep_the_reserve(self):
-        wrap_cost = len(server.ByteTokenizer().encode(server.REASONING_WRAP_UP, parse_special=True))
+        wrap_cost = len(server.ByteTokenizer().encode(server.QWEN4_REASONING_WRAP_UP, parse_special=True))
         thought = 'x' * (128 - wrap_cost - 1) + '課'
         answer = 'LH-128-A'
         reason, content, done, _ = self.run_reply([thought + self.THOUGHT, answer], 256)

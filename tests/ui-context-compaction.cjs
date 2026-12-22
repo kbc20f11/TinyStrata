@@ -55,6 +55,28 @@ async function main() {
   const bad = {...cp, fingerprint: "0".repeat(64)};
   check((await C.project(messages, bad)).messages.length === messages.length, "a stale checkpoint falls back to the full transcript");
   check(!await C.valid({...cp, covered: 5}, messages), "a checkpoint cannot bisect a user-assistant turn");
+
+  // The old UI included every record in its semantic fingerprint, even if
+  // it did not know who spoke. Recreate that exact persisted prefix.
+  const partial = [{role: "user", text: "Question"}, {text: "Unattributed"}, ...history()];
+  const oldBytes = JSON.stringify([{files: [], images: [], role: "user", text: "Question", tools: []},
+    {files: [], images: [], text: "Unattributed", tools: []}]);
+  const old = {...cp, covered: 2, summary: "Unattributed", fingerprint: require("node:crypto").createHash("sha256").update(oldBytes).digest("hex")};
+  const repaired = await C.project(partial, old);
+  check(!repaired.checkpoint && !repaired.summary && repaired.messages.length === partial.length - 1,
+    "a cached summary made from a record without a speaker cannot return via the next request");
+  partial.splice(4, 0, {role: "", text: "Unattributed", tools: [{result: "x".repeat(50000)}]});
+  partial.push({role: "other", text: "Unattributed", images: [{url: "data:image/png;base64,AAAA"}]});
+  const intact = clone(partial), sent = [];
+  const compacted = await C.prepare({messages: partial, checkpoint: old, request: {model: "test"}, force: true,
+    serialize, count: async ({messages}) => {sent.push(messages); return {prompt_tokens: sent.length === 1 ? 6000 : 3500, max_context: 16384};},
+    summarize: async (prefix) => {sent.push(prefix); return "New summary";}});
+  check(compacted.changed && sent.length === 3 && !JSON.stringify(sent).includes("Unattributed") &&
+    sent[0].length === partial.length - 3 && sent[1][0].content === "Question", "manual summary, count and recount omit only unknown roles");
+  check(await C.valid(compacted.checkpoint, partial) && C.weight(partial[4]) === 0, "new summaries keep their original transcript offsets");
+  assert.deepEqual(partial, intact); checks++;
+  partial[1].role = "assistant";
+  check(!await C.valid(compacted.checkpoint, partial), "restoring an author invalidates the summary that excluded their words");
   const attached = clone(messages); attached[0].files = [{name: "facts.txt", text: "Original facts"}];
   const attachedCp = await C.create(attached, 6, "The file contains facts.");
   attached[0].files[0].text = "Different facts";

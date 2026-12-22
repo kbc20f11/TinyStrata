@@ -29,6 +29,8 @@
   "chat.toolLimit": "ツールのラウンド上限 {n} 回で停止 (mcp.max_rounds)",
   "chat.untitled": "新しいチャット",
   "chat.you": "あなた",
+  "chat.unknownAuthor": "発言者不明",
+  "chat.excluded": "モデルへの送信と要約から除外",
   "close": "閉じる",
   "code.copy": "コードをコピー",
   "code.label": "コード",

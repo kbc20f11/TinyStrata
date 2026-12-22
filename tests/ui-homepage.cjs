@@ -51,6 +51,24 @@ equal(visible.map((c) => c.id), ["csaved"]);
 equal(existing, before); // Filtering must not delete old rows or change attachment data/revisions.
 equal(H.searchChats(existing, [], H.chatTitle).length, 2); // The caller alone owns homepage filtering.
 
+for (const role of [undefined, null, "", " ", "Assistant", "other", "system", "tool"]) {
+  const unknown = {role, text: "Unattributed entry", images: [{name: "lost.png"}]};
+  const rows = [{role: "user", text: "Question"}, unknown, {role: "assistant", text: "Answer"}];
+  const snapshot = copy(rows);
+  equal(H.searchChats([make(rows)], ["unattributed"], H.chatTitle), []);
+  equal(H.rewind(rows, 1), null);
+  equal(H.editAnswer(rows, 1, "Ignored"), null);
+  equal(H.regenerate(rows, 1), null);
+  const retry = H.regenerate(rows, 2);
+  equal(retry.keep, [rows[0], unknown]);
+  equal(retry.question, rows[0]);
+  equal(H.lostAttachments(retry.question), 0);
+  equal(copy(rows), snapshot);
+  const orphan = [rows[0], rows[2], unknown, {role: "assistant", text: "Orphan"}];
+  equal(H.regenerate(orphan, 3), null);
+  equal(H.regenerate(orphan, 1).keep, [rows[0], unknown]);
+}
+
 const history = [
   make([
     {role: "user", text: "Ｑ４の納品先は？", files: [{name: "明細.txt", text: "資料限定"}]},

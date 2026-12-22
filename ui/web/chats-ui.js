@@ -517,7 +517,8 @@ function msgActions(m, i) {
     add("copy", copy, copy, (b) => copyText(m.text || "", b), !m.text, "data-msg-user-copy");
     add("edit", edit, edit, () => editUserAt(i), historyRequestLocked(), "data-msg-user-edit");
   } else {
-    add("refresh", tr("hist.regenerate", "Regenerate"), tr("hist.regenerateTitle", "Ask for a new answer to this question. Tools may run again."), () => regenerateAt(i), historyRequestLocked());
+    if (H.questionIndex(messages, i) >= 0)
+      add("refresh", tr("hist.regenerate", "Regenerate"), tr("hist.regenerateTitle", "Ask for a new answer to this question. Tools may run again."), () => regenerateAt(i), historyRequestLocked());
     add("edit", tr("hist.editAnswer", "Edit answer"), tr("hist.editAnswerTitle", "Correct the answer's text. No request is sent."), () => editAnswerAt(i));
     add("clock", tr("hist.rewind", "Rewind to here"), tr("hist.rewindTitle", "Go back to this point in the chat"), () => openRewind(i));
   }
@@ -570,7 +571,7 @@ function regenerateAt(i) {
   const plan = H.regenerate(messages, i);
   if (!plan) return false;
   // generateReply validates the projected history after checking its summary.
-  if (H.lostAttachments(messages[plan.keep.length - 1])) {
+  if (H.lostAttachments(plan.question)) {
     toast("warn", tr("hist.lostTitle", "Attachments need to be added again"), tr("hist.lostText", "This browser kept their names, not their contents. Start a new chat and attach them again."), 7000);
     return false;
   }
@@ -637,7 +638,7 @@ function sendUserEdit(i, text) {
 
 // edit an answer: its text, in place. The old thinking and tool calls go, and so do the messages after it.
 function editAnswerAt(i) {
-  if (!historyReady() || !messages[i]) return false;
+  if (!historyReady() || messages[i]?.role !== "assistant") return false;
   const m = messages[i], el = $("chat").querySelector(`[data-i="${i}"]`);
   const later = messages.length - i - 1;
   const box = node("div", "history-editor");
@@ -682,7 +683,7 @@ function saveAnswerEdit(i, text) {
 
 // "Rewind to here" asks what to do (#3823): go back HERE (this chat, with an Undo) or BRANCH (a new chat, this one stays)
 function openRewind(i) {
-  if (!historyReady() || !messages[i]) return false;
+  if (!historyReady() || (messages[i]?.role !== "user" && messages[i]?.role !== "assistant")) return false;
   const m = messages[i], el = $("chat").querySelector(`[data-i="${i}"]`);
   const user = m.role === "user";
   const box = node("div", "history-panel");

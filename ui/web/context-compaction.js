@@ -3,6 +3,7 @@
 "use strict";
 (function (root) {
   const VERSION = 1;
+  const isTurn = (message) => message?.role === "user" || message?.role === "assistant";
   const positive = (n) => Number.isFinite(n) && n > 0;
   const aborted = (signal) => { if (signal?.aborted) throw new DOMException("圧縮を中止しました。", "AbortError"); };
   function failure(message, code) { const error = new Error(message); error.code = code; return error; }
@@ -25,6 +26,9 @@
   const take = (item, keys) => Object.fromEntries(keys.filter((key) => item?.[key] !== undefined).map((key) => [key, item[key]]));
   const image = (item) => take(item, ["name", "url", "data_url"]);
   function semantic(message) {
+    // Keep saved indices stable. A distinct placeholder invalidates summaries
+    // that older versions may have made from an unattributed message.
+    if (!isTurn(message)) return null;
     const item = take(message, ["role", "text", "reasoning"]);
     item.images = (message.images || []).map(image);
     item.files = (message.files || []).map((file) => take(file, ["name", "text"]));
@@ -56,12 +60,13 @@
   }
   async function project(messages, checkpoint) {
     const kept = await valid(checkpoint, messages) ? checkpoint : null;
-    return {checkpoint: kept, summary: kept?.summary || "", messages: messages.slice(kept?.covered || 0)};
+    return {checkpoint: kept, summary: kept?.summary || "", messages: messages.slice(kept?.covered || 0).filter(isTurn)};
   }
 
   // Approximate weights choose a whole-turn boundary only. The actual tokenizer
   // must count the projected prompt before any checkpoint is accepted.
   function weight(message) {
+    if (!isTurn(message)) return 0;
     const text = (value) => typeof value === "string" ? value.length : value == null ? 0 : canonical(value).length;
     return Math.max(1, text(message.text) + text(message.reasoning) +
       (message.images || []).length * 4096 + (message.files || []).reduce((sum, file) => sum + text(file.text), 0) +
@@ -82,7 +87,8 @@
     for (let index = messages.length - 1; index >= 0; index--) suffix[index] = suffix[index + 1] + weights[index];
     const active = suffix[from] + (checkpoint?.summary?.length || 0);
     const covered = candidates.find((index) => suffix[index] <= active * retainFraction) ?? candidates[candidates.length - 1];
-    return {covered, from, prefix: messages.slice(from, covered), recent: messages.slice(covered), previousSummary: checkpoint?.summary || ""};
+    return {covered, from, prefix: messages.slice(from, covered).filter(isTurn), recent: messages.slice(covered).filter(isTurn),
+      previousSummary: checkpoint?.summary || ""};
   }
   // A display hint only: prepare() still verifies source identity and token
   // counts before returning a replacement projection.

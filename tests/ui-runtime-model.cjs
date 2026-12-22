@@ -171,6 +171,13 @@ async function main() {
   check(wire[2].content[0].text.includes("担当: 田中") && wire[2].content[1].type === "image_url", "document and image input are preserved");
   check(wire.map((row) => row.role).join() === "system,assistant,user,assistant,tool,assistant,user", "summary, assistant tool call and tool result retain their original roles and order");
   check(JSON.stringify(rows) === JSON.stringify(original), "serialization does not modify saved attachments or historical model labels");
+  const partial = copy(rows);
+  for (const role of [undefined, null, "", "assistant ", "unknown", "system", "tool"])
+    partial.splice(1, 0, {...copy(rows[1]), role, text: "Unattributed", reasoning: "Private", tools: [{id: "skip", round: 1, result: "Skip"}]});
+  const snapshot = copy(partial);
+  assert.deepEqual(copy(f.apiMessages(partial)), copy(f.apiMessages(rows)), "unattributed records never become answers or tool calls");
+  assert.deepEqual(copy(partial), snapshot, "the original history is not repaired by guessing a speaker");
+  checks += 2;
   const imagesOn = f.apiMessageSerializer();
   Object.assign(f.health, {vision_supported: true, vision_enabled: false});
   const imagesOff = f.apiMessageSerializer();
@@ -196,6 +203,9 @@ async function main() {
   f = fixture();
   const history = Array.from({length: 6}, (_, i) => [{role: "user", text: `資料${i}: 数量${i + 1}、担当者${i}、承認後のみ`},
     {role: "assistant", text: `資料${i}を確認`}]).flat();
+  history.splice(1, 0, {text: "Unknown author", images: [{url: "data:image/png;base64,AAAA"}]});
+  history.push({role: "", text: "Unknown author", tools: [{id: "skip", round: 1, result: "Skip"}]});
+  f.canUseModelImages = (rows) => !rows.some(row => row.images?.length);
   const m = {role: "assistant", text: "", reasoning: ""};
   f.messages = history.concat(m);
   f.chat.messages = f.messages; // The compaction checkpoint belongs to this transcript.
@@ -210,6 +220,8 @@ async function main() {
   f.summarizeContext = async (messages, limit, request) => { summaries.push({messages: copy(messages), model: request.model}); return "担当・期限・数量・承認条件を保持した過去の会話"; };
   let prepared = await f.prepareContext(body, history, m, new AbortController().signal, serialize);
   check(counts.length === 2 && summaries.length === 1, "representative long history is counted, summarized and recounted");
+  check(!JSON.stringify([counts, summaries, prepared.messages]).includes("Unknown author"),
+    "unattributed text and attachments cannot block or enter automatic compaction");
   check([...counts.map((request) => request.messages), summaries[0].messages, prepared.messages].every((messages) => hasModel(messages, body.model)), "count, summary input and final prompt share the original model snapshot");
   check([...counts.map((request) => request.messages), summaries[0].messages, prepared.messages].every((messages) => dateLine(messages).includes("2026-11-18 (Asia/Tokyo)")) && f.clockReads === 1, "count, summary and recount retain the same daily context across midnight");
   check(counts.every((request) => request.model === body.model) && summaries[0].model === body.model, "wire model and runtime identity stay consistent through asynchronous compaction");
@@ -221,6 +233,7 @@ async function main() {
   f.contextJson = async () => { const error = new Error("old API"); error.status = 404; throw error; };
   prepared = await f.prepareContext(body, history, m, new AbortController().signal, serialize);
   check(hasModel(prepared.messages, body.model), "older-API retry fallback uses the same snapshot");
+  check(!JSON.stringify(prepared.messages).includes("Unknown author"), "the compatibility path also ignores untrusted records");
 
   // The resource dialog has its own compaction entry point; it must pin the
   // request too, even though it is cancelled if external switching wins.
@@ -236,6 +249,7 @@ async function main() {
   vm.runInContext(block(resources, "async function compactResourceKV(", "async function applyResourcePlacement("), f);
   await assert.rejects(f.compactResourceKV({signal: new AbortController().signal, model: "qwen3.6-35b-a3b", onProgress() {}}), (error) => error.name === "AbortError"); checks++;
   check(manualCounts.length === 2 && manualCounts.every((request) => hasModel(request.messages, request.model)) && hasModel(manualSummary, "qwen3.6-35b-a3b"), "manual KV compaction keeps identity aligned with its request before cancelling an external model change");
+  check(!JSON.stringify([manualCounts, manualSummary]).includes("Unknown author"), "manual compaction also excludes unattributed records");
   check([...manualCounts.map((request) => request.messages), manualSummary].every((messages) => dateLine(messages).includes("2026-11-18 (Asia/Tokyo)")), "manual KV compaction also pins the date before an asynchronous midnight change");
   console.log(`PASS ${checks} runtime model metadata checks (no network/model)`);
 }

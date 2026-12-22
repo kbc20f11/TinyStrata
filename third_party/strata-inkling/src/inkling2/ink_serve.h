@@ -57,8 +57,9 @@ struct SampleOpts {
     float pres = 0.0f;
     int last_n = 64;
     uint64_t seed = 0;
-    int hold_budget = 0;       // hold=N:ID reasoning budget
+    int hold_budget = 0;       // hold=N:END[:BEGIN] reasoning budget
     int32_t hold_token_id = -1;
+    int32_t hold_begin_id = -1;
     int pen_from = 0;
 
     bool greedy() const noexcept { return temperature <= 0.0f; }
@@ -401,7 +402,9 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
             size_t col = val.find(':');
             if (col != std::string::npos) {
                 r.s.hold_budget = std::atoi(val.substr(0, col).c_str());
-                r.s.hold_token_id = std::atoi(val.substr(col + 1).c_str());
+                r.s.hold_token_id = std::atoi(val.c_str() + col + 1);
+                size_t begin = val.find(':', col + 1);
+                if (begin != std::string::npos) r.s.hold_begin_id = std::atoi(val.c_str() + begin + 1);
             }
         } else if (key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") {
             continue;
@@ -486,6 +489,21 @@ struct ActiveReq {
     double gov_gain = -1.0;    // smoothed gain of the last windows (< 0: none yet)
 
     int prompt_read() const { return prefill_pos - reused_tokens; }
+
+    // GEN/BGEN can pause between any two emitted tokens, even in a verified
+    // draft. A natural channel close disarms the budget for the entire answer.
+    bool hit_hold(int32_t tok) {
+        if (is_ext_gen || s.hold_budget <= 0) return false;
+        if (tok == s.hold_token_id) {
+            s.hold_budget = 0;
+            return false;
+        }
+        // Mirror the server's post-token channel test: count the thinking
+        // opener itself, but not a role header or a direct, unreasoned reply.
+        if (s.hold_begin_id >= 0 && tok != s.hold_begin_id) return false;
+        s.hold_begin_id = -1;
+        return --s.hold_budget == 0;
+    }
 };
 
 struct ServeConfig {
@@ -582,7 +600,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
           use_dspark ? "dspark" : "off",
           images_ok ? 1 : 0, c.image_token_id, kMaxParallelSlots, st.vram_experts_loaded, st.total_experts);
     report_memory();
-    proto("READY %d stop hold holdb", eff_max_ctx);
+    proto("READY %d stop hold holdb inkling_hold", eff_max_ctx);
 
     std::vector<ActiveReq> reqs(P);
     std::unordered_map<std::string, int> req_id_to_slot;
@@ -986,6 +1004,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         else proto("BT %d %d", rq.slot, tok);
 
                         if (is_stop_tok(tok)) { fin = "stop"; done = true; break; }
+                        if (rq.hit_hold(tok)) { fin = "hold"; done = true; break; }
                         if (rq.generated >= rq.max_new) { fin = "length"; done = true; break; }
                         if (cfg.anti_loop && detect_repetition_loop(rq.gen_ids)) { fin = "stop"; done = true; break; }
                     }
@@ -1052,6 +1071,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     else proto("BT %d %d", rq.slot, tok);
 
                     if (is_stop_tok(tok)) { fin = "stop"; done = true; ++accepted; break; }
+                    if (rq.hit_hold(tok)) { fin = "hold"; done = true; ++accepted; break; }
                     if (rq.generated >= rq.max_new) { fin = "length"; done = true; ++accepted; break; }
                     if (cfg.anti_loop && detect_repetition_loop(rq.gen_ids)) { fin = "stop"; done = true; ++accepted; break; }
                     if (i < nd && draft_ok) {
@@ -1063,15 +1083,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         break;
                     }
                 }
-                if (!done) {
+                // A non-finite result already reset the slot. Every other exit
+                // must leave KV and ShortConv at the consumed input boundary.
+                if (!done || fin) {
                     if (accepted <= nd) {
                         // Rolled back to anchor + accepted tokens
                         backend.rollback_slot(rq.slot, rq.cur_pos + accepted);
                     }
                     rq.cur_pos += accepted;
-                    if (spec_adapt) gov_step(rq, accepted, (now_s() - gov_b0) * 1000.0);
-                } else if (fin) {
-                    finish_req(rq, fin);
+                    if (fin) finish_req(rq, fin);
+                    else if (spec_adapt) gov_step(rq, accepted, (now_s() - gov_b0) * 1000.0);
                 }
                 continue;
             }
@@ -1261,7 +1282,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
 
             const bool stop = is_stop_tok(tok);
             const bool hit_len = (rq.generated >= rq.max_new) || (rq.cur_pos + 1 >= eff_max_ctx);
-            const bool hit_hold = (rq.s.hold_budget > 0 && rq.generated >= rq.s.hold_budget && tok != rq.s.hold_token_id);
+            const bool hit_hold = rq.hit_hold(tok);
             const bool hit_loop = cfg.anti_loop && detect_repetition_loop(rq.gen_ids);
 
             if (rq.is_solo) {

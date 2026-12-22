@@ -216,6 +216,7 @@ The UI search/Python tool integration and SQLite history were independently
 implemented after consulting Open WebUI at
 f7ac7ee10962ddec0017f5c29b6740d9b9c5faca (https://github.com/open-webui/open-webui).
 The Japanese citation preview also draws on the issue described in Open WebUI #36764.
+Handling of history entries without an author follows the case in Open WebUI #36924.
 No Open WebUI source or branding assets are incorporated. Its distribution
 license includes branding restrictions.
 Browser Python uses the separately downloaded, pinned Pyodide 314.0.7 runtime
@@ -483,3 +484,9 @@ the Strata contributors, VecSzn and the PolyStrata contributors).
 The Intel Qwen4 prompt indexer adapts the XMX products and Xe intrinsics
 from simplexai-labs/PolyStrata 854b23a6c (MIT, copyright 2026 Niko1221 and
 the Strata contributors, VecSzn and the PolyStrata contributors).
+
+Qwen tool envelope recovery and Qwen4 reasoning-budget formatting address
+cases from Niko1221/Strata 642d27b6a (#6032, #8562, MIT). Inkling draft
+stops and rollback follow Strata #10691 (62a269cccc) and #7225 (d1b0410c6f),
+with channel-aware budget tracking and capability negotiation in TinyStrata.
+Qwen4 expert transfer checks address jesdga95/basalt #3583 (MIT).

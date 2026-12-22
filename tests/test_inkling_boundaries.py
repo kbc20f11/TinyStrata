@@ -34,6 +34,73 @@ class ChannelTokenizer(server.ByteTokenizer):
     special_tokens = {tag: 256 + i for i, tag in enumerate(SPECIALS)}
 
 
+class InklingBudget(unittest.TestCase):
+    def reply(self, thought, budget, *, capable=True, close=False, prompt_start=wire.MSG_MODEL):
+        tok = ChannelTokenizer()
+        engine = server.MockEngine(tok, "")
+        engine.inkling_hold = capable
+        svc = server.Service(engine, tok, SimpleNamespace(call_format="inkling2"), model_name="inkling-2-mini")
+        answer = wire.MSG_MODEL + wire.CONTENT_TEXT + "納品-007、500円" + wire.END_MSG + server.IM_END
+        prefix = tok.encode("資料")
+        script = answer if thought is None else (
+            prompt_start + wire.CONTENT_THINK + thought + (wire.END_MSG + answer if close else ""))
+        source = tok.encode(script, parse_special=True)
+        passes = []
+
+        def generate(ids, limit, sampling, cancel):
+            keys = server.StrataEngine.sampling_keys(sampling, arch="inkling2_loop")
+            hold = next((k[5:] for k in keys.split() if k.startswith("hold=")), None)
+            passes.append((ids, hold))
+            remaining = source[len(ids) - len(prefix):]
+            if wire.END_MSG in tok.decode(ids):
+                remaining = tok.encode(answer, parse_special=True)
+            result = "stop"
+            if hold:
+                count, end, *start = map(int, hold.split(":"))
+                if start:
+                    count += remaining.index(start[0]) if start[0] in remaining else len(remaining)
+                if count < len(remaining) and end not in remaining[:count]:
+                    remaining, result = remaining[:count], "hold"
+            yield from remaining[:limit]
+            engine.last = {"finish": result}
+
+        engine.generate = generate
+        options = {"reasoning_budget_tokens": budget, "hold": "1:0", "_tinystrata_inkling_hold": "1:0"}
+        reply = list(svc.run(prefix, True, [], 512, options, threading.Event()))
+        events = [v for k, v in reply if k == "event"]
+        done = next(v for k, v in reply if k == "done")
+        self.assertEqual((done["finish"], text(events, "content")), ("stop", "納品-007、500円"))
+        return passes, text(events, "reasoning")
+
+    def test_inkling_holds_resume_headers_and_split_utf8_before_wrap(self):
+        for start in ("", wire.MSG_MODEL):
+            with self.subTest(start=start):
+                passes, reasoning = self.reply("課題を確認", 2, prompt_start=start)
+                end = ChannelTokenizer.special_tokens[wire.END_MSG]
+                begin = ChannelTokenizer.special_tokens[wire.CONTENT_THINK]
+                self.assertEqual(passes[0][1], f"2:{end}:{begin}")
+                self.assertIsNone(passes[-1][1])
+                self.assertEqual(reasoning, "課" + wire.REASONING_WRAP_UP.removesuffix(wire.END_MSG))
+                self.assertEqual(ChannelTokenizer().decode(passes[-1][0]),
+                                 "資料" + start + wire.CONTENT_THINK + "課" + wire.REASONING_WRAP_UP)
+
+    def test_natural_channel_end_releases_the_answer(self):
+        for thought in ("x", None):
+            passes, reasoning = self.reply(thought, 3, close=True)
+            self.assertEqual((len(passes), reasoning), (1, thought or ""))
+
+    def test_role_header_does_not_trigger_an_extra_generation(self):
+        passes, reasoning = self.reply("xyz", 3)
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(reasoning, "xy" + wire.REASONING_WRAP_UP.removesuffix(wire.END_MSG))
+
+    def test_old_engine_and_disabled_budget_never_receive_a_hold(self):
+        for capable, budget in ((False, 2), (True, 0)):
+            with self.subTest(capable=capable, budget=budget):
+                passes, _ = self.reply("xyz", budget, capable=capable, close=not budget)
+                self.assertTrue(all(hold is None for _, hold in passes))
+
+
 class InklingBoundaries(unittest.TestCase):
     def check_call(self, events, hidden="", visible="", args=ARGS):
         self.assertEqual(text(events, "reasoning"), hidden)

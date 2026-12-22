@@ -65,6 +65,17 @@ function fixture() {
 
 {
   const f = fixture(), {ctx, b} = f;
+  ctx.busy = null;
+  const unknown = {text: "Missing author"}, orphan = {role: "assistant", text: "No matching question"};
+  b.messages.splice(2, 0, unknown, orphan);
+  equal(ctx.msgActions(unknown, 2), null);
+  equal(ctx.msgActions(orphan, 3).children.map(button => button.attributes["aria-label"]), ["Edit answer", "Rewind to here"]);
+  for (const i of [2, 3]) equal(ctx.regenerateAt(i), false);
+  equal(f.requests(), 0);
+  equal(f.saved, []);
+}
+{
+  const f = fixture(), {ctx, b} = f;
   equal(f.localLocked(), false);
   equal(f.requestLocked(), true);
   const answerButtons = ctx.msgActions(b.messages[1], 1).children;

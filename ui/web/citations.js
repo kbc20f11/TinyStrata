@@ -174,7 +174,7 @@
       while (numbers.has(nextNumber)) nextNumber++;
       return shown;
     };
-    const observe = (message) => (Array.isArray(message?.tools) ? message.tools : []).flatMap((tool) => {
+    const observe = (message) => (message?.role === "assistant" && Array.isArray(message.tools) ? message.tools : []).flatMap((tool) => {
       const source = evidence(tool);
       return source ? [add(source)] : [];
     });
