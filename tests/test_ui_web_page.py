@@ -115,6 +115,24 @@ class PageTests(unittest.TestCase):
         self.assert_code('decode_error', lambda: page.extract_text(b'\xff\xff', 'text/plain'))
         self.assert_code('decode_error', lambda: page.extract_text(b'text', 'text/plain;charset=not-an-encoding'))
 
+    def test_web_shift_jis_labels_read_windows_extensions_strictly(self):
+        title = '入札結果①'
+        text = '㈱東西　担当 髙橋、12,500円、受渡日 2027年1月12日'
+        raw = text.encode('cp932')
+        for label in ('csshiftjis', 'ms932', 'ms_kanji', 'Shift-JIS',
+                      'Shift_JIS', 'sjis', 'Windows-31J', 'x-sjis'):
+            with self.subTest(label=label):
+                html = f'<meta charset="{label}"><title>{title}</title><p>{text}</p>'
+                value, _ = self.fetch([Response(html.encode('cp932'), headers={'Content-Type': 'text/html'})])
+                self.assertEqual(value['title'], title)
+                self.assertEqual(value['text'], text.replace('　', ' '))
+                mime = f'text/plain; charset="{label}"'
+                self.assertEqual(page.extract_text(raw, mime)['text'], value['text'])
+                self.assert_code('decode_error', lambda: page.extract_text(raw + b'\x81', mime))
+        for invalid in (b'\xa0', b'\xfd', b'\xfe', b'\xff'):
+            self.assert_code('decode_error', lambda: page.extract_text(raw + invalid, 'text/plain;charset=sjis'))
+        self.assert_code('decode_error', lambda: page.extract_text(raw, 'text/plain'))
+
     def test_malformed_html_hidden_tags_and_plain_charset(self):
         value = page.extract_text(b'<title>Title</title><p aria-hidden>Shown</p><div hidden><b>Secret</div><p>Next', 'text/html')
         self.assertIn('Shown', value['text'])

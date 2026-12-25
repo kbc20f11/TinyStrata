@@ -80,6 +80,7 @@
 !/tests/test_windows_release.py
 !/tests/test_qwen4_managed.py
 !/tests/test_qwen4_native_usage.py
+!/tests/test_qwen4_reasoning_recovery.py
 !/tests/test_qwen4_model_lifecycle.py
 !/tests/test_proofread.py
 !/tests/test_proofread_text.py
@@ -203,6 +204,8 @@
 !/tests/test_api_key_runtime.py
 !/tests/test_structured_output.py
 !/tests/qwen4-cache-ple-recovery.cpp
+!/tests/qwen4-kv-stream-bounds.cu
+!/tests/vision-image.cpp
 !/tests/qwen4-mtp-fallback.py
 !/tests/qwen4-sycl-ple-recovery.cpp
 !/tests/qwen4-sycl-kv-finite.cpp

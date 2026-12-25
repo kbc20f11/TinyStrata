@@ -6,6 +6,19 @@ from serve import frontend, mcp, responses
 
 
 class ToolSchemaTests(unittest.TestCase):
+    def test_nonfinite_tool_arguments_remain_json_text(self):
+        # Strings, finite numbers and arbitrarily large integer IDs keep their types.
+        for token in ("NaN", "-Infinity", "Infinity", "1e999", "-1.0e+400"):
+            with self.subTest(token=token):
+                self.assertEqual(frontend.coerce_tool_value(token, "number"), token)
+                self.assertEqual(frontend.parse_gemma_tool_call("call:f{x:" + token + "}").arguments["x"], token)
+                self.assertEqual(frontend.parse_lfm2_tool_calls("[f(x=" + token + ")]")[0].arguments["x"], token)
+                body = '{"name":"f","arguments":{"items":[1.25,9007199254740993,' + token + ']}}'
+                call = frontend.json_tool_call(body, {"f": {}})
+                self.assertEqual(call.arguments["items"], [1.25, 9007199254740993, token])
+        self.assertEqual(frontend.coerce_tool_value("1e2", "number"), 100)
+        self.assertEqual(frontend.coerce_tool_value("1e2", "string"), "1e2")
+
     def test_bad_properties_on_all_routes(self):
         for props in ([], ["city"], "city", None, True, {"city": ["string"]}):
             params = {"type": "object", "properties": props}

@@ -23,8 +23,11 @@ assert.equal(press("Enter", {shiftKey: true}), false);
 assert.equal(sent, 0);
 assert.equal(press("Enter"), true);
 assert.equal(sent, 1);
-vm.runInContext(slice(chats, "function renameChat(", "function setSidebar("), ctx);
-const rename = () => ctx.renameChat({querySelector() { return {replaceWith() {}}; }}, {});
+let titleFocused = 0;
+const row = {dataset: {id: "chat"}, querySelector() { return {replaceWith() {}, focus() { titleFocused++; }}; }};
+input.querySelectorAll = () => [row];
+vm.runInContext(slice(chats, "function sidebarFocusAfterChange(", "function setSidebar("), ctx);
+const rename = () => ctx.renameChat(row, {id: "chat"});
 rename();
 for (const key of ["Enter", "Escape"]) {
   assert.equal(press(key, {isComposing: true}), false);
@@ -33,10 +36,16 @@ for (const key of ["Enter", "Escape"]) {
 assert.equal(rendered, 0);
 press("Enter");
 assert.equal(saved, 1);
+assert.equal(titleFocused, 1);
 rename();
 press("Escape");
 assert.equal(rendered, 2);
 assert.equal(saved, 1);
+assert.equal(titleFocused, 2);
+rename();
+handlers.blur();
+assert.equal(titleFocused, 2, "clicking elsewhere must not move focus back to the title");
+assert.equal(saved, 2);
 
 vm.runInContext(slice(app, "function unknownFileType(", "async function addFiles("), ctx);
 (async () => {

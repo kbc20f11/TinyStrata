@@ -56,6 +56,24 @@ class FitMaxTokens(unittest.TestCase):
             message["content"] += "x" * (prompt_tokens - base)
         return req
 
+    def test_video_is_not_silently_omitted_from_count_or_generation(self):
+        self.start()
+        req = self.chat(max_tokens=50)
+        req["messages"][0]["content"] = [
+            {"type": "text", "text": "何が映っていますか？"},
+            {"type": "video_url", "video_url": {"url": "https://example.invalid/private.mp4"}},
+        ]
+        for path in ("/v1/chat/token-count", "/v1/chat/completions"):
+            for stream in (False, True):
+                error = self.post({**req, "stream": stream}, status=400, path=path)["error"]["message"]
+                self.assertIn("messages[0].content[1]", error)
+                self.assertIn("video_url", error)
+                self.assertNotIn("private.mp4", error)
+        self.engine.generate.assert_not_called()
+        req["messages"][0]["content"].pop()
+        self.post(req)
+        self.engine.generate.assert_called_once()
+
     def test_same_input_and_limit_at_64k_and_128k(self):
         self.start()
         self.post(self.chat(max_tokens=32000, fit_max_tokens=True))

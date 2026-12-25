@@ -224,6 +224,22 @@ def focused_recovery_prompt(tok, ids, generated):
     return None
 
 
+def qwen4_recovery_prompt(tok, ids, generated, *, effort_end):
+    """Match only Qwen4's native effort turn, including the punctuation merged by BPE with the tool header."""
+    formats = ((EFFORT_TURN + "<|im_start|>assistant\n<think>",) if effort_end else
+               (EFFORT_TURN, "<|im_start|>system\n{}\n\n# Tools"))
+    for form in formats:
+        for level in ("high", "xhigh"):
+            old = tok.encode(form.format(f"Reasoning effort is set to {level}."), parse_special=True)
+            at = len(ids) - len(old) if effort_end else 0
+            if at < 0 or ids[at:at + len(old)] != old:
+                continue
+            new = tok.encode(form.format("Reasoning effort is set to low."), parse_special=True)
+            if len(new) <= len(old):  # keep the original context and completion budget valid
+                return ids[:at] + new + ids[at + len(old):] + list(generated)
+    return None
+
+
 TOOL_TAIL_RETRY_NOTE = (
     "\nA tool call at the end of the answer could not be read and was not run. "
     "Continue from the text already written, without repeating it. "
@@ -4730,7 +4746,7 @@ class Service:
         req = self.with_shared(req, "openai")
         int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)  # same type validation as chat
         bias_api.validate_request(req, self.engine, len(getattr(self.tok, "tokens", ())) or None)
-        messages, tools, kw = openai_to_messages(req, inkling2=self.call_format == "inkling2")
+        messages, tools, kw = openai_to_messages(req, inkling2=self.call_format == "inkling2", qwen4=self.model == qwen4.MODEL)
         if tool_choice_of(req.get("tool_choice"))[0] == "none":
             tools = None
         force = forced_call(req.get("tool_choice"), tools, call_format=self.call_format)
@@ -5680,7 +5696,11 @@ class Service:
                                             looped = True        # #728: end the reply here, as for a repeated token
                                             break
                                         if not emb and inkling_files is None and self.call_format != "gemma":
-                                            recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
+                                            if self.model == qwen4.MODEL:
+                                                recover_prompt = qwen4_recovery_prompt(
+                                                    self.tok, ids, raw_ids, effort_end=self.effort_end)
+                                            else:
+                                                recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
                                             if recover_prompt is not None:
                                                 break
                                 if budget and parser.state == "reasoning":
@@ -5755,6 +5775,9 @@ class Service:
                             if want != tuple(float((sampling or {}).get(k) or 0)
                                              for k in ("temperature", "presence_penalty")):
                                 sampling = {**(sampling or {}), "temperature": want[0], "presence_penalty": want[1]}
+                            # A shorter leading directive also moves the user-turn checkpoint.
+                            if self.model == qwen4.MODEL and not self.effort_end and "_tinystrata_turn_at" in sampling:
+                                sampling["_tinystrata_turn_at"] += len(recover_prompt) - len(ids) - len(raw_ids)
                             prompt = recover_prompt
                             with self.status_lock:
                                 st["reasoning_recoveries"] = recovery_count
@@ -6697,7 +6720,7 @@ def make_handler(svc: Service):
         def _json(self, code, obj, headers=None):
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             for k, v in (headers or {}).items():
                 self.send_header(k, str(v))
             self._cors()
@@ -7295,7 +7318,7 @@ def make_handler(svc: Service):
 
         def _sse(self):
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")   # nginx and similar proxies pass each event at once
             self._cors()
@@ -7312,7 +7335,7 @@ def make_handler(svc: Service):
         def _openai(self, req):
             req = svc.with_shared(req, "openai")
             bias_api.normalize(req.get("logit_bias"), len(getattr(svc.tok, "tokens", ())) or None)
-            messages, tools, kw = openai_to_messages(req, inkling2=svc.call_format == "inkling2")
+            messages, tools, kw = openai_to_messages(req, inkling2=svc.call_format == "inkling2", qwen4=svc.model == qwen4.MODEL)
             self._no_local_images(messages)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
                 tools = None

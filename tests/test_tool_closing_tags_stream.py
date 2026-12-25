@@ -77,6 +77,44 @@ class ClosingTagsStream(unittest.TestCase):
                         cases += 1
         self.assertEqual(cases, 1662)
 
+    def test_xml_file_keeps_its_own_parameter_and_function_closers(self):
+        xml = ('<catalog>\n<function name="出荷">\n<parameter name="lot">A17</parameter>\n'
+               '</function>\n<function name="検品"><parameter>20件</parameter></function>\n</catalog>')
+        for params in (dict(content=xml, path="出荷.xml"), dict(path="出荷.xml", content=xml)):
+            text = qwen("write_file", **params) + qwen("read", path="next.txt")
+            for stream in (False, True):
+                for recover in (False, True):
+                    for label, pieces in partitions(text):
+                        with self.subTest(stream=stream, recover=recover, partition=label):
+                            parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=stream, recover=recover)
+                            events = []
+                            for piece in pieces:
+                                events.extend(parser.feed(piece))
+                            events.extend(parser.finish("stop"))
+                            self.assert_calls(events, [("write_file", params), ("read", {"path": "next.txt"})], stream)
+                            self.assertFalse(any(e.kind == "content" and e.text.strip() for e in events))
+
+    def test_large_xml_value_streams_beyond_lookahead_and_buffer_compaction(self):
+        prefix = '<file><function>保存先は<parameter name="path">倉庫</parameter></function>'
+        content = prefix + "<note>" + ("明細" * 3000) + "</note></file>"
+        text = qwen("write_file", path="出荷.xml", content=content)
+        parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, recover=True)
+        events = []
+        for index in range(0, len(text), 13):
+            events.extend(parser.feed(text[index:index + 13]))
+        events.extend(parser.finish("stop"))
+        self.assert_calls(events, [("write_file", {"path": "出荷.xml", "content": content})], True)
+
+    def test_xml_mentions_self_closers_and_literal_pair(self):
+        for content in ('Use <parameter> tags.', '<help>\n<parameter> is a tag', '<file><parameter name="a"/></file>',
+                        'The file ends with </parameter>\n</function>\nthen the remaining text.'):
+            parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, recover=True)
+            params = dict(content=content, path="guide.txt")
+            events = []
+            for char in qwen("write_file", **params):
+                events.extend(parser.feed(char))
+            self.assert_calls(events + parser.finish("stop"), [("write_file", params)], True)
+
     def test_split_closer_held_and_bounded_prose(self):
         for cut in range(len(CALL_END)):
             self.assertEqual(_close_verdict(FUNC_END + "\n" + CALL_END[:cut], False), "hold")

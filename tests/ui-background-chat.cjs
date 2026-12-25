@@ -42,7 +42,7 @@ function fixture() {
     terminalMessageElement: m => ctx.messages.includes(m) ? {message: m} : null,
   };
   vm.createContext(ctx);
-  for (const name of ["generatingChat", "saveChat", "chatDraft", "deletableChatIndex", "deleteChat", "removeChat"]) vm.runInContext(production(name, chatsSource), ctx);
+  for (const name of ["generatingChat", "saveChat", "chatDraft", "deletableChatIndex", "deleteChat", "sidebarFocusAfterChange", "removeChat"]) vm.runInContext(production(name, chatsSource), ctx);
   for (const name of ["prepareContext", "settlePending", "pendingNow", "releasePending", "send"]) vm.runInContext(production(name), ctx);
   return {ctx, A, B, values, writes, removed, calls, input};
 }
@@ -52,8 +52,11 @@ function deletionFixture() {
   const dialog = Object.assign(ctx.$("chat-delete-dialog"), {
     open: false, showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
   });
-  ctx.$("sidebar-list").querySelector = () => null;
-  ctx.$("sidebar-new").focus = () => {};
+  ctx.searchWords = [];
+  ctx.$("sidebar-list").querySelectorAll = () => ctx.chats.map(({id}) => ({
+    dataset: {id}, querySelector: () => ({focus() { ctx.focused = id; }}),
+  }));
+  for (const id of ["sidebar-new", "sidebar-search"]) ctx.$(id).focus = () => {ctx.focused = id;};
   ctx.renderChat = () => {};
   ctx.toast = () => calls.push("toast");
   ctx.composerDraft = ctx.chatDraft(B);
@@ -261,9 +264,25 @@ async function main() {
     confirm.onclick();
     equal(removed, ["A"], "confirmation follows only the original chat through reordering");
     equal(ctx.chats, [B], "the other record stays in the list");
+    equal(ctx.focused, B.id, "deleting the last row focuses the preceding title");
     equal(ctx.composerDrafts.has(A.id), false, "the deleted draft is discarded");
     equal(input.value, "B unsent draft", "deleting a hidden chat leaves the composer untouched");
     equal(calls.includes("toast"), false, "deletion has no undo notification");
+  }
+  {
+    const {ctx, A, B, confirm} = deletionFixture();
+    const C = {...A, id: "C"};
+    ctx.chats.push(C);
+    ctx.deleteChat(B);
+    confirm.onclick();
+    equal(ctx.focused, C.id, "deleting the middle row focuses the next title");
+    equal(ctx.chatId, C.id, "deleting the active chat opens the same neighboring title");
+    ctx.searchWords = ["Archive"];
+    const rows = ctx.$("sidebar-list").querySelectorAll;
+    ctx.$("sidebar-list").querySelectorAll = () => rows().filter(row => row.dataset.id === C.id);
+    ctx.deleteChat(C);
+    confirm.onclick();
+    equal(ctx.focused, "sidebar-search", "empty search results return focus to search");
   }
   {
     const {ctx, A, B, confirm, values, writes, removed, input, calls} = deletionFixture();
@@ -275,6 +294,7 @@ async function main() {
     ctx.deleteChat(A);
     confirm.onclick();
     equal(values.get("chatId"), "", "deleting the final chat returns home");
+    equal(ctx.focused, "sidebar-new", "an empty list focuses new chat");
     equal(removed, ["B", "A"], "each confirmation removes exactly one record");
     equal(writes.map(c => c.id), ["A"], "only the surviving chat is saved");
     equal(calls.includes("toast"), false, "active chat deletion has no undo notification");

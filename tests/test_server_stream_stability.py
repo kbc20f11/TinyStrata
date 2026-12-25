@@ -305,7 +305,7 @@ class StreamBackpressure(unittest.TestCase):
             self.assertTrue(any(chunk.get("usage", {}).get("completion_tokens", 0) > 0 for chunk in chunks))
             self.assertFalse(svc.fifo.locked())
             self.assertEqual(handler.response_status, 200)
-            self.assertIn(("Content-Type", "text/event-stream"), handler.sent_headers)
+            self.assertIn(("Content-Type", "text/event-stream; charset=utf-8"), handler.sent_headers)
             self.assertIn(("X-Accel-Buffering", "no"), handler.sent_headers)
         finally:
             finished.set()

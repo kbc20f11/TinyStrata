@@ -28,6 +28,7 @@ endif()
 
 PROBE = r'''
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -46,8 +47,17 @@ static cudaError_t cudaEventRecord(Event* e, Stream*) { return e->record; }
 static cudaError_t cudaEventQuery(Event* e) { ++e->queries; return e->result; }
 static cudaError_t cudaEventSynchronize(Event* e) { ++e->waits; return e->result; }
 static cudaError_t cudaStreamSynchronize(Stream* s) { ++s->waits; return s->result; }
+enum CopyKind { cudaMemcpyHostToDevice };
+static cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t size, CopyKind, Stream* s) {
+    if (s->result == cudaSuccess) std::memcpy(dst, src, size);
+    return s->result;
+}
+static cudaError_t cudaStreamWaitEvent(Stream* s, Event*, int) { return s->result; }
 struct Fatal { std::string message; };
 [[noreturn]] static void exit_gpu_fatal(const std::string& what) { throw Fatal{what}; }
+namespace strata::core {
+[[noreturn]] void exit_device_error(const char* what, const char* text) { throw Fatal{std::string(what) + ": " + text}; }
+}
 
 #include "expert_copies.inc"
 
@@ -93,6 +103,27 @@ int main() try {
         expect_fatal([&] { expert_copies_done(&done, wait); }, "transfer");
     done.result = cudaErrorNotReady;
     expect_fatal([&] { expert_copies_done(&done, true); }, "not ready");
+
+    // Prefill must not publish old weights when a ring slot's submission fails.
+    Stream upload;
+    Event slot;
+    int weight = 52, staged = 17;
+    copy_expert(&staged, &weight, sizeof weight, &upload);
+    record_expert_event(&slot, &upload);
+    wait_expert_event(&upload, &slot);
+    slot.result = cudaErrorNotReady;
+    CHECK(!expert_copy_ready(&slot));
+    slot.result = cudaSuccess;
+    CHECK(expert_copy_ready(&slot) && staged == weight && slot.queries == 2 && upload.waits == 0);
+    upload.result = transfer_failure;
+    weight = 83;
+    expect_fatal([&] { copy_expert(&staged, &weight, sizeof weight, &upload); }, "upload: transfer");
+    CHECK(staged == 52);
+    expect_fatal([&] { wait_expert_event(&upload, &slot); }, "stream wait: transfer");
+    slot.record = record_failure;
+    expect_fatal([&] { record_expert_event(&slot, &upload); }, "record: record");
+    slot.result = transfer_failure;
+    expect_fatal([&] { expert_copy_ready(&slot); }, "query: transfer");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "check failed: %s\n", e.what());
@@ -108,13 +139,19 @@ int main() try {
 class ExpertCopies(unittest.TestCase):
     def test_transfer_fence(self):
         patch = (ROOT / "benchmark/qwen4_lite_upstream.patch").read_text(encoding="utf-8")
-        generate = patch.split("+++ b/engine/src/program/generate.cpp\n", 1)[1].split("\ndiff --git ", 1)[0]
-        added = "\n".join(line[1:] for line in generate.splitlines() if line.startswith("+"))
-        start = added.index("static void wait_expert_copies(")
-        end = added.index("\n}", added.index("static bool expert_copies_done(", start)) + 2
+
+        def helpers(source, first, last):
+            section = patch.split(f"+++ b/engine/src/{source}\n", 1)[1].split("\ndiff --git ", 1)[0]
+            added = "\n".join(line[1:] for line in section.splitlines() if line.startswith("+"))
+            start = added.index(first)
+            end = added.index("\n}", added.index(last, start)) + 2
+            return added[start:end]
+
+        decode = helpers("program/generate.cpp", "static void wait_expert_copies(", "static bool expert_copies_done(")
+        prefill = helpers("prefill/prefill.cpp", "inline void check_expert_transfer(", "inline bool expert_copy_ready(")
         with tempfile.TemporaryDirectory(prefix="expert-copy-") as tmp:
             directory = Path(tmp)
-            (directory / "expert_copies.inc").write_text(added[start:end], encoding="utf-8")
+            (directory / "expert_copies.inc").write_text(decode + "\n" + prefill, encoding="utf-8")
             (directory / "probe.cpp").write_text(PROBE, encoding="utf-8")
             (directory / "CMakeLists.txt").write_text(PROJECT, encoding="utf-8")
 

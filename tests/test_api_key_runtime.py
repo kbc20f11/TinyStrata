@@ -72,6 +72,7 @@ class ApiKeyRuntime(unittest.TestCase):
             raw = response.read().decode()
             self.assertEqual(response.status, expected, raw[:250])
             self.assertNotIn("fixture-", raw)
+            self.assertEqual(response.headers.get_content_charset(), "utf-8")
             if expected == 401:
                 self.assertEqual(response.headers.get_content_type(), "application/json")
                 self.assertEqual(json.loads(raw)["error"]["type"], "authentication_error")

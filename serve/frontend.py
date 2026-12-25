@@ -18,6 +18,7 @@ import ast
 import datetime
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -278,11 +279,11 @@ def _parts_of(content):
 ANTHROPIC_BLOCKS = ("text",) + IMAGE_PARTS + ("thinking", "tool_use", "tool_result", "redacted_thinking")
 
 
-def _check_parts(content, path: str, kinds):
+def _check_parts(content, path: str, kinds, *, reject_video=False):
     """A request's content parts (on chat) or content blocks (on messages), looked at while the request is converted.
-    A part whose type this server does not read (a file, audio, a document, Anthropic's tool_reference,
-    search_result, server_tool_use / web_search_tool_result blocks, ...) is left out of the prompt exactly as it always
-    was, with a debug line: real clients (Claude Code, Codex, opencode, Cline, Continue, Open WebUI) send such parts
+    Qwen4 explicitly rejects video_url so the answer cannot silently omit the video. Other unsupported parts
+    (files, audio, documents, Anthropic's tool_reference, search_result or server_tool_use blocks, etc.)
+    are omitted with a debug line: real clients (Claude Code, Codex, opencode, Cline, Continue, Open WebUI) send such parts
     next to text the model can answer from, so refusing them would break requests that work.  A "refusal" part is read
     as its text, as /v1/responses does.  Content that is not a list, and a part that is not an object, passes through
     unchanged."""
@@ -297,6 +298,9 @@ def _check_parts(content, path: str, kinds):
             if out is content:
                 out = list(content)
             out[j] = {"type": "text", "text": part.get("refusal") or ""}
+        elif reject_video and kind == "video_url":
+            raise ValueError(f"{path}[{j}]: Qwen4 は動画（video_url）に対応していません。"
+                             "画像入力を有効にし、必要な場面を静止画（image_url）で送信してください。")
         elif kind not in kinds:
             LOGGER.debug("%s[%d].type: content part of type %r is not read by this server; left out of the prompt",
                          path, j, kind)
@@ -633,7 +637,8 @@ def tool_arguments(raw) -> dict:
     return {"arguments": json.dumps(raw, ensure_ascii=False)}
 
 
-def openai_to_messages(req: dict, *, inkling2: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+def openai_to_messages(req: dict, *, inkling2: bool = False,
+                       qwen4: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
     """OpenAI Chat Completions -> (template messages, template tools, template kwargs)."""
     messages = []
     for i, m in enumerate(_object_list(req.get("messages"), "messages")):
@@ -643,7 +648,7 @@ def openai_to_messages(req: dict, *, inkling2: bool = False) -> tuple[list[dict]
         # an image is read in a user, tool or assistant message; the system prompt takes text only, as _text_of reads
         images = role in ("user", "tool", "assistant")
         content = _check_parts(m.get("content"), f"messages[{i}].content",
-                               TEXT_PARTS + IMAGE_PARTS if images else TEXT_PARTS)
+                               TEXT_PARTS + IMAGE_PARTS if images else TEXT_PARTS, reject_video=qwen4)
         out = {"role": role, "content": _parts_of(content) if images else _text_of(content)}
         if m.get("reasoning_content"):
             out["reasoning_content"] = m["reasoning_content"]
@@ -847,11 +852,22 @@ def _lfm2_close(text: str, i: int) -> int:
     return i
 
 
+def _tool_float(token: str):
+    # Preserve out-of-range literals as text. Infinity and NaN would break
+    # the client's JSON parser, including when nested in a tool argument.
+    value = float(token)
+    return value if math.isfinite(value) else token
+
+
+def _tool_json(text: str):
+    return json.loads(text, parse_float=_tool_float, parse_constant=str)
+
+
 def _lfm2_value(text: str, i: int):
     if i < len(text) and text[i] in "'\"[{":
         end = _lfm2_close(text, i)
         value = text[i:end]
-        for read in (json.loads, ast.literal_eval) if text[i] in "[{" else (ast.literal_eval,):
+        for read in (_tool_json, ast.literal_eval) if text[i] in "[{" else (ast.literal_eval,):
             try:
                 return read(value), end
             except (ValueError, SyntaxError, TypeError):
@@ -862,7 +878,7 @@ def _lfm2_value(text: str, i: int):
     if word in _LFM2_WORDS:
         return _LFM2_WORDS[word], match.end()
     try:
-        return json.loads(word), match.end()
+        return _tool_json(word), match.end()
     except ValueError:
         return word, match.end()
 
@@ -889,9 +905,36 @@ FUNC_END = "</function>"
 
 # A quoted call needs a complete opener and its first parameter or close. A bare FUNC_START is ordinary text.
 _QUOTED_OPEN = re.compile(r"<function=[^<>\s]+>\s*(?:<parameter=|</function>)")
+_XML_ELEMENT = re.compile(r"</(?:parameter|function)>|<(?:parameter|function)(?:\s[^<>]*)?>")
 
 
-# Adapted from Strata 49b880c / 3bbf0f3 (MIT): a value may document the closing tags themselves.
+def _xml_parameter_ends(text: str) -> set[int]:
+    """Strata #11220: a file can contain parameter elements, including ones inside a function.
+
+    Track children of XML tags separately from the model's <parameter=...> syntax. Do not wait for
+    the rest of a long file to know that such a child's closing tag belongs in the streamed value.
+    """
+    ends, opened, functions = set(), [], 0
+    for match in _XML_ELEMENT.finditer(text):
+        tag = match[0]
+        if tag.endswith("/>"):
+            continue
+        if tag == FUNC_END:
+            functions = max(0, functions - 1)
+        elif tag.startswith("<function"):
+            functions += 1
+        elif tag == PARAM_END:
+            if opened and opened.pop():
+                ends.add(match.start())
+        else:
+            before = match.start() - 1
+            while before >= 0 and text[before].isspace():
+                before -= 1
+            opened.append(functions > 0 or (tag != "<parameter>" and before >= 0 and text[before] == ">"))
+    return ends
+
+
+# Adapted from Strata 49b880c / 3bbf0f3 / 404b5f45f (MIT): a value may document the closing tags themselves.
 CLOSE_LOOKAHEAD_CHARS = 1500
 
 
@@ -903,7 +946,14 @@ def _close_verdict(after: str, final: bool) -> str:
         tail = after[len(FUNC_END):].lstrip() if after.startswith(FUNC_END) else after
         if not final and CALL_END.startswith(tail):
             return "hold"
-        return "end"
+        if not after.startswith(FUNC_END) or tail.startswith((CALL_START, FUNC_START)):
+            return "end"  # a missing wrapper close before the next call
+        if not final and (CALL_START.startswith(tail) or FUNC_START.startswith(tail)):
+            return "hold"
+        # A parameter and a function may be XML elements inside a file argument.
+        if PARAM_END in tail or FUNC_END in tail or CALL_END in tail:
+            return "continue"
+        return "end" if final or len(tail) > CLOSE_LOOKAHEAD_CHARS else "hold"
     rest = after[match.end():].lstrip()
     if not rest:
         return "end" if final else "hold"
@@ -926,8 +976,9 @@ def param_end(text: str, final: bool = False, name: str | None = None, hold: boo
     again, is part of the value (#4078). `text` starts at the value, including when streaming.
     -1: none yet; -2: a candidate whose follower has not arrived (`final` accepts it)."""
     at = text.find(PARAM_END)
+    elements = _xml_parameter_ends(text) if at >= 0 and re.search(r"<parameter[\s>]", text) else ()
     while at >= 0:
-        if len(_QUOTED_OPEN.findall(text, 0, at)) <= text.count(FUNC_END, 0, at):
+        if at not in elements and len(_QUOTED_OPEN.findall(text, 0, at)) <= text.count(FUNC_END, 0, at):
             after = text[at + len(PARAM_END):].lstrip()
             if after.startswith(PARAM_START):
                 gt = after.find(">")
@@ -1087,7 +1138,7 @@ def json_tool_call(body: str, schemas: dict) -> ToolCall | None:
         body = body[m.end():].rstrip()
         body = body[:-3] if body.endswith("```") else body
     try:
-        obj = json.loads(body)
+        obj = _tool_json(body)
     except ValueError:
         return None
     if not isinstance(obj, dict) or not isinstance(obj.get("name"), str) or obj["name"] not in schemas:
@@ -1095,7 +1146,7 @@ def json_tool_call(body: str, schemas: dict) -> ToolCall | None:
     args = obj.get("arguments", obj.get("parameters", obj.get("args", {})))
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = _tool_json(args)
         except ValueError:
             return None
     if args is None:
@@ -1112,7 +1163,7 @@ def coerce_tool_value(value: str, declared):
     if boolean and value.strip().lower() in ("true", "false"):
         return value.strip().lower() == "true"
     try:
-        return json.loads(value)
+        return _tool_json(value)
     except ValueError:
         return value
 
@@ -1273,7 +1324,7 @@ def _gemma_value(s: str, i: int):
         end += 1
     word = s[i:end].strip()
     try:
-        return json.loads(word), end
+        return _tool_json(word), end
     except ValueError:
         return word, end
 

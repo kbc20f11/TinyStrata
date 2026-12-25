@@ -24,6 +24,7 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "strata/common/utf8_args.hpp"
+#include "strata/vision/image.hpp"
 #include "strata/vision/protocol.hpp"
 #ifdef TINYSTRATA_VISION_SYCL
 #include "strata/vision/intel_device.hpp"
@@ -482,13 +483,18 @@ int vision_main(int argc, char** argv) {
         std::string img, out;
         if (!strata::vision::parse_enc(line, img, out)) { std::printf("ERR expected: ENC <image> <output>, or tab-separated ENC fields\n"); std::fflush(stdout); continue; }
         const auto t0 = std::chrono::steady_clock::now();
-        mtmd_helper_bitmap_wrapper bw = mtmd_helper_bitmap_init_from_file(ctx, img.c_str(), false,
-                                                                            mtmd_helper_init_opt_default());
-        if (!bw.bitmap) { std::printf("ERR cannot read the image %s\n", img.c_str()); std::fflush(stdout); continue; }
+        mtmd_bitmap* bitmap = nullptr;
+        if (FILE* file = strata::paths::fopen(img.c_str(), "rb")) {
+            int width, height;
+            auto pixels = strata::vision::read_rgb(file, width, height);
+            std::fclose(file);
+            if (pixels) bitmap = mtmd_bitmap_init(width, height, pixels.get());
+        }
+        if (!bitmap) { std::printf("ERR cannot read the image %s\n", img.c_str()); std::fflush(stdout); continue; }
         mtmd_input_chunks* chunks = mtmd_input_chunks_init();
         const std::string prompt = mtmd_default_marker();
         mtmd_input_text txt{prompt.c_str(), prompt.size(), false, true};
-        const mtmd_bitmap* bm[1] = {bw.bitmap};
+        const mtmd_bitmap* bm[1] = {bitmap};
         std::string err;
         const mtmd_input_chunk* ichunk = nullptr;
         if (mtmd_tokenize(ctx, chunks, &txt, bm, 1) != 0) err = "the image could not be preprocessed";
@@ -531,8 +537,7 @@ int vision_main(int argc, char** argv) {
         if (!err.empty()) std::printf("ERR %s\n", err.c_str());
         std::fflush(stdout);
         mtmd_input_chunks_free(chunks);
-        mtmd_bitmap_free(bw.bitmap);
-        if (bw.video_ctx) mtmd_helper_video_free(bw.video_ctx);
+        mtmd_bitmap_free(bitmap);
     }
     mtmd_free(ctx);
     llama_model_free(text);

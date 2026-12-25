@@ -386,18 +386,36 @@ function deleteChat(c) {
   };
   dialog.showModal();
 }
+// The rendered order can differ from `chats` because of search and sorting.
+// After rebuilding, keep the same title or the nearest remaining result.
+function sidebarFocusAfterChange(id) {
+  const rows = () => Array.from($("sidebar-list").querySelectorAll(".chat-item"));
+  const items = rows();
+  const index = items.findIndex(row => row.dataset.id === id);
+  const neighbor = (items[index + 1] || items[index - 1])?.dataset.id;
+  return {
+    neighbor,
+    restore() {
+      const list = rows();
+      const row = list.find(item => item.dataset.id === id) || list.find(item => item.dataset.id === neighbor);
+      const target = row?.querySelector("[data-open-chat]") || $(searchWords.length ? "sidebar-search" : "sidebar-new");
+      target.focus();
+    },
+  };
+}
 function removeChat(c) {
   const i = deletableChatIndex(c);
   if (i < 0) return;
+  const focus = sidebarFocusAfterChange(c.id);
   chats.splice(i, 1);
   chatStore.remove(c.id);
   if (c.id === chatId) {
     closePanel();
-    const next = chats.find(H.hasConversation) || homePage();
+    const next = chats.find(item => item.id === focus.neighbor) || chats.find(H.hasConversation) || homePage();
     showChat(next);
   } else renderSidebar();
   composerDrafts.delete(c.id);
-  ($("sidebar-list").querySelector(".chat-item.on [data-open-chat]") || $("sidebar-new")).focus({preventScroll: true});
+  focus.restore();
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
 function renameChat(row, c) {
@@ -408,16 +426,19 @@ function renameChat(row, c) {
   title.replaceWith(input);
   input.focus(); input.select();
   let done = false;
-  const finish = (keep) => {
+  const finish = (keep, focus) => {
     if (done) return;
     done = true;
     if (keep) { c.title = input.value.trim(); chatStore.put(c); }
     renderSidebar(true);
+    focus?.restore();
   };
   input.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter") { e.preventDefault(); finish(true); }
-    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    if (e.key === "Enter" || e.key === "Escape") {
+      e.preventDefault();
+      finish(e.key === "Enter", sidebarFocusAfterChange(c.id));
+    }
   });
   input.addEventListener("blur", () => finish(true));
 }

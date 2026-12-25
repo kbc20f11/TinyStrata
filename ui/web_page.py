@@ -237,6 +237,12 @@ def extract_text(raw, content_type):
                     charset = match.group(1).decode('ascii')
                     break
     charset = charset or 'utf-8'
+    # Web Shift_JIS labels include Windows extensions (e.g. ①, ㈱, 髙).
+    # Python's narrower shift_jis codec rejects them. Never guess from bytes.
+    web_sjis = charset.strip().lower() in (
+        'csshiftjis', 'ms932', 'ms_kanji', 'shift-jis', 'shift_jis', 'sjis', 'windows-31j', 'x-sjis')
+    if web_sjis:
+        charset = 'cp932'
     try:
         codecs.lookup(charset)
         text = raw.decode(charset).lstrip('\ufeff')
@@ -244,6 +250,10 @@ def extract_text(raw, content_type):
         # Replacing a station name/number with mojibake creates misleading
         # evidence. An unreadable page must be an explicit failed tool result.
         raise PageError('decode_error') from None
+    # CP932 accepts lone A0/FD/FE/FF as private characters. A browser's
+    # strict Shift_JIS decoder rejects those byte sequences.
+    if web_sjis and re.search(r'[\uf8f0-\uf8f3]', text):
+        raise PageError('decode_error')
     title = ''
     if mime != 'text/plain':
         parser = _Text()
