@@ -10,11 +10,22 @@ from serve import qwen4_runtime
 from serve.backend import configure_backend
 from serve.frontend import openai_to_messages
 from serve.model_profiles import fresh_profile_defaults
-from serve.server import Service, child_env, engine_args
+from serve.server import Service, child_env, engine_args, vision_config
 from serve.tinyconfig import validate
 
 
 class Qwen4RuntimeTest(unittest.TestCase):
+    def test_small_image_detail_is_a_runtime_default_only(self):
+        cfg = dict(arch=qwen4_runtime.ARCH, backend="cuda", vision={"gpu": True})
+        self.assertEqual(vision_config(cfg, {}), {"gpu": True, "min_tokens": 1024})
+        self.assertEqual(cfg["vision"], {"gpu": True})
+        for changes in ({"backend": "hip"}, {"arch": "gemma4"}, {"vision_tokens": 256},
+                        {"vision": {"gpu": False}}, {"vision": {"gpu": True, "max_tokens": 512}},
+                        {"vision": {"gpu": True, "min_tokens": 0}},
+                        {"vision": {"gpu": True, "min_tokens": 256}}):
+            other = {**cfg, **changes}
+            self.assertEqual(vision_config(other, {}), other["vision"])
+
     def config(self):
         cfg = fresh_profile_defaults(qwen4_runtime.MODEL, qwen4_runtime.ARCH)
         cfg.pop("model_source")

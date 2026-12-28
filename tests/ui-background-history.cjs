@@ -51,6 +51,7 @@ function fixture() {
     toast: () => {}, stillWriting: () => {}, renderChat: () => {}, setBusy: () => {},
     renderAttachments: () => {}, autosize: () => {}, copyText: () => {}, titleOf: (chat) => chat.title,
     saveChat: () => saved.push(copy(ctx.chat)),
+    chatStore: {put: chat => saved.push(copy(chat))},
     setMessages: (rows) => { ctx.messages = rows; ctx.chat.messages = rows; },
     showChat: (chat) => { ctx.chat = chat; ctx.chatId = chat.id; ctx.messages = chat.messages; },
     generatingChat: () => !!ctx.busy && ctx.busy.chatId === ctx.chatId,
@@ -114,7 +115,9 @@ function fixture() {
   equal(ctx.undoHistory(), true);
   assert.equal(b.messages, before); checks++;
   ctx.panel = {kind: "rewind", index: 1, el: new Element()};
+  const beforeBranch = f.saved.length;
   equal(ctx.branchHere(1), true);
+  equal(f.saved.slice(beforeBranch), [ctx.chat]);
   equal(ctx.chat.parent.id, b.id);
   equal(ctx.chat.messages.map((row) => row.text), ["Question B", "Old answer B"]);
   equal(b.messages, before);

@@ -60,7 +60,7 @@ function deletionFixture() {
   ctx.renderChat = () => {};
   ctx.toast = () => calls.push("toast");
   ctx.composerDraft = ctx.chatDraft(B);
-  for (const name of ["homePage", "saveComposerDraft", "restoreComposerDraft", "showChat"]) vm.runInContext(production(name, chatsSource), ctx);
+  for (const name of ["homePage", "saveComposerDraft", "restoreComposerDraft", "showChat", "openChat"]) vm.runInContext(production(name, chatsSource), ctx);
   return {...f, dialog, confirm: ctx.$("chat-delete-confirm"), cancel: ctx.$("chat-delete-cancel"), name: ctx.$("chat-delete-name")};
 }
 
@@ -244,6 +244,17 @@ async function main() {
     equal(ctx.chats.length, 2, "a blocked deletion leaves both records present");
   }
   {
+    const {ctx, A, B, values, writes, input} = deletionFixture();
+    ctx.openChat(A.id);
+    equal(values.get("chatId"), A.id, "opening a saved chat remembers the selection");
+    ctx.openChat(B.id);
+    equal(input.value, "B unsent draft", "browsing restores the local draft");
+    equal(writes, [], "reading saved conversations must not advance either revision");
+    ctx.busy = {chatId: B.id};
+    ctx.openChat(A.id);
+    equal(writes.map(c => c.id), [B.id], "switching away still saves the generating owner");
+  }
+  {
     const {ctx, A, B, dialog, confirm, cancel, name, calls, removed, input} = deletionFixture();
     A.title = "<notes> & review";
     ctx.chatDraft(A).text = "A draft";
@@ -296,7 +307,7 @@ async function main() {
     equal(values.get("chatId"), "", "deleting the final chat returns home");
     equal(ctx.focused, "sidebar-new", "an empty list focuses new chat");
     equal(removed, ["B", "A"], "each confirmation removes exactly one record");
-    equal(writes.map(c => c.id), ["A"], "only the surviving chat is saved");
+    equal(writes, [], "deletion does not rewrite the surviving chat");
     equal(calls.includes("toast"), false, "active chat deletion has no undo notification");
   }
   for (const lock of ["busy", "pending", "resourceOperation", "replaced"]) {

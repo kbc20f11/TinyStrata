@@ -1427,10 +1427,11 @@ class StrataEngine:
         return proc is not None and not getattr(self, "ended", False) and proc.poll() is None
 
     def exit_code(self):
-        if self.proc is None:
+        proc = self.proc
+        if proc is None:
             return None
         try:
-            return self.proc.wait(timeout=5)
+            return proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             return None
 
@@ -2571,10 +2572,12 @@ class StrataEngine:
         if action not in ("save", "restore") or any(c in path for c in "\r\n\0"):
             raise ValueError("invalid session command")
         try:
-            self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
-            self.proc.stdin.flush()
-        except OSError:
-            raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
+            with self.wlock:
+                stream = self.proc.stdin
+                stream.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
+                stream.flush()
+        except (OSError, AttributeError, ValueError):  # close() may already have detached the child or closed stdin
+            raise self._unexpected_stop() from None
         silence = float(self.silence_s or 0)
         heard = time.monotonic()
         want = "SAVED" if action == "save" else "RESTORED"
@@ -3103,6 +3106,9 @@ class Vision:
         self.preflight_pause = None
         try:
             self.close()
+            if not self.dir.is_dir():
+                self.cache.clear()
+                self.dir = self.work_dir()
             if self.gpu and self.model_cfg:
                 self.preflight_pause = vision_memory.preflight(self.model_cfg, self.hip_adapter, self.spawn[2])
             if self.preflight_pause is None:
@@ -3260,9 +3266,10 @@ class Vision:
             self._finish_dimension_count(timeout=2)
             if self._count_pending is not None:
                 raise ValueError("the image encoder is still completing a token count; retry shortly")
-            if key in self.cache:
-                self.cache[key] = self.cache.pop(key)                  # most recently used last
-                return self.cache[key]
+            cached = self.cache.pop(key, None)
+            if cached is not None and cached[0].is_file():
+                self.cache[key] = cached                             # most recently used last
+                return cached
             tag = uuid.uuid4().hex
             img, part = self.dir / f"{key}-{tag}.img", self.dir / f"{key}-{tag}.part"
             out = self.dir / f"{key}.sve"
@@ -3587,6 +3594,12 @@ def vision_config(cfg: dict, env: dict) -> dict:
     vision = {k: (os.path.abspath(os.path.join(cfg.get("cwd") or ".", v))
                   if k in ("exe", "mmproj", "model") and isinstance(v, str) and not os.path.isabs(v) else v)
               for k, v in cfg["vision"].items()}
+    # Small tables lose digits on the default Qwen4 patch grid. Use the
+    # CUDA encoder's grounding minimum unless the caller chose a budget.
+    # Resolve this at launch so existing profiles keep their saved settings.
+    if (cfg.get("arch") == qwen4.ARCH and cfg.get("backend") == "cuda"
+            and vision.get("gpu") and "max_tokens" not in vision and "vision_tokens" not in cfg):
+        vision.setdefault("min_tokens", 1024)
     if cfg.get("backend") == "sycl":
         from serve.intel_vision import prepare_encoder
         vision = prepare_encoder(cfg, vision, env)
@@ -4067,8 +4080,11 @@ class Service:
         """The configured encoder stopped and should start before the next model load."""
         if self.vision_paused_reason:
             return self.vision is not None and not self.loaded()
+        # ENC uses relative paths. A process can outlive its working directory
+        # on Linux. Leave recovery to the normal load path, including GPU policy.
+        directory = getattr(self.vision, "dir", None)
         return (self.vision is not None and not self.vision_error and hasattr(self.vision, "alive")
-                and not self.vision.alive())
+                and (not self.vision.alive() or isinstance(directory, Path) and not directory.is_dir()))
 
     @property
     def vision_paused_reason(self):
@@ -7591,10 +7607,11 @@ def make_handler(svc: Service):
             self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw))})
 
         def _anthropic(self, req):
-            svc.load()
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked,
                                                         inkling2=svc.call_format == "inkling2")
+            if not any(m["role"] != "system" for m in messages):
+                raise ValueError("messages must include a conversation")
             self._no_local_images(messages)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # Anthropic's {"type": "none"}: no tools offered
                 tools = None
@@ -7603,6 +7620,7 @@ def make_handler(svc: Service):
             svc.reasoning_budget(req)                         # a bad value is a 400 before anything is sent
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
+            svc.load()
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)

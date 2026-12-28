@@ -757,7 +757,7 @@ index 2479c2179..1440df491 100644
              std::fprintf(stderr, "strata: STRATA_HC_Q8=1: %.2f GiB of Q8_0 hyper-connection projections for the verify read\n",
                           (double) hc_q8_bytes / 1073741824.0);
 diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
-index cb4752323..3215e5bac 100644
+index cb4752323..26170676b 100644
 --- a/engine/src/program/generate.cpp
 +++ b/engine/src/program/generate.cpp
 @@ -905,6 +905,7 @@ struct Options {
@@ -968,7 +968,16 @@ index cb4752323..3215e5bac 100644
              const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard);
              if (used + b > cap) break;
              used += b;
-@@ -11658,8 +11745,19 @@ int main(int argc, char** argv) {
+@@ -9698,6 +9785,8 @@ int main(int argc, char** argv) {
+     // 3 GiB kept free; STRATA_PF_W16_CACHE_MIB=0 turns it off, =N is an explicit budget.
+     if (o.batch >= 2) strata::prefill::Gemm::set_w16_auto_default(true);
+ #endif
++    if (o.vram_reserve_given && o.vram_reserve_mib > 0)
++        strata::prefill::Gemm::set_cache_reserve((int64_t) o.vram_reserve_mib << 20);
+     // #533: --vram-elastic: the caches in physical segments (the VRAM command resizes them between requests).  Serve
+     // mode, no helper caches; a layer split resizes every card's segmented cache with its own reserve (address-stable
+     // per-card arenas).  Anything else keeps the one cudaMalloc, said once.
+@@ -11658,8 +11747,19 @@ int main(int argc, char** argv) {
          int64_t step = 8192;              // the K/V grows in whole steps of cells
          int64_t cells = 0;                // what every K/V pool holds now
          std::vector<strata::core::VmmChunk> spare;   // out of the cache, not (yet) in the K/V
@@ -988,7 +997,7 @@ index cb4752323..3215e5bac 100644
      // Pools made elastic at session init map only their first cells, so they grow whenever the session is elastic: a
      // cache that cannot give slots (no VMM range, residency table or expert source, or a top at or under the floor)
      // only means the K/V grows from new VRAM (kv_grow_rules.hpp).  Before, such a start left the pools at their first
-@@ -11673,6 +11771,8 @@ int main(int argc, char** argv) {
+@@ -11673,6 +11773,8 @@ int main(int argc, char** argv) {
          if (!kvg.on) return;
          kvg.top = kvg.lo = top;
          kvg.cells = strata::core::qsa_kv_elastic_cells();
@@ -997,7 +1006,7 @@ index cb4752323..3215e5bac 100644
          if (const char* v = std::getenv("STRATA_KV_GROW_STEP"); v != nullptr && std::atoll(v) > 0) kvg.step = std::atoll(v);
          if (!kvg.from_cache) return;
          // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
-@@ -11689,13 +11789,35 @@ int main(int argc, char** argv) {
+@@ -11689,13 +11791,35 @@ int main(int argc, char** argv) {
      auto kvg_ensure = [&](int64_t cells, const std::function<void()>& quiesce) -> bool {
          if (!kvg.on || cells <= kvg.cells) return true;
          const int64_t target = strata::core::kv_grow_target(cells, kvg.step, o.max_context);
@@ -1035,7 +1044,7 @@ index cb4752323..3215e5bac 100644
              strata::core::VmmRange& r = *xcache.vmm_range();
              const uint64_t G = strata::core::vmm_granularity();
              std::vector<int32_t> owner;   // slot -> residency index
-@@ -11746,6 +11868,9 @@ int main(int argc, char** argv) {
+@@ -11746,6 +11870,9 @@ int main(int argc, char** argv) {
                              cold.pop_back();
                              host_res[(size_t) oi] = vs;
                              host_res[(size_t) vi] = strata::core::kNotResident;
@@ -1045,7 +1054,7 @@ index cb4752323..3215e5bac 100644
                              ++moved;
                          }
                      }
-@@ -11772,14 +11897,7 @@ int main(int argc, char** argv) {
+@@ -11772,14 +11899,7 @@ int main(int argc, char** argv) {
                  return false;
              }
          }
@@ -1061,7 +1070,7 @@ index cb4752323..3215e5bac 100644
          // STRATA_PARK_VRAM_MIB: the parked conversations' VRAM copies of their K/V give way to the K/V itself
          if (!ok && strata::core::conversation_park_vram_release_all() > 0) {
              (void) cudaGetLastError();
-@@ -11793,10 +11911,12 @@ int main(int argc, char** argv) {
+@@ -11793,10 +11913,12 @@ int main(int argc, char** argv) {
                       (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
                       (long long) gave, (long long) moved, (long long) (kvg.lo + (xcache.slots() - kvg.top)),
                       (long long) xcache.slots(),
@@ -1075,7 +1084,7 @@ index cb4752323..3215e5bac 100644
          return ok;
      };
      // A request that needs far fewer cells than the K/V holds gives the rest back: the slots refill with the
-@@ -11835,28 +11955,80 @@ int main(int argc, char** argv) {
+@@ -11835,28 +11957,80 @@ int main(int argc, char** argv) {
              if (!all) break;
              ++kvg.lo;
          }
@@ -1169,7 +1178,7 @@ index cb4752323..3215e5bac 100644
              return false;
          }
          for (const auto& [i, s] : filled) host_res[i] = s;
-@@ -11866,8 +12038,11 @@ int main(int argc, char** argv) {
+@@ -11866,8 +12040,11 @@ int main(int argc, char** argv) {
          for (const strata::core::VmmChunk h : kvg.spare) strata::core::vmm_chunk_free(h);   // new ones, if any
          kvg.spare.clear();
          ++kvg.trims;
@@ -1183,7 +1192,7 @@ index cb4752323..3215e5bac 100644
          return true;
      };
      // ---- the resident RAM mode (--resident-experts / --resident-cpu-experts): the experts the GPU cache does not
-@@ -14163,6 +14338,7 @@ int main(int argc, char** argv) {
+@@ -14163,6 +14340,7 @@ int main(int argc, char** argv) {
                      {"keep_canonical", o.keep_canonical}, {"no_fused_gr", o.no_fused_gr},
                      {"no_fast_attn", o.no_fast_attn}, {"no_fused_gdn", o.no_fused_gdn},
                      {"no_fast_select", o.no_fast_select}, {"vision", o.vision}};
@@ -1191,7 +1200,7 @@ index cb4752323..3215e5bac 100644
                  config_fp = strata::core::session_config_fingerprint(c);
              }
              id.model = *model_fp;
-@@ -14913,12 +15089,13 @@ int main(int argc, char** argv) {
+@@ -14913,12 +15091,13 @@ int main(int argc, char** argv) {
              for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
              // E-9: batched through the prompt path when it can (a layer split: only with STRATA_SPLIT_MTP_BATCH=1)
              bool batched = false;
@@ -1207,7 +1216,7 @@ index cb4752323..3215e5bac 100644
                  if (multi_gpu) {   // once per process: what this env did
                      static bool said = false;
                      if (!said && (batched || (e.empty() && why != nullptr))) {
-@@ -14932,7 +15109,8 @@ int main(int argc, char** argv) {
+@@ -14932,7 +15111,8 @@ int main(int argc, char** argv) {
                      }
                  }
              }
@@ -1217,7 +1226,7 @@ index cb4752323..3215e5bac 100644
  #if defined(STRATA_HAVE_DFLASH2)
              if (use_df2) {
                  std::vector<int32_t> tk((size_t) T);
-@@ -15342,12 +15520,10 @@ int main(int argc, char** argv) {
+@@ -15342,12 +15522,10 @@ int main(int argc, char** argv) {
                  }
                  return;
              }
@@ -1232,7 +1241,7 @@ index cb4752323..3215e5bac 100644
                  }
              for (auto& st : stages) st->adapt_live = false;
              unpin_blobs(pin_live);
-@@ -15614,7 +15790,7 @@ int main(int argc, char** argv) {
+@@ -15614,7 +15792,7 @@ int main(int argc, char** argv) {
                          while (cur < t->layer && !t->counter->compare_exchange_weak(cur, t->layer, std::memory_order_release)) {}
                      }, &agate.ticks[(size_t) s.layer])) != cudaSuccess) {
                      (void) cudaGetLastError();
@@ -1241,7 +1250,7 @@ index cb4752323..3215e5bac 100644
                      agate.landed.store((int32_t) g.n_layers, std::memory_order_release);
                  }
                  if (!drive.d.in_flight.empty()) drive.d.in_flight[in] = 1;   // STRATA_ADAPT_FETCH leaves it alone
-@@ -15629,7 +15805,7 @@ int main(int argc, char** argv) {
+@@ -15629,7 +15807,7 @@ int main(int argc, char** argv) {
                               cudaGetErrorString(cudaGetLastError()));
                  return false;
              }
@@ -1250,7 +1259,7 @@ index cb4752323..3215e5bac 100644
              // #2188: hand the copies and their landing signals to the GPU now.  WDDM batches a stream's work until a
              // driver call flushes it, and the verify window only spins on the pinned int (Linux submits at once: no-op)
              if (aov && agate.hland != nullptr && !swaps.empty()) (void) cudaStreamQuery(adapt_stream);
-@@ -15637,7 +15813,7 @@ int main(int argc, char** argv) {
+@@ -15637,7 +15815,7 @@ int main(int argc, char** argv) {
              for (auto& st : stages)
                  if (st->adapt_live) {
                      const strata::core::OnDevice on(st->dev);
@@ -1259,7 +1268,7 @@ index cb4752323..3215e5bac 100644
                  }
              if (peer.valid()) {                   // multi-GPU: the peer takes the next most-routed CPU misses
                  std::vector<int32_t> r0 = host_res;
-@@ -15762,7 +15938,7 @@ int main(int argc, char** argv) {
+@@ -15762,7 +15940,7 @@ int main(int argc, char** argv) {
          };
          auto a_mark = [&](AHome& h) {   // an event after the copies just queued on h's stream, submitted now (WDDM)
              const strata::core::OnDevice on(h.dev);
@@ -1268,7 +1277,7 @@ index cb4752323..3215e5bac 100644
              (void) cudaStreamQuery(h.stream);
              h.used = true;
          };
-@@ -15895,9 +16071,7 @@ int main(int argc, char** argv) {
+@@ -15895,9 +16073,7 @@ int main(int argc, char** argv) {
              for (AHome& h : ahomes)
                  if (h.used) {
                      const strata::core::OnDevice on(h.dev);
@@ -1279,7 +1288,7 @@ index cb4752323..3215e5bac 100644
                  }
              return true;
          };
-@@ -16165,6 +16339,14 @@ int main(int argc, char** argv) {
+@@ -16165,6 +16341,14 @@ int main(int argc, char** argv) {
                  if (!l.empty() && l.back() == '\r') l.pop_back();
                  if (l == "STOP") { st->stop_req.store(true); g_prompt_stop_req.store(true); continue; }
                  std::lock_guard<std::mutex> lk(st->mu);
@@ -1294,7 +1303,7 @@ index cb4752323..3215e5bac 100644
                  st->lines.push_back(std::move(l));
                  st->cv.notify_one();
              }
-@@ -16362,6 +16544,14 @@ int main(int argc, char** argv) {
+@@ -16362,6 +16546,14 @@ int main(int argc, char** argv) {
                                         " slot_cache=" + std::to_string(o.prompt_cache > 0 ? 1 : 0) +
                                         " batch_groups=" + std::to_string(o.batch_groups) +
                                         " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
@@ -1309,7 +1318,7 @@ index cb4752323..3215e5bac 100644
              if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: engine choice and budgets (a diagnostic; off by default)
                  auto& M = strata::core::manifest::instance();
                  M.engine("version", STRATA_VERSION);
-@@ -17168,7 +17358,7 @@ int main(int argc, char** argv) {
+@@ -17168,7 +17360,7 @@ int main(int argc, char** argv) {
                      !strata::core::conversation_kv_restore(image, mtp.kv_state(), draft_geometry, upto, false, e) ||
                      cudaDeviceSynchronize() != cudaSuccess)
                      return false;
@@ -1318,7 +1327,7 @@ index cb4752323..3215e5bac 100644
              }
              return true;
          };
-@@ -18699,8 +18889,20 @@ int main(int argc, char** argv) {
+@@ -18699,8 +18891,20 @@ int main(int argc, char** argv) {
                      }
                  }
              }
@@ -1341,7 +1350,7 @@ index cb4752323..3215e5bac 100644
              err.clear();
              // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
              // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
-@@ -20296,10 +20498,11 @@ int main(int argc, char** argv) {
+@@ -20296,10 +20500,11 @@ int main(int argc, char** argv) {
                      }
              // KV streaming: the drafter's ring may hold cells past `resume` from a longer turn; the main layers'
              // host copies and slots are always current (every writer writes both), so they need nothing
@@ -1355,7 +1364,7 @@ index cb4752323..3215e5bac 100644
              // KVA: the draft layer's first real cell for the state this request continues from (0 for a cold read - the
              // first segment raises it if KVA approximates it - and for any state no KVA read produced)
              if (use_mtp && mtp.cell_floor_enabled())
-@@ -20601,7 +20804,9 @@ int main(int argc, char** argv) {
+@@ -20601,7 +20806,9 @@ int main(int argc, char** argv) {
                      }();
                      if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
                          return false;
@@ -1366,7 +1375,7 @@ index cb4752323..3215e5bac 100644
  #if defined(STRATA_HAVE_DFLASH2)
                      if (use_df2) {
                          const float* tp = df2_win_taps((int) T, e);
-@@ -21560,8 +21765,17 @@ int main(int argc, char** argv) {
+@@ -21560,8 +21767,17 @@ int main(int argc, char** argv) {
              }
              ver.set_sampling(req_sp);
              if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
@@ -1386,7 +1395,7 @@ index cb4752323..3215e5bac 100644
                  gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && n_stages == 1 && !multi_gpu && drive.d.remote_count == 0,
                                        o.lookup_chain, o.adapt_swaps, req_pcie_frac != 0.0 || o.pcie_frac_auto, spec_cost || req_df2, S,
                                        req_spec_min_p);
-@@ -21631,8 +21845,18 @@ int main(int argc, char** argv) {
+@@ -21631,8 +21847,18 @@ int main(int argc, char** argv) {
              }();
              // Only add a snapshot; the existing token and image checks still decide reuse.
              // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
@@ -1406,7 +1415,7 @@ index cb4752323..3215e5bac 100644
              // pin=N (opt-in): one more place the prompt is read to and checkpointed.  One pinned prefix at a time: a
              // new pin replaces the old; it needs room for the root, the pin and a rotating checkpoint
              int64_t pin_at = -1;
-@@ -22130,13 +22354,13 @@ int main(int argc, char** argv) {
+@@ -22130,13 +22356,13 @@ int main(int argc, char** argv) {
                  auto stage_record = [&](std::vector<cudaEvent_t>& ev) {   // after the work every stage's stream holds now
                      for (int st = 0; st < n_stages; ++st) {
                          const strata::core::OnDevice on(stage_ver_p(st, 0).device());
@@ -1422,7 +1431,7 @@ index cb4752323..3215e5bac 100644
                      return true;
                  };
                  // adapt()'s fence, on the tier's thread: it waits on the HOST.  A device-side wait (the refill streams
-@@ -22164,9 +22388,9 @@ int main(int argc, char** argv) {
+@@ -22164,9 +22390,9 @@ int main(int argc, char** argv) {
                          if (stage_passed(exch_ev)) pl_release();
                          return;
                      }
@@ -1434,7 +1443,7 @@ index cb4752323..3215e5bac 100644
                      for (auto& st : stages) st->adapt_live = false;
                      for (const auto& [i, slot] : pending) {
                          host_res[(size_t) i] = slot;
-@@ -22836,11 +23060,13 @@ int main(int argc, char** argv) {
+@@ -22836,11 +23062,13 @@ int main(int argc, char** argv) {
                      T = proposal.T; from_sfx = proposal.from_sfx;
                      if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
                  } else {
@@ -1450,7 +1459,7 @@ index cb4752323..3215e5bac 100644
                          wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                          wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                          T = strata::spec::choose_window(wr);
-@@ -23216,7 +23442,8 @@ int main(int argc, char** argv) {
+@@ -23216,7 +23444,8 @@ int main(int argc, char** argv) {
                      break;
                  }
                  // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
@@ -1460,7 +1469,7 @@ index cb4752323..3215e5bac 100644
                      if (adapt_thr.joinable()) adapt_thr.join();
                      std::printf("ERR %s\n", err.c_str());
                      return 1;
-@@ -23276,9 +23503,16 @@ int main(int argc, char** argv) {
+@@ -23276,9 +23505,16 @@ int main(int argc, char** argv) {
                  }
  #endif
                  const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -1480,7 +1489,7 @@ index cb4752323..3215e5bac 100644
                  {
                      const Clock::time_point tw3 = Clock::now();
                      auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };
-@@ -23710,6 +23944,8 @@ int main(int argc, char** argv) {
+@@ -23710,6 +23946,8 @@ int main(int argc, char** argv) {
                  std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
                               (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
              if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
@@ -1489,7 +1498,7 @@ index cb4752323..3215e5bac 100644
              std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                          "experts_streamed=%lld\n",
                          (long long) produced_n,
-@@ -24281,8 +24517,9 @@ int main(int argc, char** argv) {
+@@ -24281,8 +24519,9 @@ int main(int argc, char** argv) {
                  // cell i pairs R_i with the token at i + 1 (every such token is in the prompt)
                  std::vector<int32_t> nxt((size_t) T);
                  for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) o.tokens[(size_t) (p0 + t + 1)];
@@ -1501,7 +1510,7 @@ index cb4752323..3215e5bac 100644
              };
          }
  #if defined(STRATA_HAVE_DFLASH2)
-@@ -24681,7 +24918,7 @@ int main(int argc, char** argv) {
+@@ -24681,7 +24920,7 @@ int main(int argc, char** argv) {
          const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
          mem_mark("the verifier and the drafter's binding");
          ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
@@ -1510,7 +1519,7 @@ index cb4752323..3215e5bac 100644
          ver.set_split(o.spec_split);
          // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
          // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
-@@ -24814,8 +25051,7 @@ int main(int argc, char** argv) {
+@@ -24814,8 +25053,7 @@ int main(int argc, char** argv) {
              if (pending.empty()) return;
              // STRATA_TRACE_ADAPT=1: whether a round's copies had landed when the next window read the table
              static const bool trace_pending = std::getenv("STRATA_TRACE_ADAPT") != nullptr;
@@ -1520,7 +1529,7 @@ index cb4752323..3215e5bac 100644
                  if (trace_pending)
                      std::fprintf(stderr, "strata: PENDING not landed, %zu stay non-resident this window\n",
                                   pending.size());
-@@ -24938,7 +25174,7 @@ int main(int argc, char** argv) {
+@@ -24938,7 +25176,7 @@ int main(int argc, char** argv) {
                  std::fprintf(stderr, "strata generate: an adaptive refill failed\n");
                  return false;
              }
@@ -1529,7 +1538,7 @@ index cb4752323..3215e5bac 100644
              if (trace_adapt)
                  std::fprintf(stderr, "strata: ADAPT round=%lld swapped %zu of %d slots, usage decayed\n",
                               (long long) adapt_rounds, swaps.size(), o.adapt_swaps);
-@@ -24977,12 +25213,15 @@ int main(int argc, char** argv) {
+@@ -24977,12 +25215,15 @@ int main(int argc, char** argv) {
          // generated token and the MTP's first cell); otherwise the token loop already did that.
          bool first_window = native_pack;
          const int S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, o.spec) : o.spec;
@@ -1546,7 +1555,7 @@ index cb4752323..3215e5bac 100644
              gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && !multi_gpu && drive.d.remote_count == 0,
                                    o.lookup_chain, o.adapt_swaps, o.pcie_frac != 0.0 || o.pcie_frac_auto,
                                    spec_cost || spec_uses_df2 || !t_cycle.empty() || o.spec_corrupt > 0, o.spec, o.spec_min_p);
-@@ -24992,7 +25231,7 @@ int main(int argc, char** argv) {
+@@ -24992,7 +25233,7 @@ int main(int argc, char** argv) {
          strata::core::gated::Packet proposal;
          {   // Non-native prefill already emitted x; draft_first(cell=p-1) samples at p.
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p, o.max_context);
@@ -1555,7 +1564,7 @@ index cb4752323..3215e5bac 100644
                  !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), (float) o.spec_min_p,
                                   nullptr, gated_proposal ? &generation : nullptr)) {
                  std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-@@ -25157,7 +25396,8 @@ int main(int argc, char** argv) {
+@@ -25157,7 +25398,8 @@ int main(int argc, char** argv) {
  #endif
          retry_round:
              strata::core::progress_at("spec loop: choosing the window", (int64_t) produced.size());
@@ -1565,7 +1574,7 @@ index cb4752323..3215e5bac 100644
              policy.set_context(p);
              bool from_sfx = false;
              int sfx_match = 0;
-@@ -25175,14 +25415,16 @@ int main(int argc, char** argv) {
+@@ -25175,14 +25417,16 @@ int main(int argc, char** argv) {
              {   // the window rule of the round's ACTIVE source (spec/window_rule.hpp): the MTP chain's cost rule and probabilities do not
                  // govern DFlash2's candidates, though the MTP may stay loaded beside it as the fallback (use_mtp)
                  strata::spec::WindowRuleIn wr;
@@ -1584,7 +1593,7 @@ index cb4752323..3215e5bac 100644
              if (o.suffix_draft > 0 && !first_window) {
                  const int k = sfx.propose(o.spec - 1, sbuf.data());
                  sfx_match = sfx.last_match();
-@@ -25360,7 +25602,7 @@ int main(int argc, char** argv) {
+@@ -25360,7 +25604,7 @@ int main(int argc, char** argv) {
              }
              generation = {};
              const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
@@ -4938,3 +4947,225 @@ index 727e80770..e277408af 100644
          const int b = m.miss_block[k];
          if (k >= placed) { m.page_table[b] = -1; continue; }   // overflow: never happens with a legal n_slots
          const int sl = m.miss_slot[k];
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index a87f284ee..4673ea87a 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -613,11 +613,16 @@ void release_live_verifiers(std::FILE* f) {
+     for (auto& slot : g_live)
+         if (Verifier* v = slot.load()) {
+             const Clock::time_point t0 = Clock::now();
+-            const bool done = v->release_gpu_waits(5000);
+-            if (f != nullptr)
+-                std::fprintf(f, "strata: released the verify window's GPU waits (#267): the GPU %s\n",
+-                             done ? ("finished in " + std::to_string((long long) ms_since(t0)) + " ms").c_str()
+-                                  : "did not finish within 5 s");
++            const cudaError_t status = v->release_gpu_waits(5000);
++            if (!f) continue;
++            if (status == cudaSuccess)
++                std::fprintf(f, "strata: released the verify window's GPU waits (#267): the GPU finished in %lld ms\n",
++                             (long long) ms_since(t0));
++            else if (status == cudaErrorNotReady)
++                std::fprintf(f, "strata: released the verify window's GPU waits (#267): the GPU did not finish within 5 s\n");
++            else
++                std::fprintf(f, "strata: released the verify window's GPU waits (#267): stream query failed: %s\n",
++                             cudaGetErrorString(status));
+         }
+     if (f != nullptr) std::fflush(f);
+ }
+@@ -628,7 +633,7 @@ bool release_live_verifiers_within(int ms) {
+     for (auto& slot : g_live)
+         if (Verifier* v = slot.load()) {
+             const int64_t left = (int64_t) ms - (int64_t) ms_since(t0);
+-            if (!v->release_gpu_waits(left > 0 ? (int) left : 0)) all = false;
++            if (v->release_gpu_waits(left > 0 ? (int) left : 0) != cudaSuccess) all = false;
+         }
+     return all;
+ }
+@@ -646,9 +651,10 @@ std::atomic<uint64_t> g_trace_next{0};
+ int64_t trace_now_ns() {
+     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+ }
+-std::string released_note(bool drained) {
+-    return drained ? "; its GPU waits were released and the GPU finished (#267)"
+-                   : "; its GPU waits were released but the GPU did not finish within 5 s (#267)";
++std::string released_note(cudaError_t status) {
++    if (status == cudaSuccess) return "; its GPU waits were released and the GPU finished (#267)";
++    if (status == cudaErrorNotReady) return "; its GPU waits were released but the GPU did not finish within 5 s (#267)";
++    return std::string("; its GPU waits were released but the stream query failed (#267): ") + cudaGetErrorString(status);
+ }
+ // #267 test hook: STRATA_TEST_VERIFY_STALL=N withholds the last layer's flag in the N-th window (1-based), so the
+ // GPU spins on a flag nobody raises - the bounded window wait and the release are then what ends it.  Unset: never.
+@@ -671,7 +677,7 @@ const int64_t g_test_drop = [] {
+ }();
+ }  // namespace
+
+-bool Verifier::release_gpu_waits(int timeout_ms) {
++cudaError_t Verifier::release_gpu_waits(int timeout_ms) {
+     released_.store(true);
+     trace_ev("RELEASE", -1, -1, timeout_ms);
+     // the words the spin kernels read (wait_flag_ge, wait_flag_ge_or) are mapped host memory, so a store here
+@@ -686,18 +692,25 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
+     strata_store_fence();
+     const OnDevice on_device(device_);
+     const Clock::time_point t0 = Clock::now();
++    cudaError_t result = cudaSuccess;
+     for (cudaStream_t s : {cs_, copy_}) {
+         if (s == nullptr) continue;
+-        while (cudaStreamQuery(s) == cudaErrorNotReady) {
++        cudaError_t status;
++        while ((status = cudaStreamQuery(s)) == cudaErrorNotReady) {
+             if (ms_since(t0) > timeout_ms) {
+                 trace_ev("RELEASE-NOT-DRAINED", -1, -1, (int64_t) ms_since(t0));
+-                return false;
++                return result == cudaSuccess ? cudaErrorNotReady : result;
+             }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+         }
++        // Still try to drain the other stream within the same deadline.
++        if (status != cudaSuccess && result == cudaSuccess) {
++            trace_ev("RELEASE-QUERY-ERROR", -1, -1, (int64_t) status);
++            result = status;
++        }
+     }
+-    trace_ev("RELEASE-DRAINED", -1, -1, (int64_t) ms_since(t0));   // aux: ms the GPU took to finish once released
+-    return true;
++    if (result == cudaSuccess) trace_ev("RELEASE-DRAINED", -1, -1, (int64_t) ms_since(t0));
++    return result;
+ }
+
+ void Verifier::trace_ev(const char* what, int64_t step, int64_t layer, int64_t aux) const {
+@@ -4097,9 +4110,9 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
+ #endif
+                 if (g_trace) {
+                     diag(stderr);   // the words and the breadcrumbs before the release ...
+-                    const bool drained = release_gpu_waits(5000);
++                    const cudaError_t status = release_gpu_waits(5000);
+                     trace_dump(stderr);   // ... and after it: did the GPU move once its waits were raised?
+-                    err = "verify: timed out at layer " + std::to_string(l) + released_note(drained);
++                    err = "verify: timed out at layer " + std::to_string(l) + released_note(status);
+                     return false;
+                 }
+                 err = "verify: timed out at layer " + std::to_string(l) + released_note(release_gpu_waits(5000));
+@@ -6197,7 +6210,9 @@ bool Verifier::done(std::string& err) {
+     }
+     if (q != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(q); return false; }
+     if (copy_used_) {   // no host function of this window may raise flag B in the next one
+-        if (cudaStreamQuery(copy_) == cudaErrorNotReady) return false;
++        const cudaError_t qc = cudaStreamQuery(copy_);
++        if (qc == cudaErrorNotReady) return false;
++        if (qc != cudaSuccess) { err = std::string("verify: copy stream query failed: ") + cudaGetErrorString(qc); return false; }
+         copy_used_ = false;
+     }
+     return true;
+diff --git a/engine/include/strata/core/verify.hpp b/engine/include/strata/core/verify.hpp
+index b8aa2fb01..a330fb9bc 100644
+--- a/engine/include/strata/core/verify.hpp
++++ b/engine/include/strata/core/verify.hpp
+@@ -118,8 +118,9 @@ public:
+     /// #267: raise every flag the window's spin kernels wait on past any ring (UINT32_MAX), so a window the GPU
+     /// cannot finish drains instead of staying resident, then wait up to `timeout_ms` for its streams.  For the
+     /// paths that give up on the engine (a timed-out window, the serve watchdog): the window then ran on whatever
+-    /// the flags guarded, so this verifier refuses every later window.  True when the streams finished.
+-    bool release_gpu_waits(int timeout_ms);
++    /// the flags guarded, so this verifier refuses every later window.  Returns cudaSuccess only after both
++    /// streams finish, cudaErrorNotReady on timeout or the stream query error.
++    cudaError_t release_gpu_waits(int timeout_ms);
+
+     /// `max_t` <= kVerifyLongT (past kVerifyMaxT: one-conversation windows only).  `head` may be null (the canonical head is then run per token).
+     bool init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
+diff --git a/engine/src/prefill/gemm.cu b/engine/src/prefill/gemm.cu
+index daa373976..cfae350d5 100644
+--- a/engine/src/prefill/gemm.cu
++++ b/engine/src/prefill/gemm.cu
+@@ -1161,7 +1161,7 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
+     // hipBLASLt; it returns false for shapes it does not take (and off gfx11) and this falls through
+     static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
+     static const bool bf16_on = [] { const char* v = std::getenv("STRATA_WMMA_BF16"); return !v || (v[0] != 0 && v[0] != '0'); }();
+-    if (wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
++    if (!f16_io_ && wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
+         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
+         return;
+     }
+@@ -1613,6 +1613,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
+             w16_budget_ = w16_auto_default_().load() ? (16ll << 30) : 0;
+             w16_reserve_ = kW16AutoReserve;
+         }
++        w16_reserve_ = cache_keep_free(w16_reserve_);
+     }
+     if (w16_budget_ > 0 && !side_scratch_) {
+         const int64_t bytes = N * K * 2;
+diff --git a/engine/src/prefill/gemm_mxfp8.cuh b/engine/src/prefill/gemm_mxfp8.cuh
+index 7e41dd074..95f5064a1 100644
+--- a/engine/src/prefill/gemm_mxfp8.cuh
++++ b/engine/src/prefill/gemm_mxfp8.cuh
+@@ -291,7 +291,7 @@ struct State {
+             }
+             if (budget > 0) {
+                 size_t fb = 0, tb = 0;
+-                const size_t reserve = 4ull << 30;
++                const size_t reserve = (size_t) ::strata::prefill::Gemm::cache_keep_free(4ll << 30);
+                 if (cudaMemGetInfo(&fb, &tb) == cudaSuccess && fb > reserve + (256ull << 20)) {
+                     const size_t want = std::min<size_t>((size_t) budget, fb - reserve);
+                     if (cudaMalloc((void**) &slab, want) == cudaSuccess) {
+diff --git a/engine/include/strata/prefill/gemm.hpp b/engine/include/strata/prefill/gemm.hpp
+index 10e0b4795..c95a1efe1 100644
+--- a/engine/include/strata/prefill/gemm.hpp
++++ b/engine/include/strata/prefill/gemm.hpp
+@@ -108,7 +108,14 @@ public:
+     /// The engine's own default for the FP16 weight cache when STRATA_PF_W16_CACHE_MIB is not set: true -> sized by the card (weights are cached while
+     /// kW16AutoReserve stays free).  generate.cpp sets it on Linux CUDA when the engine runs batch slots (round0212 item 7).  =0 in the environment wins.
+     static void set_w16_auto_default(bool on) { w16_auto_default_().store(on); }
++    // Keep an explicit VRAM reserve when prompt weights are cached after model load.
++    static void set_cache_reserve(int64_t bytes) { cache_reserve_().store(bytes); }
++    static int64_t cache_keep_free(int64_t minimum) {
++        const int64_t requested = cache_reserve_().load();
++        return requested > minimum ? requested : minimum;
++    }
+ private:
++    static std::atomic<int64_t>& cache_reserve_() { static std::atomic<int64_t> bytes{0}; return bytes; }
+     static std::atomic<bool>& w16_auto_default_() { static std::atomic<bool> v{false}; return v; }
+     void* hipblaslt_state_ = nullptr;
+     void* rocblas_state_ = nullptr;   // HIP: the rocBLAS solution table of f16_inplace (STRATA_ROCBLAS_TUNING)
+diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
+index dcc147373..6f7678e67 100644
+--- a/engine/src/kernels/cuda/fused_gr.cu
++++ b/engine/src/kernels/cuda/fused_gr.cu
+@@ -2542,7 +2542,7 @@ using s26ts::tsum_token;
+ using s26ts::tsum_lane;
+ using s26ts::pow2_ceil;
+ // gr_down_q8_kernel / gr_up_q8_kernel with every per-token warp sum done as one transposed butterfly per row (tsum)
+-template <int T, int RPW = Q8_RPW, bool PFS = false>
++template <int T, int RPW = Q8_RPW, bool PFS = false, bool UP_PREFETCH = false>
+ __global__ void __launch_bounds__(THREADS) gr_down_q8_fast_kernel(GrMulti m, float* __restrict__ part, float* __restrict__ ssg) {
+     constexpr int P = pow2_ceil(T);
+     constexpr int RG_ = LR / (WARPS * RPW);
+@@ -2665,6 +2665,19 @@ __global__ void __launch_bounds__(THREADS) gr_down_q8_fast_kernel(GrMulti m, flo
+         const float v = tsum<P>(acc, lane);
+         if (owner) part[((size_t) tk * Q8_NKC + kc) * PR + prow] = v;
+     }
++#if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200
++    // The following Q8_0 up projection reads HC * N rows of LR weights.
++    // On Blackwell, have one warp per block pull its cache lines into L2
++    // while the last rows of the down projection finish (Strata #11831).
++    if constexpr (UP_PREFETCH && T <= 2) {
++        constexpr size_t up_bytes = size_t(HC) * N * (LR / 32) * Q8B;
++        const auto blk = blockIdx.y * gridDim.x + blockIdx.x;
++        const auto stride = gridDim.x * gridDim.y;
++        for (size_t line = size_t(blk) * 32 + threadIdx.x; threadIdx.x < 32 && line * 128 < up_bytes; line += size_t(stride) * 32)
++            asm volatile("prefetch.global.L2 [%0];" :: "l"(m.a[0].q8_up + line * 128));
++    }
++#endif
++
+ }
+
+ template <int T, int RPW = Q8_RPW, bool STREAM_LOAD = true>
+@@ -3967,7 +3980,7 @@ template <int T> void launch_q8_t(const GrMulti& m, float* part, float* ssg, cud
+         if (tc_mode >= 2) {
+             gr_down_q8_tc_kernel<T><<<dim3(LR / 16 + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
+         } else {
+-            gr_down_q8_fast_kernel<T, 4, true><<<dim3(LR / (WARPS * 4) + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
++            gr_down_q8_fast_kernel<T, 4, true, true><<<dim3(LR / (WARPS * 4) + 1, Q8_NKC), THREADS, 0, st>>>(m, part, ssg);
+         }
+         if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
+         gr_up_q8_tc_kernel<T><<<UP8_BLOCKS, THREADS, 0, st>>>(m, part, ssg);

@@ -72,9 +72,16 @@ class ToolChoiceNone(unittest.TestCase):
     def test_terminal_qwen_repairs_on_each_wire_format(self):
         # A thought running into a call and a complete wrapper with no parameter
         # closers. Neither recovery should need a second pass through the engine.
-        for script in ("Check the weather. <actokens>19</actokens>" + CALL,
-                       "ok</think>\n<tool_call>\n<function=lookup>\n<parameter=city>\nTokyo\n</tool_call>"):
-            self.serve(server.ByteTokenizer(), [script] * 6, model_name=server.qwen4.MODEL)
+        prefix = "ok</think>\n<tool_call>\n<function=lookup>\n<parameter=city>\nTokyo"
+        # The tokenizer knows the native ID, but the model can spell the closer with ordinary tokens.
+        plain_end = QwenTokenizer()
+        plain_end.SPECIALS = [s for s in plain_end.SPECIALS if s != "</tool_call>"]
+        for tokenizer, script in ((server.ByteTokenizer(), "Check the weather. <actokens>19</actokens>" + CALL),
+                                  (server.ByteTokenizer(), prefix + "\n</tool_call>"),
+                                  (plain_end, prefix + "\n</tool_call>"),
+                                  (plain_end, prefix.replace("\n", "\r\n") + "\r\n</function>\r\n</tool_call>"),
+                                  (QwenTokenizer(), prefix + "</tool_call>")):
+            self.serve(tokenizer, [script] * 6, model_name=server.qwen4.MODEL)
             requests = (
                 (self.handler._openai, {"messages": CHAT["messages"], "tools": CHAT["tools"]}),
                 (self.handler._responses, {"input": "Check the weather.", "tools": [{"type": "function", **TOOL}]}),
@@ -106,6 +113,57 @@ class ToolChoiceNone(unittest.TestCase):
                     self.assertEqual((name, args), ("lookup", {"city": "Tokyo"}))
                     self.assertEqual(json.loads(streamed), args)
             self.assertEqual(self.engine.turns, 6)
+
+    def test_qwen4_native_end_after_open_argument(self):
+        close = "</tool_call>"
+        end_id = QwenTokenizer.special_tokens[close]
+        for kind, value, expected in (("string", 'end = "</tool_call>"', 'end = "</tool_call>"'),
+                                      ("string", "東京\r\n二行目  \r", "東京\r\n二行目  \r"),
+                                      (["string", "null"], "京都", "京都"), ("integer", "12", 12)):
+            tool = {"name": "lookup", "parameters": {"properties": {"city": {"type": kind}}, "required": ["city"]}}
+            text = "<tool_call>\r\n<function=lookup>\r\n<parameter=city>\r\n" + value
+            for width in range(1, len(text) + 1):
+                parser = OutputParser(thinking=False, tools=[tool], stream_tools=True, repair_tail=True,
+                                      qwen4_end_id=end_id)
+                events = []
+                for i in range(0, len(text), width):
+                    events += parser.feed(text[i:i + width])
+                events += parser.feed(close, token_id=end_id) + parser.feed("\r\n")
+                self.assertFalse(any(e.kind == "tool_call" for e in events))
+                events += parser.finish("stop")
+                self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [{"city": expected}])
+                streamed = "".join(e.text for e in events if e.kind == "tool_args")
+                self.assertEqual(json.loads(streamed), {"city": expected})
+
+    def test_qwen4_native_end_requires_unambiguous_terminal_call(self):
+        close = "</tool_call>"
+        end_id = QwenTokenizer.special_tokens[close]
+        prefix = "<tool_call>\n<function=lookup>\n<parameter=city>\n東京"
+        for stream in (False, True):
+            for reason, token, suffix in (("stop", None, ""), ("length", end_id, ""), ("cancel", end_id, ""),
+                                          ("error", end_id, ""), ("stop", end_id, "続き"), ("stop", end_id, close)):
+                parser = OutputParser(thinking=False, tools=[TOOL], stream_tools=stream, repair_tail=True,
+                                      qwen4_end_id=end_id)
+                events = parser.feed(prefix) + parser.feed(close, token_id=token)
+                events += parser.feed(suffix, token_id=end_id) + parser.finish(reason)
+                self.assertFalse(any(e.kind == "tool_call" for e in events))
+            for text in (prefix, prefix + close, prefix + "\n" + close + "\n続き",
+                         prefix + "参考" + close + "\n" + close, "例。\n" + prefix + "\n" + close,
+                         "```xml\n" + prefix + "\n" + close):
+                parser = OutputParser(thinking=False, tools=[TOOL], stream_tools=stream, repair_tail=True,
+                                      qwen4_end_id=end_id)
+                events = parser.feed(text) + parser.finish("stop")
+                self.assertFalse(any(e.kind == "tool_call" for e in events))
+            # Even a special token inside a normally delimited value stays part of the argument.
+            parser = OutputParser(thinking=False, tools=[TOOL], stream_tools=stream, repair_tail=True,
+                                  qwen4_end_id=end_id)
+            events = parser.feed(prefix) + parser.feed(close, token_id=end_id)
+            events += parser.feed("駅\n</parameter>\n</function>\n") + parser.feed(close, token_id=end_id)
+            events += parser.finish("stop")
+            self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [{"city": "東京" + close + "駅"}])
+            if stream:
+                args = "".join(e.text for e in events if e.kind == "tool_args")
+                self.assertEqual(json.loads(args), {"city": "東京" + close + "駅"})
 
     def test_no_structured_calls_in_any_wire_format(self):
         responses = {"input": "Give an example.", "reasoning": {"effort": "none"},
@@ -150,18 +208,23 @@ class ToolChoiceNone(unittest.TestCase):
         self.assertEqual(stream[-1]["choices"][0]["finish_reason"], "tool_calls")
 
     def test_qwen4_native_orphan_is_removed_only_when_terminal(self):
-        tail = "\n</parameter>\n</function>\n</tool_call>"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                self.check_native_orphan(newline)
+
+    def check_native_orphan(self, newline):
+        tail = newline.join(("", "</parameter>", "</function>", "</tool_call>"))
         req = {**CHAT, "tool_choice": "auto"}
-        self.serve(QwenTokenizer(), "Story." + tail + "\n", model_name=server.qwen4.MODEL)
+        self.serve(QwenTokenizer(), "Story." + tail + newline, model_name=server.qwen4.MODEL)
         self.assert_text(self.handler._openai, req, "Story.")
         self.assert_text(self.handler._responses, {"input": "Give an example.", "reasoning": {"effort": "none"},
                                                  "tools": [{"type": "function", **TOOL}]}, "Story.")
         self.assert_text(self.handler._anthropic, {"messages": CHAT["messages"], "thinking": {"type": "disabled"},
                                                   "tools": [{"name": "lookup", "input_schema": TOOL["parameters"]}]},
                          "Story.")
-        self.assert_text(self.handler._openai, {**req, "stop": "</function>"}, "Story.\n</parameter>\n")
-        self.assert_text(self.handler._openai, {**req, "max_tokens": len(self.engine.script) - 1}, "Story." + tail + "\n")
-        self.assert_text(self.handler._openai, CHAT, "Story." + tail + "\n")
+        self.assert_text(self.handler._openai, {**req, "stop": "</function>"}, "Story." + tail.split("</function>")[0])
+        self.assert_text(self.handler._openai, {**req, "max_tokens": len(self.engine.script) - 1}, "Story." + tail + newline)
+        self.assert_text(self.handler._openai, CHAT, "Story." + tail + newline)
         for text in ("Story." + tail + "\nMore", "Example:\n```xml" + tail, "Example:\n~~~xml" + tail,
                      "引用「" + tail, "> Example" + tail, "Story.\n</function>\n</tool_call>"):
             with self.subTest(text=text):
@@ -173,16 +236,17 @@ class ToolChoiceNone(unittest.TestCase):
         self.assert_text(self.handler._openai, req, "Story." + tail)
 
     def test_native_orphan_after_reasoning_holds_at_each_split(self):
-        prefix = "検討</think>回答。\n</parameter>\n</function>\n"
         end_id = QwenTokenizer.special_tokens["</tool_call>"]
-        for split in range(len(prefix) + 1):
-            parser = OutputParser(thinking=True, tools=[TOOL], stream_tools=True, qwen4_end_id=end_id)
-            events = parser.feed(prefix[:split]) + parser.feed(prefix[split:])
-            events += parser.feed("</tool_call>", token_id=end_id)
-            parser.discard_orphan_tail()
-            events += parser.finish()
-            self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), "検討")
-            self.assertEqual("".join(e.text for e in events if e.kind == "content"), "回答。")
+        for newline in ("\n", "\r\n"):
+            prefix = newline.join(("検討</think>回答。", "</parameter>", "</function>", ""))
+            for split in range(len(prefix) + 1):
+                parser = OutputParser(thinking=True, tools=[TOOL], stream_tools=True, qwen4_end_id=end_id)
+                events = parser.feed(prefix[:split]) + parser.feed(prefix[split:])
+                events += parser.feed("</tool_call>", token_id=end_id)
+                parser.discard_orphan_tail()
+                events += parser.finish()
+                self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), "検討")
+                self.assertEqual("".join(e.text for e in events if e.kind == "content"), "回答。")
 
     def test_mcp_not_started_or_offered_even_for_token_count(self):
         hub = self.svc.mcp = Mock(threads=[])

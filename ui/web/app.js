@@ -3596,7 +3596,23 @@ async function generateReply(targetChat = chat) {
   const completedRounds = [];
   let firstAt = null, thinkStart = null, usage = null, timings = null, frame = 0;
   let finishWithoutTools = false, completedAnswer = false;
-  const paint = () => { frame = 0; const target = currentElement(); if (target) { updateAssistant(target, m, true); scrollDown(); } };
+  const paint = () => {
+    frame = 0;
+    const target = currentElement();
+    if (!target) return;
+    // Once the thinking label is visible, a closed panel has no new layout.
+    // Its toggle reads the full text from m. Tool timelines need live offsets.
+    const thought = target._primaryThought;
+    if (owner.outputPhase === "reasoning" && !m.text && !m.tools?.length &&
+        thought?.dataset.reasoningActive === "true" && !thought.hidden && !thought.open &&
+        (!settings.show || thought.dataset.touched)) {
+      const body = thought.querySelector(".thinking");
+      if (!body.dataset.pending) body.dataset.pending = "1";
+      return;
+    }
+    updateAssistant(target, m, true);
+    scrollDown();
+  };
   try {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {
     if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");

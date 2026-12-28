@@ -162,8 +162,15 @@ def input_messages(req: dict) -> list[dict]:
                 raise ResponsesError(f"unknown message role {role!r}", param + ".role")
             content = _content(item.get("content"), param + ".content")
             if role == "assistant":
-                turn(content if isinstance(content, str) else "".join(
-                    p.get("text", "") for p in content if p.get("type") == "text"))
+                text = content if isinstance(content, str) else "".join(
+                    p.get("text", "") for p in content if p.get("type") == "text")
+                # Keep a call and its trailing explanation in one turn. Result ordering uses the
+                # call IDs of the assistant message immediately before the first result.
+                if open_turn is not None and open_turn.get("tool_calls") and not thinking:
+                    if text:
+                        open_turn["content"] = "\n".join(filter(None, (open_turn["content"], text)))
+                else:
+                    turn(text)
             else:
                 open_turn = None
                 thinking.clear()

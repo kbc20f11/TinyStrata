@@ -134,6 +134,56 @@ class VisionScratchLifetime(unittest.TestCase):
                 self.assertEqual(list(self.directory.glob('*.part')), [])
                 self.assertEqual(list(self.directory.glob('*.img')), [])
 
+    def test_evicted_file_reencodes_only_that_image_before_copying(self):
+        worker = self.worker()
+        service = self.service(worker)
+        self.addCleanup(service.drop_embeddings)
+        images = [picture(1), picture(2), picture(3), picture(2)]
+        expected = self.prepare_images(service, images)
+        self.assertEqual(len(self.attempts()), 3)
+        self.canonical(images[1]).unlink()
+        self.assertEqual(self.prepare_images(service, images), expected)
+        self.assertEqual(self.prepare_images(service, images), expected)
+        self.assertEqual(len(self.attempts()), 4)
+        self.assertEqual(worker._cache_pins, {})
+
+    def test_missing_work_dir_restarts_reader_without_reusing_stale_paths(self):
+        original, replacement = self.directory / "initial", self.directory / "recovered"
+        original.mkdir()
+        cfg = {"exe": "unused", "mmproj": "unused", "model": "unused"}
+        with mock.patch.object(api.Vision, "work_dir", return_value=original):
+            worker = api.Vision(cfg, lazy=True)
+        worker.spawn = ([sys.executable, "-u", "-c", "print('READY', flush=True)\n" + ENCODER, "normal"], None, None)
+        service = self.service(worker)
+        self.addCleanup(service.drop_embeddings)
+        service.load()
+        first = worker.proc
+        self.addCleanup(first.stdout.close)
+        self.addCleanup(worker.close)
+        images = [picture(21), picture(32)]
+        expected = self.prepare_images(service, images)
+        service.drop_embeddings()
+        if os.name == "nt":  # Windows holds a running process's working directory open.
+            worker.unload()
+        for path, _ in worker.cache.values():
+            path.unlink()
+        (original / "attempts.txt").unlink()
+        original.rmdir()
+        self.assertTrue(service._vision_down())
+        self.assertFalse(original.exists())
+        replacement.mkdir()
+        with mock.patch.object(api.Vision, "work_dir", return_value=replacement):
+            service.load()
+        self.addCleanup(worker.proc.stdout.close)
+        self.addCleanup(worker.close)
+        self.assertIsNotNone(first.poll())
+        self.assertTrue(worker.alive())
+        self.assertEqual(worker.cache, {})
+        self.assertEqual(self.prepare_images(service, images), expected)
+        self.assertEqual(self.prepare_images(service, images), expected)
+        self.assertEqual(len((replacement / "attempts.txt").read_text(encoding="utf-8").splitlines()), 2)
+        self.assertFalse(original.exists())
+
     @unittest.skipUnless(os.name == 'nt', 'requires Windows file sharing semantics')
     def test_encoder_retained_input_does_not_fail_success_or_retry(self):
         worker = self.worker('held')

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from serve import frontend
 from serve.frontend import ChatTemplate, forced_call, openai_to_messages
 from serve.server import ByteTokenizer, MockEngine, Server, Service, make_handler
 from serve.structured import prepare_format
@@ -42,6 +43,48 @@ class Hub:
         raise AssertionError("Counting must not execute tools")
 
 
+class PromptLiteralTests(unittest.TestCase):
+    def test_long_prompt_and_schema_retain_only_literal_spans(self):
+        tags = frontend.literal_tags(["<|im_end|>", "<a.*?>"])
+        head = "製品番号と納入日を照合。😀" * 12000 + "\U000f0e0e"  # gap between reserved marks
+        literals = ("<think>", "<|im_end|>", "<a.*?>", "<image|>")
+        raw = head + "。".join(literals)
+        messages = [{"role": "user", "content": [{"type": "text", "text": raw}]}]
+        tools = [{"description": "資料<tool_call>"}]
+        marked, schema, changed = frontend.mark_think_literals(messages, tools, tags)
+        self.assertTrue(changed)
+        self.assertEqual(messages[0]["content"][0]["text"], raw)
+        self.assertEqual(schema[0]["description"], "資料" + tags["<tool_call>"])
+        rendered = marked[0]["content"][0]["text"] + "<think>"
+        text, spans = frontend.unmark_think_literals(rendered, tags)
+        self.assertEqual(text, raw + "<think>")
+        self.assertEqual(tuple(text[a:b] for a, b in spans), literals)
+        self.assertEqual(spans[-1][1], len(raw))
+
+    def test_clean_input_and_custom_literal_changes(self):
+        messages = [{"role": "user", "content": "資料<abc>"}]
+        tags = {"<a.*>": "*"}
+        clean, _, changed = frontend.mark_think_literals(messages, None, tags)
+        self.assertIs(clean, messages)
+        self.assertFalse(changed)
+        tags["<abc>"] = "+"
+        self.assertEqual(frontend._mark("<abc>", tags), "+")
+        tags["<abc>"] = "?"
+        self.assertEqual(frontend._mark("<abc>", tags), "?")
+        self.assertEqual(frontend.unmark_think_literals("?.*", tags)[0], "<abc>.<a.*>")
+        # An overlapping or cascading custom vocabulary still uses ordered substitutions.
+        self.assertEqual(frontend._mark("abc", {"ab": "X", "bc": "Y"}), "Xc")
+        self.assertEqual(frontend._mark("<<a>>", {"<a>": "b", "<b>": "c"}), "c")
+
+    def test_replayed_assistant_and_quoted_tool_results_keep_distinct_roles(self):
+        text = "<think>確認</think><tool_call>"
+        messages = [{"role": "assistant", "content": text}, {"role": "user", "content": text}]
+        marked, _, _ = frontend.mark_think_literals(messages, None)
+        self.assertEqual(marked[0], messages[0])
+        self.assertNotIn("<", marked[1]["content"])
+        self.assertEqual(frontend.unmark_think_literals(marked[1]["content"])[0], text)
+
+
 class TokenCountTests(unittest.TestCase):
     def setUp(self):
         self.tok = ImageTokenizer()
@@ -63,10 +106,10 @@ class TokenCountTests(unittest.TestCase):
         self.httpd.shutdown(); self.thread.join(3); self.httpd.server_close()
         self.assertFalse(self.thread.is_alive())
 
-    def post(self, req, headers=None):
+    def post(self, req, headers=None, *, path="/v1/chat/token-count"):
         conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=3)
         try:
-            conn.request("POST", "/v1/chat/token-count", json.dumps(req),
+            conn.request("POST", path, json.dumps(req),
                          {"Content-Type": "application/json", "Connection": "close", **(headers or {})})
             response = conn.getresponse()
             return response.status, json.loads(response.read())
@@ -75,6 +118,22 @@ class TokenCountTests(unittest.TestCase):
 
     def req(self, text="日本語の質問 <|im_end|> and $x^2$", **kwargs):
         return {"model": self.svc.model, "messages": [{"role": "user", "content": text}], **kwargs}
+
+    def test_invalid_messages_do_not_wake_the_engine_and_can_be_retried(self):
+        path = "/v1/messages?beta=true"
+        for req in ({}, {"messages": []}, {"messages": [], "system": "Only instructions"},
+                    {"messages": 42}, self.req(temperature="hot"), self.req(stop_sequences=42)):
+            with self.subTest(req=req):
+                status, body = self.post(req, path=path)
+                self.assertEqual(status, 400, body)
+                self.svc.load.assert_not_called()
+                self.engine.generate.assert_not_called()
+        self.no_gen.stop()
+        self.svc.load.side_effect = None
+        status, body = self.post(self.req(max_tokens=20), path=path)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["type"], "message")
+        self.svc.load.assert_called_once()
 
     def prepared_count(self, req):
         shared = self.svc.with_shared(req, "openai")

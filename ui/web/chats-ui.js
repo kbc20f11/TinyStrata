@@ -268,7 +268,7 @@ function openSearchResult(group, button) {
   const id = group.dataset.id, hit = button || group.querySelector(".search-hit");
   const index = hit ? Number(hit.dataset.turn) : -1;
   clearSearchTarget();
-  if (id !== chatId) openChat(id, {fromSearch: true});
+  if (id !== chatId) openChat(id);
   if (chatId !== id) return;
   const narrow = matchMedia("(max-width: 760px)").matches;
   if (narrow) setSidebar(false, false);
@@ -329,26 +329,25 @@ function renderSidebar(force = false) {
     : tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: visible.length});
 }
 
-function showChat(c, {fromSearch = false} = {}) {
+function showChat(c) {
   if (typeof StrataCodeRunner !== "undefined") StrataCodeRunner.cancelAll();
   if (generatingChat()) saveChat(chat);
   saveComposerDraft();
   clearUndo();
   chat = c; chatId = c.id; messages = c.messages;
   restoreComposerDraft(chatDraft(c));
+  // Remember the selection without advancing the saved conversation's revision.
   store.set("chatId", H.hasConversation(chat) ? chatId : "");
   if (!H.hasConversation(chat) || !listOn) store.set("chat", H.cleanMessages(messages));
-  // Reading an existing search result must not write a new revision.
-  if (!fromSearch && H.hasConversation(chat)) chatStore.put(chat);
   renderChat();
   setBusy(!!busy);
 }
-function openChat(id, options) {
+function openChat(id) {
   if (resourceOperation) { stillWriting(); return; }
   const c = chats.find((x) => x.id === id);
   if (!c || c === chat) return;
   closePanel();
-  showChat(c, options);
+  showChat(c);
 }
 function startChat() {
   if (resourceOperation) { stillWriting(); return false; }
@@ -765,7 +764,10 @@ function branchHere(i) {
   if (!plan) return false;
   closePanel();
   const c = H.branch(chat, plan.keep, plan.keep.length, tr("branch.title", "Branch of {title}", {title: titleOf(chat)}));
-  if (H.hasConversation(c)) chats.push(c);
+  if (H.hasConversation(c)) {
+    chats.push(c);
+    chatStore.put(c);
+  }
   showChat(c);
   if (plan.draft) fillBox(plan.draft);
   $("input").focus();

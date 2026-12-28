@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import datetime
+import functools
 import json
 import logging
 import math
@@ -348,7 +349,39 @@ def literal_tags(controls) -> dict[str, str]:
     return dict(sorted(tags.items(), key=lambda t: -len(t[0])))
 
 
+@functools.lru_cache(maxsize=32)
+def _literal_pattern(keys: tuple[str, ...]) -> re.Pattern:
+    """Compile only the model's literals, never the conversation (Strata #11052, #11651)."""
+    if not keys:
+        return re.compile(r"(?!)")
+    if all(len(key) == 1 for key in keys):
+        # The private-use marks form short ranges. Listing each supplementary
+        # character separately costs a comparison per mark per prompt character.
+        ranges = []
+        for char in sorted(keys):
+            if ranges and ord(char) == ord(ranges[-1][1]) + 1:
+                ranges[-1] = (ranges[-1][0], char)
+            else:
+                ranges.append((char, char))
+        return re.compile("[" + "".join(re.escape(a) + "-" + re.escape(b) for a, b in ranges) + "]")
+    return re.compile("|".join(map(re.escape, keys)))
+
+
+@functools.lru_cache(maxsize=32)
+def _replacement_pattern(items: tuple[tuple[str, str], ...]) -> re.Pattern | None:
+    # Whole <...> tags cannot overlap, and their single-character marks must
+    # never create a new match. Keep ordered replacement for custom vocabularies.
+    marks = {mark for _, mark in items}
+    if (all(len(mark) == 1 for mark in marks)
+            and all(re.fullmatch(r"<[^<>]+>", tag) and marks.isdisjoint(tag) for tag, _ in items)):
+        return _literal_pattern(tuple(tag for tag, _ in items))
+    return None
+
+
 def _mark(text: str, tags: dict[str, str] = LITERAL_TAGS) -> str:
+    pattern = _replacement_pattern(tuple(tags.items()))
+    if pattern is not None:
+        return pattern.sub(lambda match: tags[match[0]], text)
     for tag, mark in tags.items():
         text = text.replace(tag, mark)
     return text
@@ -364,13 +397,15 @@ def _mark_deep(v, tags: dict[str, str] = LITERAL_TAGS):
     return v
 
 
-def _has_tag(v, tags: dict[str, str] = LITERAL_TAGS) -> bool:
+def _has_tag(v, tags: dict[str, str] = LITERAL_TAGS, pattern: re.Pattern | None = None) -> bool:
+    if pattern is None:
+        pattern = _literal_pattern(tuple(tags))
     if isinstance(v, str):
-        return any(tag in v for tag in tags)
+        return pattern.search(v) is not None
     if isinstance(v, dict):
-        return any(_has_tag(x, tags) for x in v.values())
+        return any(_has_tag(x, tags, pattern) for x in v.values())
     if isinstance(v, list):
-        return any(_has_tag(x, tags) for x in v)
+        return any(_has_tag(x, tags, pattern) for x in v)
     return False
 
 
@@ -442,14 +477,11 @@ def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: di
     return out, _mark_deep(tools, tags), True
 
 
-_THINK_MARK_RE = re.compile("|".join(THINK_MARKS))
-
-
 def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> tuple[str, list[tuple[int, int]]]:
     """The rendered prompt with THINK_TAGS' marks turned back into the tags' text, and the (start, end) spans of those
     tags in it: the server encodes them as ordinary text (the tokenizer's encode_plain_spans)."""
     marks = THINK_MARKS if tags is LITERAL_TAGS else {v: k for k, v in tags.items()}
-    mark_re = _THINK_MARK_RE if tags is LITERAL_TAGS else re.compile("|".join(map(re.escape, marks)))
+    mark_re = _literal_pattern(tuple(marks))
     out, spans, pos, n = [], [], 0, 0
     for m in mark_re.finditer(prompt):
         out.append(prompt[pos:m.start()])
@@ -797,7 +829,9 @@ class Event:
 THINK_END = "</think>"
 CALL_START = "<tool_call>"
 CALL_END = "</tool_call>"
-QWEN4_ORPHAN_PREFIX = "\n</parameter>\n</function>\n"
+QWEN4_ORPHAN_TAILS = tuple(
+    newline.join(("", "</parameter>", "</function>", CALL_END)) for newline in ("\n", "\r\n")
+)
 
 # LFM2 list-style calls adapted from PolyStrata serve/frontend.py at
 # 26e4cb5df7996edfb5ff549a63b82d8581e1e658 (MIT).
@@ -1360,7 +1394,7 @@ _ARGUMENT_TYPES = {"string": (str,), "integer": (int,), "number": (int, float),
                    "boolean": (bool,), "object": (dict,), "array": (list,)}
 
 
-def _declared_arguments(schema, args) -> bool:
+def _declared_arguments(schema, args, *, nullable=False) -> bool:
     params = schema.get("parameters") if isinstance(schema, dict) else None
     if not isinstance(params, dict):
         return False
@@ -1374,6 +1408,8 @@ def _declared_arguments(schema, args) -> bool:
     for key, value in args.items():
         field = props.get(key)
         declared = field.get("type") if isinstance(field, dict) else None
+        if nullable and isinstance(declared, list) and len(declared) == 2 and "null" in declared:
+            declared = next((t for t in declared if t != "null"), None)
         if not isinstance(declared, str) or type(value) not in _ARGUMENT_TYPES.get(declared, ()):
             return False
         if isinstance(value, str) and not value.strip():
@@ -1403,7 +1439,7 @@ def _repair_function_opener(body: str, schemas: dict) -> str | None:
     return fixed
 
 
-def _restore_parameter_closers(body: str, schemas: dict) -> str | None:
+def _restore_parameter_closers(body: str, schemas: dict, *, native_end=False) -> str | None:
     """Only the terminal, line-oriented spelling with *all* parameter closers missing.
 
     Insert the delimiters and let the existing scanner and final parser consume the same body.
@@ -1414,10 +1450,16 @@ def _restore_parameter_closers(body: str, schemas: dict) -> str | None:
         return None
     # Preserve all bytes already sent to clients, including embedded CRLF.
     lines = body[start.end():].rstrip().split("\n")
-    if not lines or lines.pop() != CALL_END:
+    last = lines.pop()
+    inline_end = native_end and last.endswith(CALL_END) and last != CALL_END
+    if inline_end:
+        # Qwen4's control token can immediately follow the final value without a newline.
+        lines.append(last[:-len(CALL_END)])
+    elif last != CALL_END:
         return None
     if lines and lines[-1].removesuffix("\r") == FUNC_END:
         lines.pop()
+        inline_end = False
     seen = set()
     parts = [body[:start.end()]]
     for line in lines:
@@ -1428,18 +1470,24 @@ def _restore_parameter_closers(body: str, schemas: dict) -> str | None:
             if seen:
                 parts.extend((PARAM_END, "\n"))
             seen.add(opener[1])
-        elif not seen or re.search(r"</?(?:parameter|function|tool_call|think)\b", line):
-            return None
+        else:
+            # An inline spelling inside the value (e.g. source code) is data when a
+            # distinct native terminator follows. Never rewrite the actual value.
+            check = line.replace(CALL_END, "") if native_end and line.strip() != CALL_END else line
+            if not seen or re.search(r"</?(?:parameter|function|tool_call|think)\b", check):
+                return None
         parts.extend((line, "\n"))
     if not seen:
         return None
+    if inline_end:
+        parts.pop()  # no formatting newline here: an argument's final CR must remain a CR
     schema = schemas[start[1]]
     restored = "".join(parts) + PARAM_END + "\n" + FUNC_END
     try:
         call = parse_tool_call(restored, schema)
     except (ValueError, RecursionError):
         return None
-    if _declared_arguments(schema, call.arguments):
+    if _declared_arguments(schema, call.arguments, nullable=native_end):
         return restored + "\n" + CALL_END
     return None
 
@@ -1460,7 +1508,7 @@ class OutputParser:
         self.lead = call_format == "lfm2" and not thinking
         self.schemas = {t.get("name"): t for t in tools or []} if allow_tool_calls else {}
         self._qwen4_end_id = qwen4_end_id if self.schemas else None
-        self._orphan_end = False
+        self._orphan_end = ""
         self.repair_tail = repair_tail and bool(self.schemas) and call_format == "function"
         self._tail_start = False
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
@@ -1809,6 +1857,7 @@ class OutputParser:
 
     def _reset_scan(self):
         self._unclosed_candidate = False
+        self._native_param_end = False
         self._call_end_checked = 0   # search progress for the current wrapped call's closing tag
         self._function_end_checked = 0
         self._scan_parts: list[str] = []
@@ -1948,6 +1997,9 @@ class OutputParser:
                     continue
                 # an undecided </parameter> (-2) is held from its start, like a tag still arriving
                 safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
+                if self._native_param_end and rest.rstrip("\r\n").endswith(CALL_END):
+                    # The boundary can still be literal text if a normal closer follows later.
+                    safe = min(safe, len(rest.rstrip("\r\n")) - len(CALL_END))
                 if self._unclosed_candidate and not self._final:
                     # A missing closer may put the next line's tag inside this string.
                     # Keep the uncertain suffix until the normal closer or the end of the turn.
@@ -2170,7 +2222,7 @@ class OutputParser:
         snap = self._snap()
         self._track("\n")
         if not self.fence:
-            self.buf = self.buf.rstrip("\r\n").removesuffix(QWEN4_ORPHAN_PREFIX + CALL_END)
+            self.buf = self.buf.rstrip("\r\n").removesuffix(self._orphan_end)
         self._restore(snap)
 
     def feed(self, delta: str, *, injected_close: bool = False, token_id: int | None = None) -> list[Event]:
@@ -2178,11 +2230,17 @@ class OutputParser:
             return self._feed_lfm2(delta)
         if self.call_format == "gemma":
             return self._feed_gemma(delta)
+        self.buf += delta
         # Basalt #3113. The same spelling produced by ordinary text tokens must survive.
         if self._qwen4_end_id is not None and delta.strip("\r\n"):
-            self._orphan_end = (token_id == self._qwen4_end_id and delta == CALL_END
-                                and self.state == "content" and self.buf.endswith(QWEN4_ORPHAN_PREFIX))
-        self.buf += delta
+            self._orphan_end = ""
+            if self._native_param_end:
+                # More text after a control token needs the ordinary explicit closers.
+                self._unclosed_candidate = False
+            native_end = token_id == self._qwen4_end_id and delta == CALL_END
+            self._native_param_end = native_end and self.state == "call" and self._unclosed_candidate and not self.bare
+            if native_end and self.state == "content":
+                self._orphan_end = next((tail for tail in QWEN4_ORPHAN_TAILS if self.buf.endswith(tail)), "")
         out: list[Event] = []
         while True:
             if self.state == "rcall":
@@ -2341,10 +2399,10 @@ class OutputParser:
                     # so emitting them early would make streamed and whole outputs differ.
                     j = len(self.buf) - self._hold(self.buf, (CALL_START,))
                     if self._orphan_end:
-                        j = len(self.buf.rstrip("\r\n")) - len(QWEN4_ORPHAN_PREFIX) - len(CALL_END)
-                    elif self._qwen4_end_id is not None and "\n" in self.buf:
-                        # Until the next token we cannot tell a native closer from its literal spelling.
-                        j = min(j, len(self.buf) - self._hold(self.buf, (QWEN4_ORPHAN_PREFIX + CALL_END,)))
+                        j = len(self.buf.rstrip("\r\n")) - len(self._orphan_end)
+                    elif self._qwen4_end_id is not None and ("\n" in self.buf or "\r" in self.buf):
+                        # Hold even a lone CR when CRLF is split across tokens.
+                        j = min(j, len(self.buf) - self._hold(self.buf, QWEN4_ORPHAN_TAILS))
                     if self.recover and self.schemas:            # a line that may be becoming a bare <function=
                         k = self.buf.rfind("\n") + 1
                         tail = self.buf[k:]
@@ -2506,8 +2564,10 @@ class OutputParser:
             return [Event(kind, text)] if text else []
         out = []
         self._restore_scan_body()
-        if self.state == "call" and self._unclosed_candidate and len(self.buf) <= RCALL_MAX and reason in (None, "stop"):
-            repaired = _restore_parameter_closers(self.buf, self.schemas)
+        if (self.state == "call" and self._unclosed_candidate and len(self.buf) <= RCALL_MAX
+                and reason in (None, "stop")):
+            # Ordinary tokens can close a call on a line of their own. Only the inline form needs a native ID.
+            repaired = _restore_parameter_closers(self.buf, self.schemas, native_end=self._native_param_end)
             if repaired is not None:
                 self.buf = repaired
         self._unclosed_candidate = False

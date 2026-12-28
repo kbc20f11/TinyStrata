@@ -145,7 +145,7 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
 
 // Exercise the actual generateReply SSE reader and local-tool loop. Only
 // ordinary deltas schedule prose paints; stats-only packets never scroll.
-async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
+async function streamingFixture({tool=false,cancel=false,legacy=false,thought=null}={}){
  const f=fixture(),c=f.ctx;let fetches=0,paintCalls=0,scrollCalls=0,telemetryChecks=0;
  c.messages=[];c.busy=null;c.modelSwitching=false;c.modelSwitchAvailable=false;c.modelCatalog=[];c.resourceOperation=null;c.health={model:'clover-35b-a3b-preview'};
  c.chat={id:'streaming-chat',messages:c.messages};c.renderSidebar=()=>{};
@@ -155,7 +155,14 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
    source.slice(source.indexOf('function effortForModel('),source.indexOf('function syncComposerControls(')),c);
  c.renderChat=()=>{};c.samplingUntouched=()=>true;c.toast=()=>{};
  c.prepareContext=async body=>({messages:body.messages});
- c.updateAssistant=(el,m,streaming)=>{paintCalls++;c.renderTerminalStats(el,m,streaming);};
+ const thoughtBody={dataset:{}},thoughtFrames=[];
+ c.updateAssistant=(el,m,streaming)=>{
+  paintCalls++;c.renderTerminalStats(el,m,streaming);
+  if(thought&&streaming&&c.busy.outputPhase==='reasoning'){
+   thoughtFrames.push(m.reasoning);
+   el._primaryThought={open:thought==='open',dataset:{reasoningActive:'true'},querySelector:()=>thoughtBody};
+  }
+ };
  c.scrollDown=()=>{scrollCalls++;};c.onTool=(m,x)=>{m.tools=m.tools||[];let t=m.tools.find(t=>t.id===x.id);if(!t){t={id:x.id,at:0,rat:0};m.tools.push(t);}Object.assign(t,x,{state:x.event==='result'?'done':'running'});};
  c.StrataLocalTools={MAX_ROUNDS:2,session:()=>({run:async()=>({text:'ok',ok:true,images:[]})}),definitions:()=>tool?[{}]:[],
   combined:rounds=>({usage:rounds.length?{completion_tokens:rounds.reduce((n,r)=>n+(r.usage?.completion_tokens||0),0)}:null,timings:null}),
@@ -168,6 +175,7 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
   const chunk=delta=>({choices:[{index:0,delta,finish_reason:null}]});
   const packets=legacy?[]:[{...chunk({}),strata_stats:sample(0,{tok_s:null,first_token_s:null})},
                          {...chunk({}),strata_stats:sample(isTool?7:4)}];
+  if(thought&&!isTool)for(const text of ['a','b','c'])packets.push(chunk({reasoning_content:text}));
   packets.push(chunk(isTool?{tool_calls:[{index:0,id:'tool-1',function:{name:'run_python',arguments:'{}'}}]}:{content:'391'}));
   if(!legacy)packets.push({...chunk({}),strata_stats:sample(isTool?7:4,{done:true})});
   packets.push({choices:[{index:0,delta:{},finish_reason:isTool?'tool_calls':'stop'}],usage:{completion_tokens:isTool?7:4,prompt_tokens:10},timings:{predicted_per_second:25,predicted_n:isTool?7:4}});
@@ -188,9 +196,18 @@ async function streamingFixture({tool=false,cancel=false,legacy=false}={}){
  if(cancel){ok(m.stopped,'cancelled SSE retained');ok(!m.stats.finalCount,'cancel cannot invent final usage');equal(m.stats.generated,4,'cancel retains last actual native count');}
  else{ok(!m.error,'no stream error: '+m.error);equal(m.stats.generated,tool?11:4,'HTTP local-tool offsets and final aggregate usage');ok(m.stats.finalCount,'final authoritative count saved');equal(m.text,'391','content unchanged by stats');}
  if(!legacy)ok(telemetryChecks>0,'actual SSE parser consumed stats-only packets');
+ if(thought){
+  equal(m.reasoning,'abc','all thought text is retained even when collapsed');
+  if(thought==='closed'&&!tool){
+   equal(thoughtFrames,['a'],'show the first thinking label without repainting hidden text');
+   equal(thoughtBody.dataset.pending,'1','opening the panel will read the latest text');
+   equal(scrollCalls,3,'scroll only on the first thinking label, answer and completion');
+  }else equal(thoughtFrames,['a','ab','abc'],'open thoughts and tool timelines keep live updates');
+ }
  equal(fetches,tool?2:1,'no per-delta metrics requests');
 }
 (async()=>{
  await streamingFixture();await streamingFixture({tool:true});await streamingFixture({cancel:true});await streamingFixture({legacy:true});
+ await streamingFixture({thought:'closed'});await streamingFixture({thought:'open'});await streamingFixture({thought:'closed',tool:true});
  console.log('PASS '+checks+' live stats checks; no API/GPU/browser execution');
 })().catch(error=>{console.error(error);process.exitCode=1;});

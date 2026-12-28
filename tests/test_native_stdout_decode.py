@@ -335,6 +335,22 @@ class NativeStdoutDecode(unittest.TestCase):
         engine.last_err = "fatal GPU error: qsa_select: invalid argument"
         self.assertEqual(str(engine._unexpected_stop()), engine.last_err)
 
+    def test_session_commands_on_a_closed_pipe_report_engine_death(self):
+        engine = object.__new__(server.StrataEngine)
+        engine.wlock = threading.Lock()
+        engine.last_err = ""
+        for action in ("save", "restore"):
+            for proc in (None, Mock()):
+                with self.subTest(action=action, detached=proc is None):
+                    engine.proc = proc
+                    if proc is not None:
+                        proc.stdin.flush.side_effect = ValueError("closed file")
+                    with self.assertRaises(server.EngineDied):
+                        engine.session_file(action, "session.bin")
+                    self.assertFalse(engine.wlock.locked())
+                    with self.assertRaises(ValueError):
+                        engine.session_file(action, "bad\nname")
+
     def test_session_restore_reports_the_gpu_failure_and_releases_the_child(self):
         engine = self.native("fatal-exit")
         with self.assertRaisesRegex(server.EngineDied, "fatal GPU error: qsa_block_scores_tc: lost context"):

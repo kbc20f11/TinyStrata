@@ -7,6 +7,29 @@ from unittest.mock import patch
 
 from serve import server
 from serve.frontend import ChatTemplate, Event, ToolCall
+from serve.responses import input_messages
+
+
+class ResponseToolHistory(unittest.TestCase):
+    def test_explanation_after_calls_preserves_result_order(self):
+        calls = [{"type": "function_call", "name": name, "arguments": "{}", "call_id": name}
+                 for name in ("buyer", "price")]
+        results = [{"type": "function_call_output", "call_id": name, "output": value}
+                   for name, value in (("price", "2,500円"), ("buyer", "鈴木"))]
+        explanation = {"role": "assistant", "content": [{"type": "output_text", "text": "確認します。"}]}
+        messages = input_messages({"input": [{"role": "assistant", "content": "注文の詳細を"},
+                                             *calls, explanation, *results]})
+        self.assertEqual([m["role"] for m in messages], ["assistant", "tool", "tool"])
+        self.assertEqual([m["content"] for m in messages], ["注文の詳細を\n確認します。", "鈴木", "2,500円"])
+        self.assertEqual([c["function"]["name"] for c in messages[0]["tool_calls"]], ["buyer", "price"])
+
+    def test_new_reasoning_keeps_a_separate_assistant_message(self):
+        messages = input_messages({"input": [
+            {"type": "function_call", "name": "lookup", "arguments": "{}", "call_id": "a"},
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "next"}]},
+            {"role": "assistant", "content": "another turn"}]})
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1], {"role": "assistant", "content": "another turn", "reasoning_content": "next"})
 
 
 class ResponseKeepalive(unittest.TestCase):

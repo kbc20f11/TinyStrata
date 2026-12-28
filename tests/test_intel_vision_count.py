@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import sys
 import struct
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
@@ -122,8 +123,11 @@ class DimensionCountTests(unittest.TestCase):
         reply = queue.Queue(); reply.put("TOKENS 200 10 20\n")
         vision._count_pending = (vision.proc, reply)
         key = hashlib.sha256(data).hexdigest()[:32]
-        vision.cache = {key: (Path("kept.sve"), 200)}
-        self.assertEqual(vision.encode(data), (Path("kept.sve"), 200))
+        with tempfile.TemporaryDirectory() as folder:
+            cached = Path(folder) / "kept.sve"
+            cached.write_bytes(b"resident encoder fixture")
+            vision.cache = {key: (cached, 200)}
+            self.assertEqual(vision.encode(data), (cached, 200))
         self.assertIsNone(vision._count_pending)
         self.assertEqual(vision.proc.stdin.getvalue(), "")
 
