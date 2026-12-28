@@ -48,6 +48,45 @@ template<class T> struct Buffer {
     void finite() const { for(size_t i=0;i<count;++i)require(std::isfinite(float(data[i])),"Gemma output has a non-finite value"); }
 };
 
+void draft_logits() {
+    float row[]={-1.f,3.f,3.f,0.f};
+    require(si::gemma_checked_draft_argmax(row,4)==1,"Gemma draft tie must keep the first maximum");
+    for(float bad:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()}){
+        row[3]=bad;
+        bool rejected=false;
+        try{si::gemma_checked_draft_argmax(row,4);}catch(const std::runtime_error&){rejected=true;}
+        require(rejected,"Gemma draft argmax accepted nonfinite logits");
+    }
+}
+
+void target_logits(sycl::queue& q,float cap) {
+    constexpr size_t width=257, count=4*width;
+    // The loaded model supplies cap at runtime in both kernels. A compile-time
+    // divisor lets the compiler replace division with reciprocal multiplication.
+    Buffer<float> row(q,count),original(q,count);
+    Buffer<int32_t> error(q,1);
+    for(size_t i=0;i<count;++i)row[i]=original[i]=float(int(i)-512)/7.f;
+    row[0]=original[0]=std::numeric_limits<float>::max();
+    row[1]=original[1]=std::numeric_limits<float>::lowest();
+    error[0]=0;
+    auto* old=original.data;
+    q.parallel_for(sycl::range<1>(count),[=](sycl::id<1> i){old[i]=cap*sycl::tanh(old[i]/cap);});
+    si::gemma_softcap_logits(q,row.data,count,cap,error.data).wait_and_throw();
+    require(!error[0],"Finite Gemma logits flagged");
+    require(std::memcmp(row.data,original.data,count*sizeof(float))==0,"Finite Gemma softcap changed");
+    for(float bad:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()}){
+        std::fill_n(row.data,count,0.f);
+        row[count-1]=bad;
+        error[0]=0;
+        si::gemma_softcap_logits(q,row.data,width,cap,error.data).wait_and_throw();
+        require(!error[0],"Inactive verification rows affected target logits");
+        error[0]=3;
+        si::gemma_softcap_logits(q,row.data,count,cap,error.data).wait_and_throw();
+        require(error[0]==(3|si::gemma_logit_error),"Nonfinite verification score missed or KV error bits lost");
+    }
+    row.guards();original.guards();error.guards();
+}
+
 void geometry() {
     si::GemmaGeometry g;g.layers=30;g.window=1024;g.full_dim=512;g.swa_dim=256;
     for(int l=0;l<30;++l){g.sliding.push_back(l%6!=5);g.kv_heads.push_back(l%6!=5?8:2);}
@@ -399,17 +438,19 @@ void reference(sycl::queue& q,const std::string& path) {
 }
 } // namespace
 int main(int argc,char** argv){try{
-    int device=0;std::string fixture,model_layout;bool cpu_only=false,dense_verify_only=false;
+    int device=0;std::string fixture,model_layout;bool cpu_only=false,dense_verify_only=false,logits_only=false;
     for(int i=1;i<argc;++i) {
         const std::string arg=argv[i];
         if(arg=="--cpu-only")cpu_only=true;
+        else if(arg=="--logits-only")logits_only=true;
         else if(arg=="--dense-verify-only")dense_verify_only=true;
         else if(arg=="--device"&&i+1<argc)device=std::stoi(argv[++i]);
         else if(arg=="--q4-reference"&&i+1<argc)fixture=argv[++i];
         else if(arg=="--model-layout"&&i+1<argc)model_layout=argv[++i];
-        else throw std::runtime_error("Usage: intel_gemma_ops_test [--cpu-only] [--dense-verify-only] [--device N] [--q4-reference FILE] [--model-layout FILE]");
+        else throw std::runtime_error("Usage: intel_gemma_ops_test [--cpu-only] [--dense-verify-only] [--logits-only] [--device N] [--q4-reference FILE] [--model-layout FILE]");
     }
     geometry();
+    draft_logits();
     if(!model_layout.empty()) {
         // Header/tensor-directory/bounds admission only. No tensor payload is
         // copied, no weight arena is allocated, and no GPU queue exists yet.
@@ -428,6 +469,8 @@ int main(int argc,char** argv){try{
     }
     if(cpu_only){std::printf("PASS %d Gemma geometry CPU checks; no device opened\n",checks);return 0;}
     sycl::queue q(si::select_device(unsigned(device)),[](sycl::exception_list errors){for(auto& e:errors)std::rethrow_exception(e);},sycl::property::queue::in_order{});
+    target_logits(q,30.f);
+    if(logits_only){std::printf("PASS %d Gemma geometry and logit checks\n",checks);return 0;}
     verify_dense(q);
     if(dense_verify_only)return 0;
     vocab_q6(q);

@@ -2,6 +2,7 @@
 #include <sycl/sycl.hpp>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 
 namespace strata::intel {
 struct GemmaKv {
@@ -12,6 +13,32 @@ struct GemmaKv {
 sycl::event gemma_head_norm_rope(sycl::queue&,const float* input,const float* weights,float* output,
     int heads,int dim,int rotation,int position,int tokens,float epsilon,float base,const float* frequencies=nullptr);
 sycl::event gemma_store_q8(sycl::queue&,const float* key,const float* value,GemmaKv,int position,int tokens,int32_t* error);
+// The shared step error word already uses bits 0 and 1 for INT8 KV failures.
+inline constexpr int32_t gemma_logit_error = 4;
+inline bool gemma_finite_logit(float value) {
+    // Inspect the FP32 exponent even when compiling with finite-math assumptions.
+    return (sycl::bit_cast<uint32_t>(value) & 0x7f800000u) != 0x7f800000u;
+}
+inline sycl::event gemma_softcap_logits(sycl::queue& q,float* logits,size_t count,float cap,int32_t* error) {
+    return q.parallel_for(sycl::range<1>(count),[=](sycl::id<1> i){
+        const float value=logits[i];
+        // tanh would silently turn an infinite projection into a finite score.
+        if(!gemma_finite_logit(value)){
+            sycl::atomic_ref<int32_t,sycl::memory_order::relaxed,sycl::memory_scope::device> flag(*error);
+            flag.fetch_or(gemma_logit_error);
+            return;
+        }
+        logits[i]=cap*sycl::tanh(value/cap);
+    });
+}
+inline int gemma_checked_draft_argmax(const float* scores,int count) {
+    int best=0;
+    for(int i=0;i<count;++i){
+        if(!gemma_finite_logit(scores[i]))throw std::runtime_error("Nonfinite Gemma assistant proposal logits");
+        if(scores[i]>scores[best])best=i;
+    }
+    return best;
+}
 sycl::event gemma_geglu(sycl::queue&,const float* gate,const float* up,float* output,size_t count);
 sycl::event gemma_geglu_packed(sycl::queue&,const float* gate_up,float* output,int width,int rows);
 // Original Q4_0 Expert gate/up with width 2816 and four adjacent output rows.

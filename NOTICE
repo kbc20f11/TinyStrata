@@ -490,3 +490,8 @@ cases from Niko1221/Strata 642d27b6a (#6032, #8562, MIT). Inkling draft
 stops and rollback follow Strata #10691 (62a269cccc) and #7225 (d1b0410c6f),
 with channel-aware budget tracking and capability negotiation in TinyStrata.
 Qwen4 expert transfer checks address jesdga95/basalt #3583 (MIT).
+
+Intel Qwen4 adapts the temperature floor and interleaved query reads from
+Niko1221/Strata 642d27b6a (MIT). The Xe3 path keeps the existing FP32
+reduction and rotary embedding. Intel Gemma logit checks address the
+nonfinite sampling failure covered by simplexai-labs/PolyStrata #963 (MIT).

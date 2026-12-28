@@ -300,7 +300,7 @@ public:
         if(!assistant_||!logits_valid_)throw std::logic_error("Gemma assistant has no committed target hidden row");
         const auto* scores=assistant_->step(token,depth,position_,tensor("token_embd.weight"),norm_+size_t(logit_row_)*width(),cache_[28],cache_[29]);
         assistant_->wait();
-        return int(std::max_element(scores,scores+vocabulary())-scores);
+        return gemma_checked_draft_argmax(scores,vocabulary());
     }
     std::vector<int32_t> draft_window(int token,int count){
         if(!assistant_||!logits_valid_)throw std::logic_error("Gemma assistant has no committed target hidden row");
@@ -390,10 +390,11 @@ public:
                 g.vocabulary%4==0&&rows>=2&&rows<=4&&reinterpret_cast<uintptr_t>(table.data)%alignof(uint32_t)==0)
                 gemma_q6_vocab_packed(queue_,table.data,norm_,logits_,g.vocabulary,rows);
             else quantized_matmul(queue_,int(table.info.type),table.data,norm_,logits_,g.vocabulary,width,rows);
-            float* output=logits_;const float cap=g.softcap;
-            queue_.parallel_for(sycl::range<1>(size_t(rows)*g.vocabulary),[=](sycl::id<1> i){output[i]=cap*sycl::tanh(output[i]/cap);});
+            gemma_softcap_logits(queue_,logits_,size_t(rows)*g.vocabulary,g.softcap,quant_error_);
         }
-        queue_.wait_and_throw();if(*quant_error_)throw std::runtime_error("Nonfinite/overflow Gemma INT8 KV input");
+        queue_.wait_and_throw();
+        if(*quant_error_&gemma_logit_error)throw std::runtime_error("Nonfinite Gemma target logits");
+        if(*quant_error_)throw std::runtime_error("Nonfinite/overflow Gemma INT8 KV input");
         if(cancelled&&cancelled->load()){reset();return nullptr;}
         position_+=count;logits_valid_=final;logit_row_=verify?count-1:0;
         return final?logits():residual_;

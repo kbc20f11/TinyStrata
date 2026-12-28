@@ -1581,6 +1581,23 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
          // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
          // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
          if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
+@@ -6127,13 +6423,13 @@
+     };
+
++    // Apply Strata's temperature floor before the verifier and MTP choose a sampling path.
++    constexpr auto sampling_temperature = [](float t) { return t >= 1e-4f ? t : 0.0f; };
+     strata::kernels::SamplerParams sp;
+     sp.greedy = o.greedy;
+     sp.seed = o.seed;
+     sp.top_k = o.top_k;
+     sp.top_p = o.top_p;
+-    sp.temperature = o.temperature;
+-    // what this run actually samples with (the speculative loop below gets the same parameters); serve samples
+-    // per request instead
++    sp.temperature = sampling_temperature(o.temperature);
+     if (!o.serve) {
+         if (sp.greedy || sp.temperature <= 0.0f)
+             std::fprintf(stderr, "strata generate: sampling greedy\n");
 @@ -6840,6 +7136,9 @@
      // fit, the cache simply holds fewer experts while a long one is live.
      struct KvGrow {
@@ -1981,6 +1998,17 @@ diff --git a/engine/sycl/src/program/generate.cpp b/engine/sycl/src/program/gene
                      if (ys >= 0) {
                          // only where the rest is read the same way after it (more than a chunk and more than a short
                          // read left), text only, and into a slot that is not decoding
+@@ -11620,8 +12110,8 @@
+             }
+             // per-request sampling for the verify window's head (greedy when temperature is absent)
+             strata::kernels::SamplerParams req_sp;
+-            req_sp.greedy = req_temperature <= 0.0f;
+-            req_sp.temperature = req_temperature;
++            req_sp.temperature = sampling_temperature(req_temperature);
++            req_sp.greedy = req_sp.temperature == 0.0f;
+             req_sp.top_p = req_top_p;
+             req_sp.top_k = req_top_k;
+             req_sp.seed = req_seed ? req_seed
 @@ -12726,6 +13216,13 @@
                  for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                  return true;
@@ -2478,7 +2506,6 @@ diff --git a/engine/sycl/src/kernels/cuda/kv_q8.dp.cpp b/engine/sycl/src/kernels
      float a = sycl::fabs(x);
      /*
 diff --git a/engine/sycl/src/prefill/kernels.dp.cpp b/engine/sycl/src/prefill/kernels.dp.cpp
-index 64ae457a6..3139ba1b6 100644
 --- a/engine/sycl/src/prefill/kernels.dp.cpp
 +++ b/engine/sycl/src/prefill/kernels.dp.cpp
 @@ -5,6 +5,7 @@
@@ -2489,7 +2516,37 @@ index 64ae457a6..3139ba1b6 100644
  #include "strata/prefill/kernels.hpp"
  #include "strata/prefill/gdn_xe.hpp"
  #include "strata/kernels/mrope.hpp"
-@@ -2071,7 +2072,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+@@ -1985,15 +1986,18 @@
+ // ---------------------------------------------------------------- QSA helpers
+ __dpct_inline__ void rms_rows_kernel(float *__restrict__ x,
+                                      const float *__restrict__ w, int64_t cols,
+-                                     int64_t ld, float eps) {
++                                     int64_t ld, float eps, const float* interleaved = nullptr) {
+     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+ auto &sh = *sycl::ext::oneapi::group_local_memory_for_overwrite<float[32]>(
+     sycl::ext::oneapi::this_work_item::get_work_group<3>());
+     float *r = x + (int64_t)item_ct1.get_group(2) * ld;
++    // A packed Qwen4 head is followed by its gate. Read Q directly, keeping
++    // the original FP32 block reduction and the separate RoPE pass.
++    const float* src = interleaved ? interleaved + 2 * (int64_t)item_ct1.get_group(2) * ld : r;
+     float ss = 0.0f;
+ #pragma unroll
+     for (int64_t c = item_ct1.get_local_id(2); c < cols;
+-         c += item_ct1.get_local_range(2)) ss += r[c] * r[c];
++         c += item_ct1.get_local_range(2)) ss += src[c] * src[c];
+     const float s = sycl::rsqrt(block_sum(ss, sh) / (float)cols + eps);
+     /*
+     DPCT1065: Consider replacing sycl::nd_item::barrier() with
+@@ -2003,7 +2007,7 @@
+     item_ct1.barrier();
+ #pragma unroll
+     for (int64_t c = item_ct1.get_local_id(2); c < cols;
+-         c += item_ct1.get_local_range(2)) r[c] = s * r[c] * w[c];
++         c += item_ct1.get_local_range(2)) r[c] = s * src[c] * w[c];
+ }
+ // TAB (#280, STRATA_ROPE_TABLE=1): the angles from the session's float64 table.  The host launches <false> whenever
+ // no table applies - the default - so the default kernel is 0.1.31's code exactly (the table read is not in it;
+@@ -2071,7 +2075,7 @@
      const int kvh = item_ct1.get_group(1), g = item_ct1.get_group(0) >> 1;
      const bool is_v = (item_ct1.get_group(0) & 1) != 0;
      const int d = g * 64 + item_ct1.get_local_id(2);
@@ -2498,7 +2555,7 @@ index 64ae457a6..3139ba1b6 100644
      const int64_t pos = pos0 + t;
      const int64_t page = table[pos / page_size];
      const int64_t row = (page * 2 + kvh) * page_size + pos % page_size;
-@@ -2081,7 +2082,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+@@ -2081,7 +2085,7 @@
      // (kv_append: 161 ms a layer for 4,096 tokens, 2 s of a 4K prompt), the same bytes in 4-byte stores are a few ms.
      const int lid = (int) item_ct1.get_local_id(2);
      if (k_pool != nullptr) {
@@ -2507,7 +2564,7 @@ index 64ae457a6..3139ba1b6 100644
          if (page >= 0) (is_v ? v_pool : k_pool)[row * 256 + d] = h;
          if (wide_host && (host.k_pool != nullptr || stage.k_pool != nullptr)) {
              auto &s16 = *sycl::ext::oneapi::group_local_memory_for_overwrite<uint16_t[64]>(
-@@ -2101,6 +2102,7 @@ kv_append_kernel(const float *__restrict__ K, const float *__restrict__ V,
+@@ -2101,6 +2105,7 @@
          if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * 256 + d] = h;
          return;
      }
@@ -2515,7 +2572,7 @@ index 64ae457a6..3139ba1b6 100644
      float a = sycl::fabs(x);
      /*
  DPCT1108: '__shfl_xor_sync' was migrated with the experimental feature
-@@ -2797,8 +2799,14 @@ static bool gdn_xe_device(void* stream) {
+@@ -2797,8 +2802,14 @@
      const bool sg16 = std::find(subgroups.begin(), subgroups.end(), size_t(16)) != subgroups.end();
      return sg16 && device.is_gpu() && device.get_info<sycl::info::device::vendor_id>() == 0x8086;
  }
@@ -2531,6 +2588,32 @@ index 64ae457a6..3139ba1b6 100644
      if (S != 128 || HK != 16 || HV != 48 || tokens < 128) return false;
      const auto& queue = *strata::q_of(stream);
      if (queue.get_backend() != sycl::backend::ext_oneapi_level_zero) return false;
+@@ -3288,6 +3299,25 @@
+     }
+     check("rope");
+ }
++void split_rms(const float* full, float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, float eps, void* stream) {
++    if (rows <= 0) return;
++    {
++        auto exp_props = sycl::ext::oneapi::experimental::properties{
++            sycl::ext::oneapi::experimental::use_root_sync};
++
++        strata::kprof::kp(strata::q_of(stream), __FILE__, __func__, __LINE__)
++            ->template parallel_for<dpct_kernel_name<class split_rms_fused>>(
++                sycl::nd_range<3>(sycl::range(1, 1, (unsigned)rows) *
++                                      sycl::range(1, 1, 256),
++                                  sycl::range(1, 1, 256)),
++                exp_props,
++                [=](sycl::nd_item<3> item_ct1)
++                    [[sycl::reqd_sub_group_size(32)]] {
++                        rms_rows_kernel(x, w, cols, ld, eps, full);
++                    });
++    }
++    check("split_rms");
++}
+ void split_q(const float* q_full, float* q, int64_t T, void* stream) {
+     {
+         auto exp_props = sycl::ext::oneapi::experimental::properties{
 diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefill.cpp
 --- a/engine/sycl/src/prefill/prefill.cpp
 +++ b/engine/sycl/src/prefill/prefill.cpp
@@ -2544,7 +2627,15 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
  void qsa_block_scores_reduce(const float* S, int64_t ld, int64_t b0, int64_t nb, const float* dead, const float* q_idx,
                               const int32_t* steps, int64_t nq, int64_t max_blocks, float* scores, void* stream);
  void qsa_prompt_attn_percell(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
-@@ -1951,7 +1954,7 @@
+@@ -140,6 +143,7 @@
+ namespace strata::kernels { void iq_dequant_f16_plain_launch(int,const void*,int64_t,uint16_t*,void*); }
+
+ namespace strata::prefill {
++void split_rms(const float* full, float* x, const float* w, int64_t rows, int64_t cols, int64_t ld, float eps, void* stream);
+ namespace {
+
+ using Clock = std::chrono::steady_clock;
+@@ -1951,7 +1955,7 @@
      int32_t* ident = q8 ? (int32_t*) carve((size_t) B * g.hc * 4) : nullptr;
      int32_t* bnd = q8 ? (int32_t*) carve(16) : nullptr;
      if ((uint64_t) (q - m.region) > m.region_bytes) return decline("the batch buffers do not fit the scratch region");
@@ -2553,7 +2644,23 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
      if (timing) m.cs->wait();
      const auto ti0 = Clock::now();
      if (!mtp.idle(err)) return false;   // the drafter's own stream (its graph uploads) before this writes its K/V
-@@ -3699,7 +3702,15 @@
+@@ -3653,8 +3657,13 @@
+                                                                 (p0 + T + s.page_size - 1) / s.page_size, s, m.cs);
+                     }
+                     if (staged) pf_step("reading the prompt (batched, step sync): the K/V append at layer", l);
+-                    split_q(m.Qf, m.q, T, m.cs);
+-                    rms_rows(m.q, (const float*) wqn->data, T * kNHead, kHeadDim, kHeadDim, EPS, m.cs);
++                    if (kNHead == 16 && kHeadDim == 256 && kQW == 4096 && T >= 128 &&
++                        strata::intel_gpu_xe3(m.cs->get_device())) {
++                        split_rms(m.Qf, m.q, (const float*)wqn->data, T * kNHead, kHeadDim, kHeadDim, EPS, m.cs);
++                    } else {
++                        split_q(m.Qf, m.q, T, m.cs);
++                        rms_rows(m.q, (const float*)wqn->data, T * kNHead, kHeadDim, kHeadDim, EPS, m.cs);
++                    }
+                     rope(m.q, T, kNHead, kHeadDim, kQW, p0, strata::kernels::rope_scaling(), m.cs);
+                     if (st.kv_rot) strata::kernels::fwht256_inplace_cuda(m.q, T * kNHead, m.cs);
+                     rms_rows(m.q_idx, (const float*) wiqn->data, T * kIdxQHeads, kIdxK, kIdxK, EPS, m.cs);
+@@ -3699,7 +3708,15 @@
                          // Unset: the default from 2,048 blocks is for a Battlemage card only. It changes the answers (first-token
                          // KL ~1e-9 on an Arc A750 up to 128K, 1e-5 to 1e-3 on 2x B65), and on the A750 it gained +0.2% to
                          // +0.6% (16K to 128K: its prompts are bound by expert streaming over PCIe), under the 5% bar.
@@ -2570,7 +2677,7 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
                          static const int64_t sel_gemm_min = [] { const char* v = std::getenv("STRATA_SELECT_GEMM_MIN"); return v ? (int64_t) std::atoll(v) : (int64_t) 2048; }();   // blocks (4 cells each)
  #ifdef STRATA_SYCL_NO_ONEMKL
                          const bool sel_gemm = false;   // no oneMKL in this build: the warp / tensor-core block scores below
-@@ -3708,8 +3719,9 @@
+@@ -3708,8 +3725,9 @@
                          const bool sel_gemm = sel_gemm_mode > 0 || (sel_gemm_mode < 0 && active >= sel_gemm_min &&
                                                                      strata::intel_gpu_gen(m.cs->get_device()) == strata::IntelGpuGen::Battlemage);
  #endif
@@ -2582,7 +2689,7 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
                          bool sel_done = false;
                          if (sel_gemm && !old_sel && m.attn_scratch != nullptr && s.idx_dim == 128 && s.idx_n_head == 4 &&
                              sel_tile >= 256) {
-@@ -3737,8 +3749,9 @@
+@@ -3737,8 +3755,9 @@
                          if (!sel_done && (old_sel || !strata::kernels::qsa_block_scores_tc(st.idx_pooled, st.idx_dead, m.q_idx + t0 * kIdxQW,
                                                                               steps0, nb, m.max_blocks, s, m.sel_scores,
                                                                               m.cs, active)))
@@ -2594,7 +2701,7 @@ diff --git a/engine/sycl/src/prefill/prefill.cpp b/engine/sycl/src/prefill/prefi
                          strata::kernels::qsa_block_topk(m.sel_scores, steps0, nb, m.max_blocks, m.cap, s,
                                                          m.sel_ids + t0 * m.cap, m.cs, active);
                      }
-@@ -5085,10 +5098,19 @@
+@@ -5085,10 +5104,19 @@
                                      const int q = i % DQ;
                                      const float* tail = f.tail_off ? reinterpret_cast<const float*>(xg_g[i] + f.tail_off) : nullptr;
                                      pt.mark(kPfDequant, cs);
