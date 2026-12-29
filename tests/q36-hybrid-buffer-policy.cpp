@@ -11,6 +11,32 @@ static void check(bool ok, const char* name) {
 }
 
 int main() {
+    // A loan has to restore against the idle cache *after* accounting for late
+    // allocations, even when CUDA reports more memory than is resident.
+    constexpr size_t MiB = 1u << 20;
+    const auto plan = [](size_t free, size_t cache, size_t budget, int preferred = 2, bool single = true) {
+        return H::plan_stage(free * MiB, 768 * MiB, cache * MiB, budget * MiB,
+                             358 * MiB, preferred, single);
+    };
+    for (size_t free : {320u, 352u}) {
+        const auto p = plan(free, 1760, 1875);
+        check(p.buffers == 2, "two buffers still fit after reserve correction");
+        check(p.rebase == (768 + 64 - free) * MiB, "separate the idle deficit from the loan");
+        const size_t before = free * MiB + p.rebase;
+        const size_t loan = (768 + 716) * MiB - before;
+        check(loan <= (1465 - 768) * MiB, "restore remains possible after warmup");
+    }
+    check(plan(1465, 600, 1875).buffers == 2, "retry a pair after pressure clears");
+    check(plan(1465, 600, 1875).rebase == 0, "no further reserve correction on retry");
+    check(plan(900, 500, 1875).buffers == 1, "one layer fits");
+    check(plan(900, 500, 1875, 2, false).buffers == 0, "explicit pair must stay a pair");
+    check(plan(1800, 600, 1875, 1).buffers == 1, "honor single staging");
+    check(plan(1800, 600, 357).buffers == 0, "staging must fit configured budget");
+    check(plan(768, 716, 716).buffers == 2, "exact capacity");
+    check(plan(768, 715, 716).buffers == 1, "one MiB short");
+    const auto unavailable = plan(300, 700, 1875);
+    check(!unavailable.buffers && !unavailable.rebase, "skip without shrinking if staging cannot fit");
+    check(!plan(0, 767, 1875).buffers, "reserve exceeds reclaimable bytes");
     H::Layout full, bounded;
     check(H::layout(2048, 8, 2048, full), "full layout");
     check(H::layout(128, 8, 2048, bounded), "bounded layout");

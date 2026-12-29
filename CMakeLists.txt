@@ -75,6 +75,8 @@ target_link_libraries(native_conversations_test PRIVATE tinystrata_conversations
 add_executable(q36_expert_profile_test EXCLUDE_FROM_ALL tests/q36-expert-profile.cpp)
 target_include_directories(q36_expert_profile_test PRIVATE include)
 target_link_libraries(q36_expert_profile_test PRIVATE strata_warnings)
+add_executable(q36_hybrid_buffer_policy_test EXCLUDE_FROM_ALL tests/q36-hybrid-buffer-policy.cpp)
+target_include_directories(q36_hybrid_buffer_policy_test PRIVATE include)
 add_executable(q36_topic_policy_test EXCLUDE_FROM_ALL tests/q36-topic-policy.cpp)
 target_include_directories(q36_topic_policy_test PRIVATE include)
 target_link_libraries(q36_topic_policy_test PRIVATE strata_warnings)
@@ -311,9 +313,6 @@ install(FILES third_party/licenses/FlashInfer-BSD-3-Clause.txt DESTINATION share
 # CPU-only accounting regression, outside the default user build.
 add_executable(q36_chunk_policy_test EXCLUDE_FROM_ALL tests/q36-chunk-policy.cpp)
 target_include_directories(q36_chunk_policy_test PRIVATE include)
-
-add_executable(q36_hybrid_buffer_policy_test EXCLUDE_FROM_ALL tests/q36-hybrid-buffer-policy.cpp)
-target_include_directories(q36_hybrid_buffer_policy_test PRIVATE include)
 
 add_executable(q36_suffix_lookup_test EXCLUDE_FROM_ALL tests/q36-suffix-lookup.cpp)
 target_include_directories(q36_suffix_lookup_test PRIVATE include)

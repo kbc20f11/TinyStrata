@@ -51,6 +51,32 @@ inline int capacity_rows(size_t full_need, size_t free_bytes, int tmax,
     return std::min(tmax, std::max(hybrid_rows, verify_rows));
 }
 
+// Temporary native staging can borrow mapped Expert pages, but pages
+// needed to cover an existing reserve deficit cannot be promised back.
+inline constexpr size_t loan_headroom = size_t(64) << 20;
+struct StagePlan {
+    int buffers = 0;
+    size_t rebase = 0;
+};
+
+inline StagePlan plan_stage(size_t free, size_t reserve, size_t cache, size_t budget,
+                            size_t buffer, int preferred, bool allow_single) {
+    if (!buffer || (preferred != 1 && preferred != 2)) return {};
+    const size_t deficit = reserve > free ? reserve - free : 0;
+    if (deficit > cache) return {};
+    const size_t spare = free > reserve ? free - reserve : 0;
+    const size_t reclaimable = cache - deficit;
+    const auto fits = [&](size_t bytes) {
+        return bytes <= budget && (bytes <= spare || bytes - spare <= reclaimable);
+    };
+    if (!fits(buffer)) return {};
+    if (preferred == 2 && (buffer > budget / 2 || !fits(2 * buffer))) {
+        if (!allow_single) return {};
+        preferred = 1;
+    }
+    return {preferred, deficit ? deficit + std::min(loan_headroom, reclaimable) : 0};
+}
+
 struct Transfer {
     size_t values_bytes = 0, map_bytes = 0;
 };

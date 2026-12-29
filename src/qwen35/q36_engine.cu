@@ -1527,6 +1527,7 @@ struct Engine {
     std::unique_ptr<strata::qwen35::kv_grow::Range> loan_stage_ranges[2];
     size_t stage_buffer_bytes = 0, stage_loan_budget = 0;
     bool stage_loan_preflight = false;
+    bool stage_cache_reduced = false;
     struct StageLoanLayer {
         int slots;
         std::vector<int> slot_of, exp_in_slot;
@@ -3463,6 +3464,9 @@ struct Engine {
         const size_t gran = strata::qwen35::kv_grow::api().gran;
         return (size_t) stage_buffers * ((stage_buffer_bytes + gran - 1) / gran) * gran;
     }
+    bool auto_stage_cache() const {
+        return stage_loan && native_stream_auto && expert_auto && !use_mmq && !m->clover;
+    }
     size_t loan_stage_mapped_bytes() const {
         size_t bytes = 0;
         for (const auto& range : loan_stage_ranges) if (range) bytes += range->mapped();
@@ -3528,7 +3532,7 @@ struct Engine {
         if (!mapped) {
             // External VRAM pressure can consume the pages while they are lent.
             // Roll back only newly mapped pages; keep the valid compacted cache
-            // and its tables, and use the ordinary CPU/GPU path from now on.
+            // and its tables. Never retry within the current request.
             (void) cudaGetLastError();
             CK(cudaDeviceSynchronize());
             for (size_t li = 0; li < expert_ranges.size(); ++li) {
@@ -3540,11 +3544,14 @@ struct Engine {
                 }
             }
             stage_loan_failed = true;
+            stage_cache_reduced = auto_stage_cache();
             stage_loan_snapshot.clear();
             std::fprintf(stderr, "tinystrata: stage loan could not restore its full cache under VRAM pressure; "
-                                 "keeping %d valid slots and disabling further loans (CPU/GPU fallback, "
+                                 "keeping %d valid slots and %s (CPU/GPU fallback, "
                                  "need=%zu MiB free=%zu MiB reserve=%zu MiB)\n",
-                         expert_slot_count(), need >> 20, free >> 20, vram_reserve >> 20);
+                         expert_slot_count(), stage_cache_reduced ? "deferring loans until the next request"
+                                                                  : "disabling further loans",
+                         need >> 20, free >> 20, vram_reserve >> 20);
             return false;
         }
 
@@ -3601,18 +3608,34 @@ struct Engine {
     bool try_stage_loan() {
         if (!stage_loan || stage_loan_failed || stage_loan_active) return stage_loan_active;
         ++stage_loan_attempts;
-        if (stage_buffers == 1) ++stage_loan_single_attempts;
-        else ++stage_loan_pair_attempts;
         CK(cudaDeviceSynchronize());
         size_t free = 0, total = 0;
-        if (stage_loan_preflight) {
-            CK(resident_mem_info(&free, &total));
-            if (free < vram_reserve) {
-                std::fprintf(stderr, "tinystrata: stage loan preflight skipped (free_bytes=%zu reserve_bytes=%zu)\n",
-                             free, vram_reserve);
-                return false;
+        CK(resident_mem_info(&free, &total));
+        if (stage_loan_preflight && free < vram_reserve) {
+            std::fprintf(stderr, "tinystrata: stage loan preflight skipped (free_bytes=%zu reserve_bytes=%zu)\n",
+                         free, vram_reserve);
+            return false;
+        }
+        if (auto_stage_cache()) {
+            // Account for pressure that appeared after initial Expert sizing.
+            // Only the pages borrowed *after* this adjustment can be returned.
+            const auto plan = strata::qwen35::hybrid_buffer_policy::plan_stage(
+                free, vram_reserve, expert_mapped_bytes(), stage_loan_budget,
+                loan_stage_bytes() / stage_buffers, stage_buffers, stage_buffers_requested == 0);
+            if (!plan.buffers) return false; // not even a single layer fits; do not evict anything
+            if (plan.buffers != stage_buffers) {
+                stage_buffers = plan.buffers;
+                ++stage_single_fallbacks;
+            }
+            if (plan.rebase) {
+                shrink_grow_cache(plan.rebase, "native staging reserve");
+                stage_cache_reduced = true;
+                CK(resident_mem_info(&free, &total));
+                if (free < vram_reserve) return false;
             }
         }
+        if (stage_buffers == 1) ++stage_loan_single_attempts;
+        else ++stage_loan_pair_attempts;
         std::vector<StageLoanLayer> snapshot;
         snapshot.reserve(hy.size());
         for (size_t li = 0; li < hy.size(); ++li)
@@ -3622,7 +3645,6 @@ struct Engine {
         stage_loan_fingerprint_before = expert_slot_fingerprint();
         const int slots_before = expert_slot_count();
         const size_t pair = loan_stage_bytes();
-        if (!stage_loan_preflight) CK(resident_mem_info(&free, &total));
         const size_t for_free = pair + vram_reserve > free ? pair + vram_reserve - free : 0;
         const size_t for_budget = stage_loan_mapped_before + pair > stage_loan_budget
                                      ? stage_loan_mapped_before + pair - stage_loan_budget : 0;
@@ -3677,29 +3699,13 @@ struct Engine {
     }
     bool begin_stage_loan() {
         if (!stage_loan || stage_loan_failed || stage_loan_active) return stage_loan_active;
-        // A previous loan has been returned in full. Retry the count selected
-        // by startup planning; the selection never changes mid-forward.
+        // Retry the preferred count at a prompt boundary, never mid-forward.
         stage_buffers = stage_buffers_preferred;
         if (try_stage_loan()) return true;
         std::fprintf(stderr, "tinystrata: optional stage loan unavailable; this prompt uses the CPU/GPU path\n");
         return false;
     }
-    // A fresh request has discarded the previous sequence, so KV pages beyond
-    // its prompt can return to the hottest missing experts. No history goes to RAM.
-    void trim_kv_for_request(int64_t end) {
-        if (!kv_grow || !grow_hybrid) return;
-        const int64_t rows = kv_target(end);
-        if (rows >= kv_committed_rows) return;
-        CK(cudaDeviceSynchronize());
-        const size_t before = kv_mapped_bytes();
-        for (const auto& p : kv_planes) if (!p.range->trim(kv_mask(p, rows))) {
-            std::fprintf(stderr, "tinystrata: trimming unused KV pages failed\n");
-            std::exit(1);
-        }
-        kv_committed_rows = rows;
-        size_t free = 0, total = 0;
-        CK(resident_mem_info(&free, &total));
-        size_t room = free > vram_reserve ? free - vram_reserve : 0;
+    void refill_expert_cache(size_t room) {
         for (size_t li = 0; li < expert_ranges.size(); ++li) {
             auto& r = expert_ranges[li];
             if (!r) continue;
@@ -3716,9 +3722,20 @@ struct Engine {
                     if (H.slot_of[(size_t) e] < 0 && (best < 0 || H.score[(size_t) e] > H.score[(size_t) best])) best = e;
                 if (best < 0) break;
                 if (!r->map(want, st)) {
-                    // A partial map can already own some fresh pages. Charge
-                    // the whole plan conservatively before trying another layer.
-                    if (kv_page_pool) room -= fresh;
+                    if (kv_page_pool) {
+                        room -= fresh; // pooled backing may already own some fresh pages
+                    } else {
+                        // A failed map may have extended the prefix. A later
+                        // loan must never snapshot unassigned trailing pages.
+                        (void) cudaGetLastError();
+                        CK(cudaStreamSynchronize(st));
+                        const size_t keep = L.n_slots ? (size_t) L.n_slots * L.stride + kMmqTail : 0;
+                        if (!r->trim(r->prefix(keep))) {
+                            std::fprintf(stderr, "tinystrata: rolling back an Expert refill failed\n");
+                            std::exit(1);
+                        }
+                        room = 0;
+                    }
                     break;
                 }
                 room -= fresh;
@@ -3736,6 +3753,44 @@ struct Engine {
             }
         }
         CK(cudaStreamSynchronize(st));
+    }
+    // A failed restore leaves only valid compact slots. At the next request
+    // boundary, recheck physical headroom even if KV did not shrink. A turn
+    // checkpoint can split one request into two process() calls.
+    void recover_stage_cache() {
+        if (!stage_cache_reduced) return;
+        CK(cudaDeviceSynchronize());
+        size_t free = 0, total = 0;
+        CK(resident_mem_info(&free, &total));
+        // Even below the reserve, the next plan may safely reclaim enough
+        // pages for one buffer. Do not refill until spare memory reappears.
+        const size_t room = free > vram_reserve ? free - vram_reserve : 0;
+        constexpr size_t slack = strata::qwen35::hybrid_buffer_policy::loan_headroom;
+        if (room > slack) refill_expert_cache(room - slack);
+        if (stage_loan_failed)
+            std::fprintf(stderr, "tinystrata: rechecking stage loans with %d valid slots at request boundary\n",
+                         expert_slot_count());
+        stage_loan_failed = false;
+        stage_cache_reduced = false;
+        for (size_t li = 0; li < grow_max_slots.size(); ++li)
+            if (layer_at((int) li).n_slots < grow_max_slots[li]) stage_cache_reduced = true;
+    }
+    // A fresh request has discarded the previous sequence, so KV pages beyond
+    // its prompt can return to the hottest missing experts. No history goes to RAM.
+    void trim_kv_for_request(int64_t end) {
+        if (!kv_grow || !grow_hybrid) return;
+        const int64_t rows = kv_target(end);
+        if (rows >= kv_committed_rows) return;
+        CK(cudaDeviceSynchronize());
+        const size_t before = kv_mapped_bytes();
+        for (const auto& p : kv_planes) if (!p.range->trim(kv_mask(p, rows))) {
+            std::fprintf(stderr, "tinystrata: trimming unused KV pages failed\n");
+            std::exit(1);
+        }
+        kv_committed_rows = rows;
+        size_t free = 0, total = 0;
+        CK(resident_mem_info(&free, &total));
+        if (!stage_cache_reduced) refill_expert_cache(free > vram_reserve ? free - vram_reserve : 0);
         std::fprintf(stderr, "tinystrata: KV trimmed to %lld/%d rows, %zu MiB returned to Expert cache\n",
                      (long long) rows, ctx, (before - kv_mapped_bytes()) >> 20);
         if (report_memory) { print_kv_info(); std::fflush(stdout); }
@@ -4774,7 +4829,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
         // slots. Keep them and a small allowance for lazy CUDA allocations out
         // of the idle cache so a staging loan can restore it above the reserve.
         loan_cpu_buffers = (size_t) E.tmax * (size_t) m.top_k * ((size_t) g.n_embd + 1) * 4;
-        loan_lazy_headroom = (size_t) 64 << 20;
+        loan_lazy_headroom = strata::qwen35::hybrid_buffer_policy::loan_headroom;
         std::fprintf(stderr, "tinystrata: staging loan auto budget: %zu bytes CPU outputs + %zu bytes lazy CUDA headroom reserved\n",
                      loan_cpu_buffers, loan_lazy_headroom);
     }
@@ -5538,6 +5593,7 @@ int serve(Engine& E) {
         if (image_request) E.set_images(std::move(image_input));
         else E.clear_images();
         const auto t0 = Clock::now();
+        E.recover_stage_cache();
         const int64_t fresh = (int64_t) (ids.size() - reuse);
         if (reuse) {
             kv_usage.publish((int64_t) live.size(), true); // includes a restored turn checkpoint
@@ -6621,6 +6677,7 @@ int strata::qwen35::run(int argc, char** argv) {
     E.configure_auto_main_mmq();
     E.configure_gdn_chain();
     if (warm) E.warmup();
+    if (!serve_mode && !bench_pp && !bench_tg) E.recover_stage_cache();
     if (serve_mode) {
         try { return serve(E); }
         catch (const std::exception& failure) {
@@ -6636,6 +6693,7 @@ int strata::qwen35::run(int argc, char** argv) {
         for (int rep = 0; rep < 3; ++rep) {
             E.reset();
             const auto t0 = Clock::now();
+            E.recover_stage_cache();
             E.process(toks.data(), (int64_t) toks.size(), [](int64_t) {});
             CK(cudaStreamSynchronize(E.st));
             const double pp_ms = ms_since(t0);
