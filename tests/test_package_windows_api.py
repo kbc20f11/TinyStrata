@@ -310,6 +310,27 @@ class ApiPackageTest(unittest.TestCase):
                              smoke=smoke, require_verified_native=verified, proofread_archive=self.cpu)
         return pip
 
+    def test_preview_and_stable_keep_numeric_product_versions(self):
+        for suffix in ("-beta.1", ""):
+            with self.subTest(suffix=suffix), mock.patch.dict(os.environ, TINYSTRATA_RELEASE_TAG="v1.0.0.1" + suffix):
+                self.build()
+                with zipfile.ZipFile(self.output) as archive:
+                    api = archive.read("TinyStrata/serve/__init__.py").decode("utf-8")
+                self.assertIn('PRODUCT_VERSION = "1.0.0.1"', api)
+                self.assertIn(f"PRODUCT_PRERELEASE = {bool(suffix)}", api)
+                app = self.root / "app.js"
+                app.write_bytes((packager.ROOT / "ui/web/app.js").read_bytes())
+                packager.stamp_product_version(app, r'const tinyStrataVersion = "v[0-9.]+"',
+                                               'const tinyStrataVersion = "v')
+                self.assertIn('const tinyStrataVersion = "v1.0.0.1"', app.read_text(encoding="utf-8"))
+
+    def test_invalid_release_suffix_is_rejected_before_packaging(self):
+        for suffix in ("-beta", "-beta.2", "-beta.1-beta.1", "-beta.1/other"):
+            with mock.patch.dict(os.environ, TINYSTRATA_RELEASE_TAG="v1.0.0.1" + suffix):
+                with self.assertRaisesRegex(ValueError, "four-part"):
+                    self.build()
+                self.assertFalse(self.output.exists())
+
     def test_packages_api_and_all_native_engines_in_portable_layout(self):
         pip = self.build()
         guest_dependencies = pip.call_args.args[0]

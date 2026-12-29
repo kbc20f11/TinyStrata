@@ -6,21 +6,21 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: 対象のランタイム（正式版は all）
+        description: 対象（正式版は all、NVIDIA・Intel 限定のベータは cuda-sycl-beta）
         type: choice
-        options: [cuda, hip, sycl, all]
+        options: [cuda, hip, sycl, all, cuda-sycl-beta]
         default: all
       version:
-        description: '正式版のタグ（例 v1.0.0.1）。空欄は候補の作成のみ'
+        description: '版番号（例 v1.0.0.1）。ベータは末尾に -beta.1 を自動付与。空欄は通常候補のみ'
         type: string
         required: false
       publish:
-        description: '3社の検証後、新しい正式版を公開する（main・all・タグの指定が必要）'
+        description: '検証後に公開する（main、版番号必須。all は正式版、cuda-sycl-beta はプレリリース）'
         type: boolean
         default: false
 
 env:
-  TINYSTRATA_RELEASE_TAG: ${{ inputs.version || 'v1.0.0.0' }}
+  TINYSTRATA_RELEASE_TAG: ${{ inputs.backend == 'cuda-sycl-beta' && format('{0}-beta.1', inputs.version) || inputs.version || 'v1.0.0.0' }}
   PYTHONDONTWRITEBYTECODE: '1'
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Require main for a combined Windows candidate
-        if: github.event_name == 'workflow_dispatch' && inputs.backend == 'all' && github.ref != 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && (inputs.backend == 'all' || inputs.backend == 'cuda-sycl-beta') && github.ref != 'refs/heads/main'
         run: throw 'Run the combined Windows candidate from main.'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,9 +57,15 @@ jobs:
           TARGET_BACKEND: ${{ inputs.backend }}
           REQUESTED_TAG: ${{ inputs.version }}
         run: |
-          if ($env:PUBLISH_REQUEST -eq 'true' -and ($env:TARGET_BACKEND -ne 'all' -or
+          if ($env:TARGET_BACKEND -eq 'cuda-sycl-beta' -and -not $env:REQUESTED_TAG) {
+            throw 'Specify the numeric version for this prerelease, e.g. v1.0.0.1.'
+          }
+          if ($env:REQUESTED_TAG -and $env:REQUESTED_TAG -cnotmatch '^v[0-9]+(\.[0-9]+){3}\z') {
+            throw 'Enter a four-part version without a suffix, e.g. v1.0.0.1.'
+          }
+          if ($env:PUBLISH_REQUEST -eq 'true' -and ($env:TARGET_BACKEND -notin @('all','cuda-sycl-beta') -or
               $env:GITHUB_REF -ne 'refs/heads/main' -or -not $env:REQUESTED_TAG)) {
-            throw 'Publication requires main, all and an explicit release tag.'
+            throw 'Publication requires main, a combined build and an explicit version.'
           }
           if ($env:REQUESTED_TAG) { python scripts/windows-release.py preflight }
 
@@ -106,7 +112,7 @@ jobs:
   # Artifacts belong to one workflow run. Keep names stable when only failed jobs retry.
   candidate:
     name: Build and verify a release candidate
-    if: github.event_name == 'workflow_dispatch' && (inputs.backend == 'cuda' || inputs.backend == 'all')
+    if: github.event_name == 'workflow_dispatch' && (inputs.backend == 'cuda' || inputs.backend == 'all' || inputs.backend == 'cuda-sycl-beta')
     needs: dry-run
     runs-on: windows-2022
     timeout-minutes: 180
@@ -165,7 +171,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: ${{ inputs.backend == 'all' && fromJSON('["hip","sycl"]') || fromJSON(format('["{0}"]', inputs.backend)) }}
+        backend: ${{ inputs.backend == 'all' && fromJSON('["hip","sycl"]') || inputs.backend == 'cuda-sycl-beta' && fromJSON('["sycl"]') || fromJSON(format('["{0}"]', inputs.backend)) }}
     runs-on: windows-2022
     timeout-minutes: 180
     defaults:
@@ -226,7 +232,7 @@ jobs:
 
   setup:
     name: Build WebView2 and both Windows installers
-    if: github.event_name == 'workflow_dispatch' && inputs.backend == 'all'
+    if: github.event_name == 'workflow_dispatch' && (inputs.backend == 'all' || inputs.backend == 'cuda-sycl-beta')
     needs: [candidate, gpu-candidate]
     runs-on: windows-2022
     timeout-minutes: 30
@@ -248,6 +254,7 @@ jobs:
           path: ${{ runner.temp }}/setup/cuda
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.backend == 'all'
         with:
           name: windows-api-hip-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/setup/hip
@@ -285,7 +292,7 @@ jobs:
 
   publish:
     name: Publish the verified Windows release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.version != '' && inputs.backend == 'all' && github.ref == 'refs/heads/main' && github.repository == 'kbc20f11/TinyStrata'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.version != '' && (inputs.backend == 'all' || inputs.backend == 'cuda-sycl-beta') && github.ref == 'refs/heads/main' && github.repository == 'kbc20f11/TinyStrata'
     needs: setup
     permissions:
       contents: write

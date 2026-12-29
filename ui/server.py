@@ -88,11 +88,12 @@ class UIServer(ThreadingHTTPServer):
     def enable_updates(self, handle):
         import msvcrt
         from portable_ui import WORK, installed_backend
-        from serve import PRODUCT_VERSION
+        from serve import PRODUCT_PRERELEASE, PRODUCT_VERSION
         from ui.desktop_update import DesktopUpdate
 
         self.update_pipe = os.fdopen(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY), "wb", buffering=0)
-        self.updater = DesktopUpdate(WORK / "runtime" / "ui" / "updates", installed_backend(), PRODUCT_VERSION)
+        self.updater = DesktopUpdate(WORK / "runtime" / "ui" / "updates", installed_backend(), PRODUCT_VERSION,
+                                     prerelease=PRODUCT_PRERELEASE)
         self.updater.start()
 
     def update_status(self):

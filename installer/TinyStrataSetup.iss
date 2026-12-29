@@ -120,8 +120,14 @@ japanese.HipSdkDownload=必要に応じてAMDからHIPランタイム（約1.3 G
 japanese.LocalSummary=使用するインストール用ファイル：%1
 japanese.LocalRequired=このテスト版では %1 が必要です。Actionsから取得したファイルを展開し、中にあるZIPを選んでください。
 japanese.LocalRequiredSilent=続けるには /ZIP でインストール用ファイル %1 を指定してください。
+#ifdef CudaIntelOnly
+japanese.UnsupportedGpu=対応するGPUが見つかりません。この版はNVIDIA CUDAとIntel Arc B390に対応しています。Radeonをお使いの場合は正式版をご利用ください。
+japanese.InvalidBackend=/BACKEND には cuda または sycl を指定してください。
+japanese.RadeonUnavailable=この版はRadeonに対応していません。インストール済みのTinyStrataは変更されません。Radeonでは正式版をご利用ください。
+#else
 japanese.UnsupportedGpu=対応するGPUが見つかりません。グラフィックスドライバーがインストールされているか確認してください。対応GPUはNVIDIA CUDA、AMD Radeon RDNA 4、Intel Arc B390です。
 japanese.InvalidBackend=/BACKEND には cuda、hip、sycl のいずれかを指定してください。
+#endif
 japanese.PackageUnavailable=このセットアップには%1のパッケージがありません。TinyStrataのリリースページから、お使いのGPUに合うセットアップとパッケージを入手してください。
 japanese.DiskSpaceRequired=インストール先のドライブに少なくとも %1 MB の空き容量を確保してください。
 japanese.DiskSpaceSummary=ランタイムのインストールに約 %1 MB の空き容量が必要です。
@@ -254,6 +260,13 @@ begin
       PciId := Adapter.PNPDeviceID;
       Name := Adapter.Name;
       Priority := AdapterPriority(UpperCase(PciId) + '&');
+#ifdef CudaIntelOnly
+      { Keep Radeon for the rejection message, but prefer either supported adapter. }
+      if Priority = 2 then begin
+        Result := 'hip';
+        Priority := 0;
+      end;
+#endif
       if (GpuName = '') or (Priority > BestPriority) then
         GpuName := Name;
       if Priority > BestPriority then
@@ -278,6 +291,12 @@ begin
   BackendConfigured := True;
   Backend := DetectBackend;
   RequestedBackend := LowerCase(Trim(ExpandConstant('{param:BACKEND|}')));
+#ifdef CudaIntelOnly
+  if (Backend = 'hip') or (RequestedBackend = 'hip') then begin
+    BackendError := CustomMessage('RadeonUnavailable');
+    Exit;
+  end;
+#endif
   if RequestedBackend <> '' then
     Backend := RequestedBackend;
 
@@ -288,6 +307,7 @@ begin
     PackageSha256 := '{#RuntimeSha256}';
     PackageBytes := {#RuntimeBytes};
     PackageUnpackedBytes := {#RuntimeUnpackedBytes};
+#ifndef CudaIntelOnly
   end else if Backend = 'hip' then begin
     BackendName := 'AMD HIP';
     PackageZip := '{#HipRuntimeZip}';
@@ -295,6 +315,7 @@ begin
     PackageSha256 := '{#HipRuntimeSha256}';
     PackageBytes := {#HipRuntimeBytes};
     PackageUnpackedBytes := {#HipRuntimeUnpackedBytes};
+#endif
   end else if Backend = 'sycl' then begin
     BackendName := 'Intel SYCL';
     PackageZip := '{#IntelRuntimeZip}';
@@ -311,6 +332,18 @@ begin
     BackendError := FmtMessage(CustomMessage('PackageUnavailable'), [BackendName]);
   Log('Selected runtime: ' + Backend + ' (display adapter: ' + GpuName + ')');
 end;
+
+#ifdef CudaIntelOnly
+function InitializeSetup: Boolean;
+begin
+  ConfigureBackend;
+  Result := BackendError = '';
+  if not Result then begin
+    Log(BackendError);
+    SuppressibleMsgBox(BackendError, mbError, MB_OK, IDOK);
+  end;
+end;
+#endif
 
 function DetectRuntimeFolder(var UniqueInstall: Boolean): String;
 begin

@@ -30,8 +30,8 @@ class TestDesktopUpdate(unittest.TestCase):
         self.open_mock = self.network.start()
         self.addCleanup(self.network.stop)
 
-    def service(self, backend="hip"):
-        service = updates.DesktopUpdate(self.root, backend, "1.0.0.9")
+    def service(self, backend="hip", *, prerelease=False):
+        service = updates.DesktopUpdate(self.root, backend, "1.0.0.9", prerelease=prerelease)
         self.addCleanup(service.close)
         return service
 
@@ -82,6 +82,41 @@ class TestDesktopUpdate(unittest.TestCase):
             service.check()
             self.wait(service, "current")
         self.assertEqual(self.requests, [updates._LATEST] * 4)
+
+    def test_same_number_stable_update_only_for_prerelease(self):
+        for backend in ("cuda", "sycl"):
+            with self.subTest(backend=backend), patch.object(threading, "Timer") as timer:
+                self.root = self.root.parent / backend
+                self.requests.clear()
+                service = self.service(backend, prerelease=True)
+                service.start()
+                self.assertEqual(timer.call_args.args[0], 20)
+                for tag, pre in (("v1.0.0.8", False), ("v1.0.0.10-beta.1", True)):
+                    self.release.update(tag_name=tag, prerelease=pre)
+                    service._begin(False)
+                    self.wait(service, "current")
+                self.assertEqual(self.requests, [updates._LATEST] * 2)
+                self.release.update(tag_name="v1.0.0.9", prerelease=False)
+                service._begin(False)
+                status = self.wait(service, "ready")
+                self.assertEqual(status["current"], status["version"])
+                self.assertNotIn("prerelease", status)
+                self.assertEqual(len(self.requests), 6)
+                service.close()
+                # Restarting before installation must not discard the staged release.
+                resumed = self.service(backend, prerelease=True)
+                resumed.start()
+                resumed.check()
+                self.wait(resumed, "ready")
+                self.assertEqual(resumed.prepare_install()["version"], "v1.0.0.9")
+                self.assertEqual(len(self.requests), 7)
+                resumed.close()
+                installed = self.service(backend)
+                installed.start()
+                self.assertFalse((self.root / "v1.0.0.9").exists())
+                installed._begin(False)
+                self.wait(installed, "current")
+                self.assertEqual(len(self.requests), 8)
 
     def test_reject_untrusted_asset_or_bad_version_before_download(self):
         service = self.service()

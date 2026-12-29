@@ -41,16 +41,22 @@ NATIVE_NOTICES = ("TinyStrata/LICENSE", "TinyStrata/NOTICE", "TinyStrata/ggml/LI
 CUDA_NOTICES = ("cuda_cudart/LICENSE", "libcublas/LICENSE")
 
 
-def stamp_product_version(path: Path, pattern: str, prefix: str) -> None:
+def stamp_product_version(path: Path, pattern: str, prefix: str, *, mark_prerelease: bool = False) -> None:
     """The tag belongs to the packaged copy. Never modify the checkout."""
     tag = os.environ.get("TINYSTRATA_RELEASE_TAG", "")
     if not tag:
         return
-    if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+){3}", tag):
+    version = tag.removesuffix("-beta.1")
+    if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+){3}", version):
         raise ValueError("Expected a four-part Windows release tag")
-    data, count = re.subn(pattern, prefix + tag[1:] + '"', path.read_text(encoding="utf-8"))
+    data, count = re.subn(pattern, prefix + version[1:] + '"', path.read_text(encoding="utf-8"))
     if count != 1:
         raise ValueError(f"Missing or ambiguous product version in {path}")
+    if mark_prerelease:
+        data, count = re.subn(r"(?m)^PRODUCT_PRERELEASE = (?:True|False)$",
+                              f"PRODUCT_PRERELEASE = {tag != version}", data)
+        if count != 1:
+            raise ValueError(f"Missing or ambiguous prerelease flag in {path}")
     path.write_text(data, encoding="utf-8", newline="\n")
 
 
@@ -114,7 +120,8 @@ def stage_api_source(target: Path) -> tuple[Path, dict[str, str]]:
         shutil.copy2(ROOT / name, source)
     shutil.copytree(ROOT / "serve", source / "serve",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    stamp_product_version(source / "serve" / "__init__.py", r'(?m)^PRODUCT_VERSION = "[0-9.]+"', 'PRODUCT_VERSION = "')
+    stamp_product_version(source / "serve" / "__init__.py", r'(?m)^PRODUCT_VERSION = "[0-9.]+"',
+                          'PRODUCT_VERSION = "', mark_prerelease=True)
     version = source_version()
     (source / "COMMIT").write_text(version["revision"] + "\n", encoding="utf-8")
     (source / "VERSION.json").write_text(json.dumps(version, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

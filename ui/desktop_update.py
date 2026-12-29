@@ -113,13 +113,14 @@ def _owned_names(marker):
 
 
 class DesktopUpdate:
-    def __init__(self, directory: Path, backend: str, current: str):
+    def __init__(self, directory: Path, backend: str, current: str, *, prerelease: bool = False):
         self.directory = Path(directory)
         if backend not in ("cuda", "hip", "sycl"):
             raise ValueError("Unsupported update backend")
         self.backend = backend
         self.current = "v" + current.removeprefix("v")
         _version(self.current)
+        self._prerelease = prerelease
         self._disabled = self.directory / "auto-off"
         self._status = dict(state="idle", current=self.current, version="", received=0, total=0,
                             auto=not self._disabled.exists(), error="")
@@ -149,7 +150,8 @@ class DesktopUpdate:
                 # Reclaim its cache at startup without waiting for a network call.
                 try:
                     if _plain(self.directory):
-                        self._cleanup(self.current, installed=True)
+                        # A staged stable build can share our numeric version.
+                        self._cleanup(self.current, installed=not self._prerelease)
                 except (OSError, RuntimeError):
                     pass
                 self._schedule(20)
@@ -247,7 +249,9 @@ class DesktopUpdate:
             raise RuntimeError(_INVALID)
         release = json.loads(raw)
         tag = release["tag_name"]
-        if release["draft"] or release["prerelease"] or _version(tag) <= _version(self.current):
+        if release["draft"] or release["prerelease"] or _version(tag) < _version(self.current):
+            return None
+        if tag == self.current and not self._prerelease:
             return None
         files = _assets(release, tag, self.backend)
         if cancel.is_set():

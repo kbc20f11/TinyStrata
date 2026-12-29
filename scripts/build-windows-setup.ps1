@@ -12,7 +12,8 @@ param(
     [string]$UiPackage,
     [string]$UiUrl,
     [ValidatePattern('^[a-f0-9]{7,40}$')][string]$RequiredEngineCommit,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')][string]$SetupVersion = '1.0.0.0'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')][string]$SetupVersion = '1.0.0.0',
+    [switch]$Beta
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,14 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repository = Split-Path -Parent $PSScriptRoot
 
-$releaseRoot = "https://github.com/kbc20f11/TinyStrata/releases/download/v$SetupVersion/"
+$releaseTag = "v$SetupVersion"
+if ($Beta) {
+    if ($HipPackage -or $HipUrl -or -not ($CudaPackage -and $CudaUrl -and $IntelPackage -and $IntelUrl)) {
+        throw 'The beta requires only CUDA and Intel runtime ZIPs and their pinned URLs.'
+    }
+    $releaseTag += '-beta.1'
+}
+$releaseRoot = "https://github.com/kbc20f11/TinyStrata/releases/download/$releaseTag/"
 foreach ($part in $SetupVersion.Split('.')) {
     if ($part.Length -gt 5 -or [int]$part -gt 65535 -or [string][int]$part -cne $part) {
         throw "Invalid Windows version: $SetupVersion"
@@ -81,7 +89,7 @@ function Get-PackageDefines {
             } else {
                 # Only the first stable release uses the already tested B390 build.
                 $known = '104b0ef46d53e2d84cdb20ce4d0d134ccaf4251c462d5acb86847b7b896b8227'
-                if ($SetupVersion -ne '1.0.0.0' -or $intel.native_source -ne 'pinned-intel-runtime-catalog' -or
+                if ($Beta -or $SetupVersion -ne '1.0.0.0' -or $intel.native_source -ne 'pinned-intel-runtime-catalog' -or
                     (Get-FileHash -LiteralPath $fileInfo.FullName -Algorithm SHA256).Hash -ne $known) {
                     throw 'Unexpected prebuilt Intel runtime. Use a source build from the combined CI run.'
                 }
@@ -156,9 +164,13 @@ $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($output)
 $defines = @(Get-PackageDefines '' $CudaPackage $CudaUrl 'cuda') +
-           @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip') +
            @(Get-PackageDefines 'Intel' $IntelPackage $IntelUrl 'sycl') +
            @(Get-UiPackageDefines)
+if ($Beta) {
+    $defines += '/DCudaIntelOnly=1'
+} else {
+    $defines += @(Get-PackageDefines 'Hip' $HipPackage $HipUrl 'hip')
+}
 $defines += "/DSetupVersion=$SetupVersion"
 $defines += "/DSetupFileVersion=$SetupVersion"
 $source = Join-Path $repository 'installer\TinyStrataSetup.iss'
