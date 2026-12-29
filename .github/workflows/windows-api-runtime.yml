@@ -42,6 +42,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -68,6 +69,21 @@ jobs:
             throw 'Publication requires main, a combined build and an explicit version.'
           }
           if ($env:REQUESTED_TAG) { python scripts/windows-release.py preflight }
+
+      - name: Test installer upgrades before building the engines
+        shell: powershell
+        env:
+          TARGET_BACKEND: ${{ inputs.backend }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TARGET_BACKEND -notin @('all', 'cuda-sycl-beta')) {
+            $paths = git diff-tree --root --first-parent -m --no-commit-id --name-only -r HEAD -- installer/ install.ps1 tests/installer-windows-upgrade.ps1 scripts/install-inno-setup.ps1 .github/workflows/windows-api-runtime.yml
+            if ($LASTEXITCODE -ne 0) { throw 'Could not inspect installer changes.' }
+            if (-not $paths) { return }
+          }
+          $tool = Join-Path $env:RUNNER_TEMP 'inno'
+          .\scripts\install-inno-setup.ps1 -Directory $tool
+          .\tests\installer-windows-upgrade.ps1 -Compiler (Join-Path $tool 'ISCC.exe')
 
       - name: Check the CUDA build plan without installing the toolkit
         shell: powershell
@@ -268,16 +284,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'setup'
-          $installer = Join-Path $root 'innosetup-6.7.4.exe'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
-            throw 'Unexpected Inno Setup download hash.'
-          }
           $tool = Join-Path $root 'inno'
-          $parameters = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $tool + '"'
-          $process = Start-Process -FilePath $installer -ArgumentList $parameters -WindowStyle Hidden -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw 'Inno Setup installer failed.' }
-          .\tests\installer-windows-upgrade.ps1 -Compiler (Join-Path $tool 'ISCC.exe')
+          .\scripts\install-inno-setup.ps1 -Directory $tool
           python scripts/windows-release.py assemble --folder $root --compiler (Join-Path $tool 'ISCC.exe')
           if ($LASTEXITCODE -ne 0) { throw 'The combined Windows release did not pass validation.' }
 

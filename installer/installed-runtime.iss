@@ -4,6 +4,60 @@ type
     Ambiguous: Boolean;
   end;
 
+  { Only the read methods are used. Preserve the Windows COM vtable order. }
+  IShellLinkW = interface(IUnknown)
+    '{000214F9-0000-0000-C000-000000000046}'
+    function GetPath(Buffer: String; Size: Integer; FindData: THandle; Flags: DWORD): HResult;
+    procedure UnusedGetIDList;
+    procedure UnusedSetIDList;
+    procedure UnusedGetDescription;
+    procedure UnusedSetDescription;
+    function GetWorkingDirectory(Buffer: String; Size: Integer): HResult;
+    procedure UnusedSetWorkingDirectory;
+    function GetArguments(Buffer: String; Size: Integer): HResult;
+  end;
+
+  IPersistFile = interface(IUnknown)
+    '{0000010B-0000-0000-C000-000000000046}'
+    procedure UnusedGetClassID;
+    procedure UnusedIsDirty;
+    function Load(FileName: String; Mode: DWORD): HResult;
+  end;
+
+const
+  LinkCapacity = 32768;
+
+function LinkStringLength(Buffer: String): Integer;
+  external 'lstrlenW@kernel32.dll stdcall';
+
+{ Pascal Script Pos uses the ANSI code page. Distinct Japanese labels can
+  become identical when checking which old shortcut may be deleted. }
+function FindLinkText(Name, Text: String): THandle;
+  external 'StrStrW@shlwapi.dll stdcall';
+
+{ WScript.Shell converts shortcut names and contents to the system code page.
+  Read the Unicode fields directly, without resolving or running the target. }
+procedure ReadShortcut(const Path: String; var Target, WorkingDir, Arguments: String);
+var
+  Obj: IUnknown;
+  Link: IShellLinkW;
+  FileLink: IPersistFile;
+begin
+  Obj := CreateComObject(StringToGuid('{00021401-0000-0000-C000-000000000046}'));
+  FileLink := IPersistFile(Obj);
+  OleCheck(FileLink.Load(Path, 0));
+  Link := IShellLinkW(Obj);
+  SetLength(Target, LinkCapacity);
+  SetLength(WorkingDir, LinkCapacity);
+  SetLength(Arguments, LinkCapacity);
+  OleCheck(Link.GetPath(Target, LinkCapacity, 0, 0));
+  OleCheck(Link.GetWorkingDirectory(WorkingDir, LinkCapacity));
+  OleCheck(Link.GetArguments(Arguments, LinkCapacity));
+  SetLength(Target, LinkStringLength(Target));
+  SetLength(WorkingDir, LinkStringLength(WorkingDir));
+  SetLength(Arguments, LinkStringLength(Arguments));
+end;
+
 function ApiGroupName(const Backend: String): String;
 begin
   if Backend = 'hip' then
@@ -66,18 +120,14 @@ end;
 
 function ShortcutInstallRoot(const Path, PowerShell, Backend: String; Desktop: Boolean): String;
 var
-  Shell, Link: Variant;
   Root, Target, WorkingDir, Arguments: String;
 begin
   Result := '';
   if not FileExists(Path) then
     Exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(Path);
-    Target := Link.TargetPath;
-    WorkingDir := RemoveBackslashUnlessRoot(Link.WorkingDirectory);
-    Arguments := Link.Arguments;
+    ReadShortcut(Path, Target, WorkingDir, Arguments);
+    WorkingDir := RemoveBackslashUnlessRoot(WorkingDir);
     if Desktop then begin
       Root := WorkingDir;
       if not (((CompareText(Target, PowerShell) = 0) and (CompareText(Arguments, UiLauncherArgs(Root, '')) = 0)) or
@@ -203,7 +253,7 @@ begin
   if FindFirst(AddBackslash(Folder) + '*TinyStrata*.lnk', Find) then begin
     try
       repeat
-        if (Pos('(beta)', LowerCase(Find.Name)) > 0) or (Pos('（ベータ）', Find.Name) > 0) or
+        if (FindLinkText(LowerCase(Find.Name), '(beta)') <> 0) or (FindLinkText(Find.Name, '（ベータ）') <> 0) or
            (CompareText(Find.Name, 'Start TinyStrata API.lnk') = 0) or
            (CompareText(Find.Name, 'Start ' + ApiGroupName(Backend) + '.lnk') = 0) then begin
           Path := AddBackslash(Folder) + Find.Name;

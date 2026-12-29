@@ -48,6 +48,7 @@
 !/scripts/package-windows-gpu-api.py
 !/scripts/package-windows-ui.py
 !/scripts/build-windows-setup.ps1
+!/scripts/install-inno-setup.ps1
 !/scripts/windows-release.py
 !/scripts/build-native-ui.ps1
 !/scripts/check-model-addition.py

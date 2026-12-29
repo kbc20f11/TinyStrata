@@ -41,28 +41,32 @@ try {
     $programs = Join-Path $scratch 'programs'
     $fresh = Join-Path $scratch 'fresh'
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $ui = New-FixtureRuntime '利用者の選択\TinyStrata' cuda $true
+    # Cross code pages even on a Japanese Windows runner.
+    $ui = New-FixtureRuntime ('利用者の選択 ' + [char]0x05D0 + '\TinyStrata') cuda $true
     $cuda = New-FixtureRuntime 'previous CUDA folder' cuda
     $unrelated = New-FixtureRuntime 'another CUDA folder' cuda
     $hip = New-FixtureRuntime 'local\TinyStrata Radeon API Beta' hip
     $bundled = New-FixtureRuntime 'Host\runtime\bundled\tinystrata' cuda
 
-    $shell = New-Object -ComObject WScript.Shell
+    # WScript.Shell loses non-ANSI paths before Save. Use the installer's
+    # IShellLinkW helper for the filename, target, directory and arguments.
+    & {
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'install.ps1') -BuildHelpersOnly
+        Initialize-TinyStrataShellLink
+    }
     function New-FixtureLink([string]$Path, [string]$Target, [string]$Root, [string]$Arguments = '') {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
-        $link = $shell.CreateShortcut($Path)
-        $link.TargetPath = $Target
-        $link.WorkingDirectory = $Root
-        $link.Arguments = $Arguments
-        $link.Save()
+        [TinyStrata.WindowsShellLink]::Save($Path, $Target, $Arguments, $Root, '', '', 0)
     }
 
     $uiArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $ui 'launch-ui.ps1') + '"'
     New-FixtureLink (Join-Path $desktop 'TinyStrata.lnk') $powershell $ui $uiArgs
     $legacyGroup = Join-Path $programs 'TinyStrata CUDA API (Beta)'
     $obsolete = Join-Path $legacyGroup 'TinyStrata API（ベータ）を起動.lnk'
+    $custom = Join-Path $legacyGroup 'TinyStrata API（試験用）を起動.lnk'
     $distinct = Join-Path $legacyGroup 'TinyStrata other (Beta).lnk'
     New-FixtureLink $obsolete (Join-Path $cuda 'start-api.cmd') $cuda
+    New-FixtureLink $custom (Join-Path $cuda 'start-api.cmd') $cuda
     New-FixtureLink $distinct (Join-Path $unrelated 'start-api.cmd') $unrelated
     New-FixtureLink (Join-Path $desktop 'TinyStrata API.lnk') (Join-Path $bundled 'start-api.cmd') $bundled
     $oldEnglish = Join-Path $scratch 'english\Start TinyStrata API.lnk'
@@ -74,7 +78,7 @@ try {
     New-FixtureLink (Join-Path $scratch 'english\TinyStrata Chat.lnk') $powershell $ui $uiArgs
     New-FixtureLink (Join-Path $scratch 'japanese\TinyStrata チャット.lnk') $powershell $ui $uiArgs
 
-    $native = New-FixtureRuntime 'WebView2 配布先' hip $true
+    $native = New-FixtureRuntime ('WebView2 配布先 ' + [char]0x05D0) hip $true
     New-FixtureFile (Join-Path $native 'TinyStrataNative.exe')
     New-FixtureLink (Join-Path $scratch 'native\TinyStrata.lnk') (Join-Path $native 'TinyStrataNative.exe') $native
     # Duplicate links to one install are safe. Distinct installs in the same
@@ -173,8 +177,9 @@ end;
     if (($actual -join "`n") -cne ($expected -join "`n")) {
         throw "Installer location results differ. Expected [$($expected -join '; ')], got [$($actual -join '; ')]."
     }
-    if ((Test-Path -LiteralPath $obsolete) -or -not (Test-Path -LiteralPath $distinct)) {
-        throw 'Legacy shortcut migration did not preserve the unrelated link.'
+    if ((Test-Path -LiteralPath $obsolete) -or -not (Test-Path -LiteralPath $distinct) -or
+        -not (Test-Path -LiteralPath $custom)) {
+        throw 'Legacy shortcut migration must preserve custom labels and unrelated links.'
     }
     if ((Test-Path -LiteralPath $oldEnglish) -or -not (Test-Path -LiteralPath $oldUnrelated) -or
         -not (Test-Path -LiteralPath $current)) {

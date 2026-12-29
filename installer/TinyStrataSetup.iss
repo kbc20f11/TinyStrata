@@ -383,19 +383,18 @@ end;
 
 function IsOwnedUiShortcut(const Path, Mode: String): Boolean;
 var
-  Shell, Link: Variant;
+  Target, WorkingDir, Arguments: String;
 begin
   Result := False;
   if not FileExists(Path) then
     Exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(Path);
-    Result := (CompareText(Link.TargetPath, ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe')) = 0) and
-      (CompareText(Link.Arguments, UiShortcutArgs(Mode)) = 0);
+    ReadShortcut(Path, Target, WorkingDir, Arguments);
+    Result := (CompareText(Target, ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe')) = 0) and
+      (CompareText(Arguments, UiShortcutArgs(Mode)) = 0);
     if (Mode = '') and not Result then
-      Result := (CompareText(Link.TargetPath, ExpandConstant('{app}\TinyStrataNative.exe')) = 0) and
-        (Link.Arguments = '');
+      Result := (CompareText(Target, ExpandConstant('{app}\TinyStrataNative.exe')) = 0) and
+        (Arguments = '');
   except
     Log('Could not verify shortcut ownership: ' + Path);
   end;
