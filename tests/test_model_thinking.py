@@ -124,6 +124,17 @@ class ThinkingTests(unittest.TestCase):
         kw = self.kwargs(svc, reasoning_effort="low")
         self.assertEqual(svc.render_prompt(message, None, kw), svc.template.render(message, **kw))
 
+    def test_tiel_reuses_only_completed_text_chunks(self):
+        svc = self.service(TIEL)
+        self.assertEqual(svc.text_turn_at(199), 199)  # no chunk reported
+        svc.engine.info = {"chunk": 512}
+        for boundary, expected in ((None, None), (199, None), (512, 512), (1023, 512), (1025, 1024)):
+            self.assertEqual(svc.text_turn_at(boundary), expected)
+        svc.engine.info = {"chunk": 128}
+        self.assertEqual(svc.text_turn_at(199), 128)
+        svc.model = QWEN
+        self.assertEqual(svc.text_turn_at(199), 199)
+
     def test_tiel_aliases_in_every_effort_location_before_generic_parser(self):
         fields = (lambda v: {"reasoning_effort": v}, lambda v: {"reasoning": {"effort": v}},
                   lambda v: {"output_config": {"effort": v}},

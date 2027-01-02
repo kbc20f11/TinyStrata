@@ -4863,6 +4863,16 @@ class Service:
             n += 1
         return n if 0 < n < len(ids) else None
 
+    def text_turn_at(self, boundary):
+        # A partial Tiel batch changes the prefill kernels used for that
+        # prefix. Even cold replay split there can diverge from a full
+        # prefill. Reuse complete batches and recompute the open tail.
+        if boundary and self.model == "tiel-coder-35b-a3b":
+            chunk = getattr(self.engine, "info", {}).get("chunk")
+            if type(chunk) is int and chunk > 0:
+                return boundary - boundary % chunk or None
+        return boundary
+
     @contextlib.contextmanager
     def _turn(self, cancel=None):
         """The engine's single turn (self.fifo) for an image encode.  #1999: a client that leaves while this request
@@ -5178,7 +5188,7 @@ class Service:
             turn_at = (self.prompt_turn_at(messages, tools, kwargs, ids)
                        if self.call_format != "inkling2" and (req or {}).get("strata_checkpoint") is not False else None)
             if not images:
-                self.embeddings.turn_at = turn_at
+                self.embeddings.turn_at = self.text_turn_at(turn_at)
                 native_images = False
             elif native_images:
                 pad = self.engine.info.get("image_pad")
