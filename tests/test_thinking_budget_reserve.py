@@ -80,6 +80,20 @@ class ThinkingBudgetReserve(unittest.TestCase):
                 self.assertEqual((reason, content, done['finish']), (thought + '\n', answer, 'stop'))
                 self.assertEqual(done['reasoning_tokens'], len(thought + '\n</think>'))
 
+    def test_clover_generates_a_separate_answer_after_early_stop(self):
+        for config, expected in (({"arch": "clover_moe"}, "answer"),
+                                 ({"arch": "clover_moe", "reasoning_close_retry": False}, ""),
+                                 ({"arch": "qwen35moe"}, ""),
+                                 ({"arch": "qwen35moe", "reasoning_close_retry": True}, "answer")):
+            with self.subTest(config=config):
+                tok = server.ByteTokenizer()
+                engine = server.MockEngine(tok, ["private", "answer"])
+                svc = server.Service(engine, tok, SimpleNamespace(call_format="function"),
+                                     model_name="clover-35b-a3b-preview", generation_defaults=config)
+                events = [e for k, e in svc.run([1], True, None, 64, {}, threading.Event()) if k == "event"]
+                self.assertEqual("".join(e.text for e in events if e.kind == "reasoning").strip(), "private")
+                self.assertEqual("".join(e.text for e in events if e.kind == "content"), expected)
+
     def test_retry_close_is_structural_but_a_generated_quote_stays_literal(self):
         thought = 'Quoted `</think>` is literal. Check `'
         for model in (QWEN4, 'qwen3.6-35b-a3b'):

@@ -924,7 +924,7 @@ class ModelSwitcher:
             policy = thinking_api.capabilities(fresh.model)
             fresh.config_effort = (thinking_api.normalize_effort(cfg['reasoning_effort'], policy) if policy else
                                    api.clean_shared_defaults({'reasoning_effort': cfg['reasoning_effort']}).get('reasoning_effort')) if cfg.get('reasoning_effort') is not None else None
-            for key in ('reasoning_close_retry', 'tool_call_recovery', 'codex_compaction_cache', 'codex_thread_titles'):
+            for key in ('tool_call_recovery', 'codex_compaction_cache', 'codex_thread_titles'):
                 setattr(fresh, key, cfg.get(key) is True)
             fresh.reasoning_budget_tokens = cfg.get('reasoning_budget_tokens', 0)
             fresh.reasoning_budget({})

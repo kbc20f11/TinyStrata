@@ -161,7 +161,7 @@ REPEAT_STOP_TOKENS = 256
 ANSWER_RESERVE_MIN = 512      # #984: the tokens kept for the answer when a thinking budget is cut down to fit max_tokens
 _INKLING_HOLD = object()       # private sampling key, never accepted from a JSON request
 # #123: what closes the thinking when it reaches reasoning_budget_tokens (the model's own end-of-thinking tag after it)
-# #1053 (opt-in "reasoning_close_retry": true): a reply that ends on its stop token still inside <think>, with no answer
+# #1053 ("reasoning_close_retry", default on for Clover): a reply ending inside <think>, with no answer
 # and no call, is continued once with the thinking closed (the same way the budget's wrap-up closes it)
 REASONING_CLOSE = "\n</think>\n\n"
 REASONING_WRAP_TEXT = "\n\nI have thought about this long enough; time to give my answer."
@@ -3882,7 +3882,11 @@ class Service:
         # The launch option belongs to the API process, outside ModelSwitcher.MODEL_FIELDS.
         self.force_fit_max_tokens = force_fit_max_tokens
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
-        self.reasoning_close_retry = False            # #1053 (opt-in): close the thinking once when a reply ends inside it
+        # Clover can emit EOS inside <think> after a history edit. Generate
+        # a separate answer within the remaining budget. Apply the same
+        # default at startup and on live profile switches, honoring opt-out.
+        defaults = generation_defaults or {}
+        self.reasoning_close_retry = defaults.get("reasoning_close_retry", defaults.get("arch") == "clover_moe") is True
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
@@ -8707,7 +8711,6 @@ def main() -> int:
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=cfg.get("fit_max_tokens") is True, force_fit_max_tokens=a.fit_max_tokens,
                   generation_defaults=cfg)
-    svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
     if cfg.get("prevent_sleep") is not None and not isinstance(cfg["prevent_sleep"], bool):
         raise SystemExit(f"[strata] config \"prevent_sleep\" must be true or false, not {cfg['prevent_sleep']!r}")
     from serve.keepawake import KeepAwake
