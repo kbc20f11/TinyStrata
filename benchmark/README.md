@@ -80,6 +80,8 @@ Qwen4 35B-A3B は、対応するCUDA GPUまたはWindows HIPのRDNA 4 GPU（`gfx
 
 [RTX 4000 SFF Ada 20 GBでの全7モデルの既定v3とQwen3.6のExpert配置、会話継続、履歴編集の検証](results/rtx-4000-sff-ada-v3-20270102.md)
 
+[RTX PRO 4000 Blackwell SFFでのQwen3.6の既定v3と全Expert常駐時の入力速度・CPU時間の比較](results/qwen36-blackwell-resident-20270102.md)
+
 [RTX PRO 4000 Blackwell SFFでのGemma KVとInklingの容量別比較](results/rtx-pro-4000-blackwell-sff-20261128.md)
 
 [RTX PRO 4000 Blackwell SFFでの全7モデルの既定設定によるv3測定](results/rtx-pro-4000-blackwell-sff-v3-20261205.md)
