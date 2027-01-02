@@ -26,11 +26,12 @@ Qwen4 35B-A3B（UD-IQ3_XXS、INT8 KV、MTP 1、GPU 画像入力）で、各 GPU 
 | --- | --- | ---: | ---: | ---: |
 | [GeForce RTX 3060 12 GB](benchmark/results/rtx-3060-12gb-v3-20261220.md) | 2026-12-20 | 101.64 | 1,642.33 | 1,949.67 |
 | [Radeon RX 9060 XT 16 GB](benchmark/results/rx-9060-xt.md#2026-12-19-qwen4-windows-hip) | 2026-12-19 | 94.54 | 3,015.76 | 2,892.36 |
+| [RTX 4000 SFF Ada 20 GB](benchmark/results/rtx-4000-sff-ada-v3-20270102.md) | 2027-01-02 | 97.64 | 2,326.91 | 2,655.78 |
 | [RTX PRO 4000 Blackwell SFF 24 GB](benchmark/results/qwen4-mtp-dec08-blackwell-v3.md#2026-12-22-qwen4-blackwell) | 2026-12-22 | 135.82 | 3,179.75 | 3,246.69 |
 
 短文生成は読み込み・入力処理を除いた速度です。4K／16K はそれぞれ 4,096／16,384 トークンの入力処理速度です。測定時期やエンジンの版、メモリ配置も異なります。各行のリンクから測定条件を確認できます。
 
-全 7 モデルの測定結果　[RTX 3060](benchmark/results/rtx-3060-12gb-v3-20261220.md) · [RTX PRO 4000](benchmark/results/rtx-pro-4000-blackwell-sff-v3-20261205.md) · [Radeon の測定結果](#実測速度--amd-radeonhip) · [Intel Arc B390 の測定結果](#実測速度--intel-arc-b390)
+全 7 モデルの測定結果　[RTX 3060](benchmark/results/rtx-3060-12gb-v3-20261220.md) · [RTX 4000 SFF Ada](benchmark/results/rtx-4000-sff-ada-v3-20270102.md) · [RTX PRO 4000](benchmark/results/rtx-pro-4000-blackwell-sff-v3-20261205.md) · [Radeon の測定結果](#実測速度--amd-radeonhip) · [Intel Arc B390 の測定結果](#実測速度--intel-arc-b390)
 
 <a name="installation"></a>
 

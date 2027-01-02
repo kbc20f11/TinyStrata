@@ -242,6 +242,7 @@
 !/benchmark/results/*.md
 !/benchmark/results/gptoss-eagle3-20261110.json
 !/benchmark/results/other-models-20261110.json
+!/benchmark/results/rtx-4000-sff-ada-v3-20270102.json
 /assets/**
 !/assets/memory-sharing.png
 !/assets/automatic-settings.png
