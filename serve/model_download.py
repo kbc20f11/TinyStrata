@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Callable, Iterable
 import urllib.request
+import urllib.error
 import uuid
 
 
@@ -629,9 +630,16 @@ class FixedModelDownloader:
                           "including the download safety reserve.")
         if remaining:
             try:
-                self._transfer(offset)
-            except _RangeUnsupported:
-                self._download_single(self.partial.stat().st_size if self.partial.exists() else offset)
+                try:
+                    self._transfer(offset)
+                except _RangeUnsupported:
+                    self._download_single(self.partial.stat().st_size if self.partial.exists() else offset)
+            except urllib.error.HTTPError as error:
+                if model != FIXED_CLOVER_MODEL or error.code not in (403, 404, 410):
+                    raise
+                error.close()
+                from serve.clover_recovery import recover
+                recover(self)
         self._check_cancelled()
         verified = None
         if original is not None:

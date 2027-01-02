@@ -69,6 +69,7 @@
 !/tests/test_ui_updates.py
 !/tests/native-desktop-worker.cpp
 !/tests/test_model_download_ranges.py
+!/tests/test_clover_recovery.py
 !/tests/test_fit_max_tokens.py
 !/tests/test_tool_schema.py
 !/tests/test_thinking_budget_reserve.py
