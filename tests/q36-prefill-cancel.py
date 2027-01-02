@@ -4,6 +4,8 @@ python tests/q36-prefill-cancel.py --command-json qwen-command.json --chunk 512 
 The JSON contains the complete argv (exe, --model, --serve, --kv-type, --mtp, etc.).
 Optional: --image-pad ID --image-width 2048; the engine must already have --vision on.
 Synthetic image embeddings test cache boundaries, not image understanding/quality.
+Optional: --check-resident for Qwen3.6 with automatic staging, all Experts
+resident, --expert-topic-cache 1, and a prompt chunk of at least 512 rows.
 """
 from __future__ import annotations
 import argparse, json, os, queue, struct, subprocess, threading, time
@@ -13,6 +15,11 @@ from pathlib import Path
 def require(value, message):
     if not value:
         raise AssertionError(message)
+
+
+def info_fields(lines):
+    return dict(field.split('=', 1) for line in lines if line.startswith('INFO ')
+                for field in line.split()[1:] if '=' in field)
 
 
 class Engine:
@@ -28,10 +35,13 @@ class Engine:
                 self.lines.put(line.rstrip('\r\n'))
             self.lines.put(None)
         threading.Thread(target=reader, daemon=True).start()
+        startup = []
         while True:
             line = self.line(timeout)
             if line.startswith('READY '):
                 break
+            startup.append(line)
+        self.info = info_fields(startup)
         self.pid = self.proc.pid
 
     def line(self, timeout):
@@ -87,6 +97,29 @@ class Engine:
         self.stderr.close()
 
 
+def check_resident(engine, args, cases):
+    info = engine.info
+    require(int(info['chunk']) == args.chunk >= 512, 'expected the configured resident chunk')
+    require(info['q36_stage_loan'] == '1' and info['expert_auto'] == '1',
+            'test requires automatic hybrid staging')
+    require(info['q36_expert_topic'] == '1', 'enable --expert-topic-cache 1')
+    layers = 40 + int(int(info['mtp']) > 0)
+    for index, length in enumerate(sorted({511, 512, 513, args.chunk * 2 + 1})):
+        # A distinct first token forces a fresh read, including any short tail.
+        ids = [args.filler + 20 + index] + [args.filler] * (length - 1)
+        result = engine.request(ids)
+        fields = info_fields(result['lines'])
+        require(result['read'] == length and result['generated'] == 1, 'incomplete resident request')
+        require(fields['expert_slots'] == fields['expert_total'], 'expected all Experts on GPU')
+        require(fields['q36_stage_loan_attempts'] == info['q36_stage_loan_attempts'],
+                'resident prompt attempted to stage a layer')
+        require(int(fields['q36_prompt_cpu_entries']) == 0, 'unexpected CPU Expert computation')
+        expected = length * 8 * layers
+        for key in ('q36_prompt_gpu_entries', 'q36_expert_prompt_entries'):
+            require(int(fields[key]) == expected, f'{length} rows: {key}={fields[key]}, expected {expected}')
+        cases[f'resident_{length}'] = result
+
+
 def run(args):
     command = json.loads(args.command_json.read_text(encoding='utf-8-sig'))
     require(isinstance(command, list) and all(isinstance(v, str) for v in command), 'argv JSON must be an array of strings')
@@ -94,6 +127,8 @@ def run(args):
     engine = Engine(command, args.output, args.timeout)
     results = {'command': command, 'pid': engine.pid, 'cases': {}}
     try:
+        if args.check_resident:
+            check_resident(engine, args, results['cases'])
         total = max(args.prompt_tokens, args.chunk * 10)
         turn = args.chunk * 3
         def prompt(marker, length=total):
@@ -177,4 +212,5 @@ if __name__ == '__main__':
     parser.add_argument('--timeout', type=float, default=1200)
     parser.add_argument('--image-pad', type=int)
     parser.add_argument('--image-width', type=int, default=2048)
+    parser.add_argument('--check-resident', action='store_true')
     run(parser.parse_args())

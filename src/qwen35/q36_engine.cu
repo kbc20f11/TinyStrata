@@ -1539,6 +1539,7 @@ struct Engine {
     unsigned long long cpu_compact_upload_bytes = 0, cpu_compact_unpacked_bytes = 0;
     uint8_t* acts = nullptr;   // per token: its quantized activation (kNativeActBytes)
     cudaEvent_t ev_route = nullptr;
+    cudaEvent_t resident_chunk_done = nullptr;
     uint8_t* stage[2] = {};
     cudaStream_t cst = nullptr;
     cudaEvent_t ev_copy[2] = {}, ev_used[2] = {};
@@ -1804,7 +1805,7 @@ struct Engine {
         stage_loan_requested = native_stream_auto;
         if (const char* setting = std::getenv("TINYSTRATA_Q36_STAGE_LOAN"))
             stage_loan_requested = std::strcmp(setting, "1") == 0;
-        resident_prefill_auto = gpu_cc == 89 && native_stream_auto &&
+        resident_prefill_auto = (gpu_cc == 89 || gpu_cc == 120) && native_stream_auto &&
             !std::getenv("TINYSTRATA_Q36_STAGE_LOAN") && !std::getenv("TINYSTRATA_Q36_STAGE_BUFFERS") &&
             has_q36_resident_layout(*m);
 #endif
@@ -2673,7 +2674,7 @@ struct Engine {
     /// `li` indexes the layer's state; positions *dpos .. + T - 1 (device), p0 the same on the host (eager grids);
     /// `verify`: a verify window - the GDN state is read, not written (commit() writes it for the kept rows).
     void layer(const Layer& L, size_t li, int T, int64_t p0, const int32_t* dpos, bool graph_mode, bool verify,
-               const float* wn, float* hout, bool clover_causal_decode = false) {
+               const float* wn, float* hout, bool clover_causal_decode = false, int32_t* prompt_counts = nullptr) {
         cpu_compact_pending = false;
         const auto& g = m->g;
         const int N = (int) g.n_embd, Kp = (int) m->top_k, FF = (int) g.n_ff, FS = (int) g.n_ff_shexp;
@@ -2942,7 +2943,7 @@ struct Engine {
         const int64_t n_ent = (int64_t) T * Kp;
         const int32_t* prow = nullptr;
         if (hy_rows) {
-            moe_hybrid_gpu(L, li, T);
+            moe_hybrid_gpu(L, li, T, prompt_counts);
         } else if (mmq_rows) {
             // a prompt chunk: the experts on llama.cpp's MMQ (int8, the weights read once per expert): the entries
             // sorted by expert on the device, gate+up as one [2 FF] product per expert, SwiGLU, down into rows the
@@ -3017,7 +3018,7 @@ struct Engine {
             mm(L.sh_down, shh, sy, T);
         }
         if (!ext) f32mm(L.sh_gate_inp, h, sgate, N, 1, T);
-        if (hy_rows) moe_hybrid_cpu(li, T);   // the CPU pool's experts (while the GPU runs the rest), merged
+        if (hy_rows && !prompt_counts) moe_hybrid_cpu(li, T);
         // the combine, the shared expert's gate, the residual add and the next norm in one launch
         moe_end(T, prow, sy, ext ? logits_r + g.n_expert : sgate, wn, hout, ext ? (int) g.n_expert + 1 : 1);
     }
@@ -3025,7 +3026,8 @@ struct Engine {
     /// The main model over T rows (device `tok`, positions p0 .. p0 + T - 1, also at *pos0): hmain gets every row's
     /// final normed hidden; `heads` rows from the end get logits (rows [T - heads, T): logits row r - (T - heads)) and
     /// their greedy picks (`pick`).  `verify`: a verify window (the GDN state left for commit()).
-    void forward(int T, int64_t p0, int heads, bool graph_mode, bool verify, bool clover_causal_decode = false) {
+    void forward(int T, int64_t p0, int heads, bool graph_mode, bool verify, bool clover_causal_decode = false,
+                 int32_t* prompt_counts = nullptr) {
         xq_ready = false;
         const auto& g = m->g;
         const int N = (int) g.n_embd;
@@ -3041,7 +3043,7 @@ struct Engine {
         for (size_t l = 0; l < m->layers.size(); ++l) {
             const bool last = l + 1 == m->layers.size();
             layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
-                  last ? hmain : h, clover_causal_decode);
+                  last ? hmain : h, clover_causal_decode, prompt_counts);
         }
         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
     }
@@ -3057,7 +3059,8 @@ struct Engine {
     /// The MTP block over T rows: row t reads token tok_m[t] at position p0 + t (also at *pos0_m) and the seed hidden
     /// seeds[t] (the main model's normed hidden of the position before, or the block's own for a chained draft);
     /// hmtp gets each row's normed output.  `draft`: logits of the last row and its pick (`pick_m`).
-    void forward_mtp(int T, int64_t p0, const float* seeds, bool draft, bool graph_mode) {
+    void forward_mtp(int T, int64_t p0, const float* seeds, bool draft, bool graph_mode,
+                     int32_t* prompt_counts = nullptr) {
         xq_ready = false;
         const auto& g = m->g;
         const int N = (int) g.n_embd;
@@ -3069,7 +3072,7 @@ struct Engine {
         k_rms_ld<<<T, kThreads, 0, st>>>(seeds, N, m->mtp_hnorm, mtp_cat + N, 2 * N, N, m->eps);      // [... | h]
         mm(m->eh_proj, mtp_cat, x, T);
         k_rms<<<T, kThreads, 0, st>>>(x, m->mtp.attn_norm, h, N, m->eps);
-        layer(m->mtp, m->layers.size(), T, p0, pos0_m, graph_mode, false, m->mtp_shnorm, hmtp);
+        layer(m->mtp, m->layers.size(), T, p0, pos0_m, graph_mode, false, m->mtp_shnorm, hmtp, false, prompt_counts);
         if (draft) head_rows(hmtp + (size_t) (T - 1) * N, 1, logits_m, pick_m);
     }
 
@@ -3147,10 +3150,16 @@ struct Engine {
     }
 
     /// The GPU half of a hybrid MoE: the routing to the host, the resident experts' entries grouped and run.
-    void moe_hybrid_gpu(const Layer& L, size_t li, int T) {
+    void moe_hybrid_gpu(const Layer& L, size_t li, int T, int32_t* prompt_counts) {
         const auto& g = m->g;
         const int N = (int) g.n_embd, Kp = (int) m->top_k;
         const int64_t n_ent = (int64_t) T * Kp;
+        if (prompt_counts) {
+            // All slots are present, but they can be permuted after a KV resize.
+            // Keep grouping by slot below and preserve usage by original Expert ID.
+            k_route_count<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, prompt_counts + li * g.n_expert);
+            hy_gpu += n_ent;
+        } else
 #if defined(STRATA_Q36_CPU_POOL) && !defined(__HIPCC__)
         if (recording_hybrid) {
             recorded_steps.push_back({li, T});
@@ -4121,8 +4130,9 @@ struct Engine {
             Engine& engine;
             bool tried = false;
             ~ScopedStageLoan() { engine.finish_stage_loan(); }
-            void prepare(int rows) {
+            bool prepare(int rows) {
                 bool small_auto_native = false;
+                bool resident = false;
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
                 // A complete layer transfer is not amortized by a short prompt.
                 // Only the automatic CUDA Qwen route uses this threshold;
@@ -4130,9 +4140,11 @@ struct Engine {
                 // ensure_kv() has already adjusted the live mapping. Only skip a
                 // loan if every layer (including MTP) still has all its slots.
                 // Never latch residency across requests or a KV resize.
-                small_auto_native = engine.native_stream && engine.auto_stage_cache() &&
-                    (rows < 512 || (engine.resident_prefill_auto && !engine.stage_loan_active &&
-                                    engine.expert_slot_count() == engine.total_experts()));
+                if (engine.native_stream && engine.auto_stage_cache()) {
+                    resident = rows >= 512 && engine.resident_prefill_auto && !engine.stage_loan_active &&
+                               engine.expert_slot_count() == engine.total_experts();
+                    small_auto_native = rows < 512 || resident;
+                }
 #endif
                 if (rows <= engine.hybrid_t || small_auto_native) {
                     if (engine.stage_loan_active)
@@ -4141,30 +4153,54 @@ struct Engine {
                     engine.finish_stage_loan();
                 }
                 else if (!tried) { tried = true; engine.begin_stage_loan(); }
+                return resident && engine.resident_chunk_done;
             }
         } loan{*this};
         int64_t consumed = 0;
         for (int64_t i = 0; i < n; i += tmax) {
             if (cancel && cancel->load()) break;
             const int T = (int) std::min<int64_t>(tmax, n - i);
-            loan.prepare(T); // return the cache before a small tail takes the CPU/GPU path
+            const bool resident = loan.prepare(T);
             CK(cudaStreamSynchronize(st));
+            // On a fully resident Blackwell chunk the CPU has no Expert results
+            // to upload. Reuse its idle device buffer for one histogram per
+            // executed layer and read them at the existing chunk boundary.
+            const bool run_mtp = m->has_mtp && mtp_d > 0;
+            const size_t layers = m->layers.size() + (run_mtp ? 1 : 0);
+            const size_t ne = (size_t) m->g.n_expert;
+            const size_t count_bytes = layers * ne * sizeof(int32_t);
+            int32_t* counts = nullptr;
+            if (resident && count_bytes <= (size_t) cpu_output_rows * m->top_k * m->g.n_embd * sizeof(float)) {
+                counts = reinterpret_cast<int32_t*>(ecpu);
+                CK(cudaMemsetAsync(counts, 0, count_bytes, st));
+            }
             hpin[1] = (int32_t) pos;
             CK(cudaMemcpyAsync(tok, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
             CK(cudaMemcpyAsync(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
-            forward(T, pos, need_head && i + T == n ? 1 : 0, false, false);
-            if (m->has_mtp && mtp_d > 0) {
+            forward(T, pos, need_head && i + T == n ? 1 : 0, false, false, false, counts);
+            if (run_mtp) {
                 // seeds: h_{q-1} for each row q: hlast, then this chunk's rows 0 .. T - 2 (in `y`, free here)
                 CK(cudaMemcpyAsync(mtp_seed(), hlast, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
                 if (T > 1)
                     CK(cudaMemcpyAsync(mtp_seed() + N, hmain, (size_t) (T - 1) * N * 4, cudaMemcpyDeviceToDevice, st));
                 CK(cudaMemcpyAsync(tok_m, toks + i, (size_t) T * 4, cudaMemcpyHostToDevice, st));
                 CK(cudaMemcpyAsync(pos0_m, hpin + 1, 4, cudaMemcpyHostToDevice, st));
-                forward_mtp(T, pos, mtp_seed(), false, false);
+                forward_mtp(T, pos, mtp_seed(), false, false, counts);
             }
             CK(cudaMemcpyAsync(hlast, hmain + (size_t) (T - 1) * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
             pos += T;
-            CK(cudaStreamSynchronize(st));
+            if (counts) {
+                CK(cudaMemcpyAsync(h_cnt, counts, count_bytes, cudaMemcpyDeviceToHost, st));
+                // No CPU work remains until the chunk is complete. Sleep here
+                // without changing the wait policy for decode or mixed layers.
+                CK(cudaEventRecord(resident_chunk_done, st));
+                CK(cudaEventSynchronize(resident_chunk_done));
+                for (size_t li = 0; li < layers; ++li)
+                    for (size_t e = 0; e < ne; ++e)
+                        if (const int hits = h_cnt[li * ne + e]) count_expert(li, e, hits);
+            } else {
+                CK(cudaStreamSynchronize(st));
+            }
             // Cancellation is observed only after main + MTP, recurrent state,
             // hlast and position all describe the same complete causal prefix.
             consumed = i + T;
@@ -5114,6 +5150,10 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     E.acts = (uint8_t*) std::malloc(T * C::kNativeActBytes + 64);
     if (!E.acts) { err = "no host memory for expert activations"; return false; }
     CK(cudaEventCreateWithFlags(&E.ev_route, cudaEventDisableTiming));
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (E.gpu_cc == 120 && E.resident_prefill_auto && E.auto_stage_cache())
+        CK(cudaEventCreateWithFlags(&E.resident_chunk_done, cudaEventDisableTiming | cudaEventBlockingSync));
+#endif
     if (staging || E.stage_loan) {
         CK(cudaStreamCreateWithFlags(&E.cst, cudaStreamNonBlocking));
         if (!E.stage_loan) {
