@@ -5169,3 +5169,51 @@ index dcc147373..6f7678e67 100644
          }
          if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);
          gr_up_q8_tc_kernel<T><<<UP8_BLOCKS, THREADS, 0, st>>>(m, part, ssg);
+diff --git a/engine/src/kernels/cuda/native_qsa_indexer.cu b/engine/src/kernels/cuda/native_qsa_indexer.cu
+--- a/engine/src/kernels/cuda/native_qsa_indexer.cu
++++ b/engine/src/kernels/cuda/native_qsa_indexer.cu
+@@ -110,8 +110,15 @@
+                     pooled[std::size_t(b) * D + d] = y;
+                     if (pos == 0) dead[d] = y;
+                     else pooled[std::size_t(b + 1) * D + d] = dead[d];
+-                    if (d == 0 && pos != 0) *block_pos = rope_pos;
++                    if (d == 0) *block_pos = rope_pos;
+                 }
++            } else if (d < D && (step_idx + 1 == n_steps ||
++                       pos_dev[std::size_t(step_idx + 1) * pos_stride] < 0)) {
++                // A rejected speculative suffix may have filled this partial block.
++                // The last kept step restores the spare even for padded commit graphs.
++                const int b = pos / R;
++                pooled[std::size_t(b) * D + d] = dead[d];
++                if (d == 0) *block_pos = b ? pos_base + R * (b - 1) : 0;
+             }
+         }
+         if (n_steps > 1) __syncthreads();
+diff --git a/engine/src/kernels/cuda/elementwise.cu b/engine/src/kernels/cuda/elementwise.cu
+--- a/engine/src/kernels/cuda/elementwise.cu
++++ b/engine/src/kernels/cuda/elementwise.cu
+@@ -38,13 +38,11 @@
+ __device__ __forceinline__ float softplus_dev(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
+
+ __global__ void gdn_gate_kernel(const float* __restrict__ alpha, const float* __restrict__ dt,
+-                                const float* __restrict__ ssm_a, float* __restrict__ gate, int64_t h_v) {
++                                const float* __restrict__ ssm_a, float* __restrict__ gate, int64_t h_v, int64_t n) {
+     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+-    if (i >= h_v) return;
+-    const int64_t t = i / h_v;      // `n_tokens` is the leading dim; the real call has one token
++    if (i >= n) return;
+     const int64_t h = i % h_v;
+     gate[i] = softplus_dev(alpha[i] + dt[h]) * ssm_a[h];
+-    (void) t;
+ }
+
+ __global__ void scale_kernel(float* __restrict__ x, int64_t n, float s) {
+@@ -143,7 +141,7 @@
+               int64_t h_v, void* stream) {
+     if (n_tokens <= 0 || h_v <= 0) return;
+     const int64_t n = n_tokens * h_v;
+-    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, h_v);
++    gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, h_v, n);
+     check_launch("gdn_gate");
+     sync_if_needed(stream, "gdn_gate");
+ }

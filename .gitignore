@@ -64,6 +64,7 @@
 
 # Keep only the public regression tests, not local test artifacts.
 /tests/**
+!/tests/qwen4-native-replay.cpp
 !/tests/test_native_desktop.py
 !/tests/test_desktop_update.py
 !/tests/test_ui_updates.py
