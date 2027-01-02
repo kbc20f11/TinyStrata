@@ -2216,8 +2216,7 @@ function renderTerminalStats(el, m, streaming) {
   if (!badges || !phase) return;
   const s = m.stats;
   badges.hidden = !s;
-  phase.hidden = true;
-  if (!s) return;
+  if (!s) { phase.hidden = true; return; }
   const active = streaming && busy && busy.msg === m;
   const source = terminalWord(s.rateSource || "native");
   const values = [];
@@ -2286,7 +2285,8 @@ function renderTerminalStats(el, m, streaming) {
   } else if (active && busy.outputPhase === "reasoning" && !m.error && !m.stopped) status = terminalWord("thinking");
   else if (m.error) status = terminalWord("error");
   else if (m.stopped) status = terminalWord(m.interrupted ? "interrupted" : "stopped");
-  phase.hidden = !status;
+  // Hiding and showing an unchanged thinking label invalidates styles on every frame.
+  if (phase.hidden !== !status) phase.hidden = !status;
   phase.dataset.state = m.error ? "error" : active ? "active" : "stopped";
   writeTerminalPhase(phase, status);
 }
@@ -3611,7 +3611,9 @@ async function generateReply(targetChat = chat) {
       return;
     }
     updateAssistant(target, m, true);
-    scrollDown();
+    // watchReader follows changes in transcript or viewport size. Avoid
+    // forcing layout for each update inside a fixed-height thought panel.
+    if (typeof ResizeObserver !== "function") scrollDown();
   };
   try {
    for (let round = 0; round <= StrataLocalTools.MAX_ROUNDS; round++) {

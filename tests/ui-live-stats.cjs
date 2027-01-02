@@ -122,6 +122,26 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
  ok(f.badges._terminalNodes.has('input')&&f.badges._terminalNodes.has('cache'),'final fields added without rebuilding existing nodes');
  equal(f.scroll.scrollTop,123,'stats do not move scroll');
 }
+// Repainting the same phase must not hide and immediately show the label.
+{
+ const f=fixture(),m=f.message({firstTokenMs:100});
+ let hidden=true;
+ const writes=[];
+ Object.defineProperty(f.phase,'hidden',{get:()=>hidden,set:v=>{writes.push(v);hidden=v;}});
+ f.ctx.busy.outputPhase='reasoning';
+ f.ctx.renderTerminalStats(f.el,m,true);
+ m.stats.generated=42;
+ f.ctx.renderTerminalStats(f.el,m,true);
+ equal(writes,[false],'thinking label stays visible during streaming');
+ f.ctx.busy.outputPhase='content';
+ f.ctx.renderTerminalStats(f.el,m,true);
+ f.ctx.renderTerminalStats(f.el,m,false);
+ equal(writes,[false,true],'hide the label once when answering');
+ f.ctx.busy.outputPhase='reasoning';
+ f.ctx.renderTerminalStats(f.el,m,true);
+ f.ctx.renderTerminalStats(f.el,{},false);
+ ok(f.phase.hidden&&f.badges.hidden,'messages without statistics clear the previous phase');
+}
 // Video-style cadence: rAF at60Hz, two decimals below10s, then ten updates/s.
 {
  const f=fixture(),m=f.message({promptProgress:{processed:100,total:200}});
@@ -145,8 +165,9 @@ const sample=(generated,more={})=>({generated,tok_s:21,elapsed_s:.5,first_token_
 
 // Exercise the actual generateReply SSE reader and local-tool loop. Only
 // ordinary deltas schedule prose paints; stats-only packets never scroll.
-async function streamingFixture({tool=false,cancel=false,legacy=false,thought=null}={}){
+async function streamingFixture({tool=false,cancel=false,legacy=false,thought=null,observed=false}={}){
  const f=fixture(),c=f.ctx;let fetches=0,paintCalls=0,scrollCalls=0,telemetryChecks=0;
+ if(observed)c.ResizeObserver=class {};
  c.messages=[];c.busy=null;c.modelSwitching=false;c.modelSwitchAvailable=false;c.modelCatalog=[];c.resourceOperation=null;c.health={model:'clover-35b-a3b-preview'};
  c.chat={id:'streaming-chat',messages:c.messages};c.renderSidebar=()=>{};
  c.settings={temperature:0,mcp:false};c.mcpInfo={tools:0};c.globalTools={max_concurrency:1};c.headers=()=>({});
@@ -198,6 +219,7 @@ async function streamingFixture({tool=false,cancel=false,legacy=false,thought=nu
  if(!legacy)ok(telemetryChecks>0,'actual SSE parser consumed stats-only packets');
  if(thought){
   equal(m.reasoning,'abc','all thought text is retained even when collapsed');
+  if(observed)equal(scrollCalls,1,'with layout observation only completion forces a scroll');
   if(thought==='closed'&&!tool){
    equal(thoughtFrames,['a'],'show the first thinking label without repainting hidden text');
    equal(thoughtBody.dataset.pending,'1','opening the panel will read the latest text');
@@ -209,5 +231,6 @@ async function streamingFixture({tool=false,cancel=false,legacy=false,thought=nu
 (async()=>{
  await streamingFixture();await streamingFixture({tool:true});await streamingFixture({cancel:true});await streamingFixture({legacy:true});
  await streamingFixture({thought:'closed'});await streamingFixture({thought:'open'});await streamingFixture({thought:'closed',tool:true});
+ await streamingFixture({thought:'open',observed:true});
  console.log('PASS '+checks+' live stats checks; no API/GPU/browser execution');
 })().catch(error=>{console.error(error);process.exitCode=1;});
