@@ -412,8 +412,51 @@ class VisionScratchLifetime(unittest.TestCase):
                     self.assertEqual(service.embeddings.inkling_extra_tokens, 0)
                     self.assertIsNone(service.embeddings.inkling_paths)
 
+    def test_answered_images_with_encoder_off_are_not_fetched_or_deleted(self):
+        service = self.service(None)
+        self.addCleanup(service.drop_embeddings)
+        image = 'data:image/png;base64,' + base64.b64encode(picture(1)).decode()
+        messages = self.history(image, 'https://example.invalid/old.png')
+        original = copy.deepcopy(messages)
+        with mock.patch.object(api.Vision, 'download', side_effect=AssertionError('unexpected fetch')):
+            ids, _, _ = service.prepare(messages, None, {}, 32)
+        self.assertEqual(service.embeddings.omitted_history_images, 2)
+        self.assertEqual(service.tok.decode(ids).count(api.OMITTED_HISTORY_IMAGE), 2)
+        self.assertIn('先月の表です。', service.tok.decode(ids))
+        self.assertIn('今月分は？', service.tok.decode(ids))
+        self.assertEqual(original, messages)
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(api.ClientGone):
+            service.prepare(messages, None, {}, 32, cancel=cancel)
+        for unanswered in ('', '  ', None):
+            with self.assertRaisesRegex(ValueError, 'without the vision encoder'):
+                service.prepare([messages[0], {'role': 'assistant', 'content': unanswered}, messages[2]],
+                                None, {}, 32)
+        service.engine.vision_paused_reason = 'low_vram'
+        with self.assertRaisesRegex(ValueError, 'VRAM'):
+            service.prepare(messages, None, {}, 32)
+        service.engine.vision_paused_reason = None
+        service.engine._tinystrata_arch = 'lfm2moe'
+        with self.assertRaisesRegex(ValueError, 'without the vision encoder'):
+            service.prepare(messages, None, {}, 32)
+        service.engine._tinystrata_arch = 'qwen35moe'
+        service.vision = self.worker()
+        service.vision.startup_error = 'encoder failure'
+        with self.assertRaisesRegex(ValueError, 'encoder failure'):
+            service.prepare(messages, None, {}, 32)
+        service.vision.startup_error = ''
+        service.prepare(self.history(image), None, {}, 32)
+        self.assertEqual(service.embeddings.omitted_history_images, 0)
+        self.assertTrue(service.embeddings.path.is_file())
+
     def test_omission_header_on_success_only_across_http_apis(self):
-        service = self.service(self.worker())
+        self.check_omission_header(self.service(self.worker()))
+
+    def test_encoder_off_omits_only_answered_images_across_http_apis(self):
+        self.check_omission_header(self.service(None))
+
+    def check_omission_header(self, service):
         service.cors_origins = ['https://client.invalid']
         server = api.Server(('127.0.0.1', 0), api.make_handler(service))
         thread = threading.Thread(target=server.serve_forever, args=(.01,), daemon=True)
@@ -456,6 +499,11 @@ class VisionScratchLifetime(unittest.TestCase):
                         body['reasoning_effort'] = 'none'
                     data = request(path, {key: messages, **body}, 200, '1')
                     self.assertIn(api.OMITTED_HISTORY_IMAGE, service.tok.decode(service.engine.last_prompt))
+                    if service.vision is None and not stream and key == 'messages':
+                        count_path, count_key = ('/v1/chat/token-count', 'prompt_tokens') if path == '/v1/chat/completions' \
+                            else ('/v1/messages/count_tokens', 'input_tokens')
+                        count = request(count_path, {key: messages, **body}, 200)
+                        self.assertEqual(json.loads(count)[count_key], len(service.engine.last_prompt))
                     if stream:
                         self.assertIn(b'data: ', data)
                     elif path == '/v1/chat/completions':

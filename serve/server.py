@@ -4791,6 +4791,7 @@ class Service:
         check_request_sampling(req)
         self.clover_request_settings(req)
         kw = self.template_defaults(kw, req)
+        self._note_encoder_off_history(messages)
         ids = self.encode_prompt(messages, tools, kw)
         if force and kw.get("enable_thinking") is False:
             ids += self.tok.encode(force, parse_special=True)
@@ -4932,17 +4933,40 @@ class Service:
                     content[n] = {"type": "text", "text": f"[image omitted: {why}]"}
         return fetched
 
-    def _read_prompt_images(self, messages, images, fetched, native, vision_files, cancel):
-        """Prepare each image once. Replace an unreadable *earlier* user image only in this prompt's copy."""
+    @staticmethod
+    def _answered_user_images(messages):
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         # A client can split one turn across multiple user messages, including late developer instructions.
         # Only an assistant reply followed by a new question makes an earlier image historical.
         answered = max((i for i, m in enumerate(messages)
-                        if i < last_user and m.get("role") == "assistant" and not m.get("tool_calls")), default=-1)
+                        if i < last_user and m.get("role") == "assistant" and not m.get("tool_calls")
+                        and isinstance(m.get("content"), str) and m["content"].strip()), default=-1)
         positions = ((i, j) for i, m in enumerate(messages) if i < answered and isinstance(m.get("content"), list)
                      for j, part in enumerate(m["content"]) if part.get("type") == "image")
-        older = {n: (i, j) for n, (i, j) in enumerate(positions)
-                 if messages[i].get("role") == "user"}
+        return {n: (i, j) for n, (i, j) in enumerate(positions) if messages[i].get("role") == "user"}
+
+    def _note_encoder_off_history(self, messages, cancel=None):
+        """A text follow-up may replay a previous picture after the encoder was turned off.
+        Only touch this request's normalized messages. Never fetch the pictures or mask an encoder failure."""
+        if (self.vision_available() or self.vision_error or self.vision_paused_reason
+                or self.inkling_vision_configured() or self.call_format == "lfm2"
+                or getattr(self.engine, "_tinystrata_arch", None) == "lfm2moe"):
+            return 0
+        images = images_of(messages)
+        if not images:
+            return 0
+        older = self._answered_user_images(messages)
+        if len(older) != len(images):
+            return 0  # preserve normal validation for any new or unanswered attachment
+        if cancel is not None and cancel.is_set():
+            raise ClientGone()
+        for i, j in older.values():
+            messages[i]["content"][j] = {"type": "text", "text": OMITTED_HISTORY_IMAGE}
+        return len(older)
+
+    def _read_prompt_images(self, messages, images, fetched, native, vision_files, cancel):
+        """Prepare each image once. Replace an unreadable *earlier* user image only in this prompt's copy."""
+        older = self._answered_user_images(messages)
 
         def omit(n, error):
             if cancel is not None and cancel.is_set():
@@ -5165,6 +5189,7 @@ class Service:
             # Notes are specific to this request. A subsequent turn may be able to read the original image again.
             messages = [dict(m, content=list(m["content"])) if isinstance(m.get("content"), list) else m
                         for m in messages]
+            self.embeddings.omitted_history_images = self._note_encoder_off_history(messages, cancel)
             fetched = self._note_unreadable_tool_images(messages, cancel)
             images = images_of(messages)  # a tool image may now be a note
 
@@ -6520,6 +6545,11 @@ class BadBody(Exception):
         self.status = status
 
 
+def _json_bytes(value) -> bytes:
+    """Keep UTF-8 text intact and escape lone surrogates in echoed JSON fields."""
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", errors="backslashreplace")
+
+
 def make_handler(svc: Service):
     class Handler(BaseHTTPRequestHandler):
         timeout = PEER_STALL_S
@@ -6748,7 +6778,7 @@ def make_handler(svc: Service):
             self.end_headers()
 
         def _json(self, code, obj, headers=None):
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = _json_bytes(obj)
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             for k, v in (headers or {}).items():
@@ -7415,7 +7445,7 @@ def make_handler(svc: Service):
                             usage = {key: c[key] for key in ("id", "object", "created", "model", "usage")}
                             frames = (finish, {**usage, "choices": []})
                         for frame in frames:
-                            self.wfile.write(b"data: " + json.dumps(frame, ensure_ascii=False).encode() + b"\n\n")
+                            self.wfile.write(b"data: " + _json_bytes(frame) + b"\n\n")
                     self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:
@@ -7439,7 +7469,7 @@ def make_handler(svc: Service):
             try:
                 for e in events:
                     self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                                     json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                                     _json_bytes(e) + b"\n\n")
                     self.wfile.flush()
             except OSError:
                 pass
@@ -7512,7 +7542,7 @@ def make_handler(svc: Service):
 
             def send(e):
                 self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                                 json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                                 _json_bytes(e) + b"\n\n")
 
             try:
                 for e in items:
@@ -7618,6 +7648,7 @@ def make_handler(svc: Service):
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
             svc.clover_request_settings(req)
+            svc._note_encoder_off_history(messages)
             self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw))})
 
         def _anthropic(self, req):
@@ -7650,7 +7681,7 @@ def make_handler(svc: Service):
                     else:
                         name, e = item
                         self.wfile.write(f"event: {name}\n".encode() + b"data: " +
-                                         json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                                         _json_bytes(e) + b"\n\n")
                     self.wfile.flush()
             except OSError:
                 cancel.set()

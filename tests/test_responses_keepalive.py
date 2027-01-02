@@ -1,4 +1,5 @@
 """Responses wire regression for tool arguments buffered by the assembler."""
+import base64
 from io import BytesIO
 import json
 from pathlib import Path
@@ -7,7 +8,74 @@ from unittest.mock import patch
 
 from serve import server
 from serve.frontend import ChatTemplate, Event, ToolCall
-from serve.responses import input_messages
+from serve.responses import Assembler, ENCRYPTED_PREFIX, collect, input_messages
+
+
+class ResponseStream(unittest.TestCase):
+    def test_partial_snapshots_and_done_events_do_not_share_mutable_items(self):
+        asm = Assembler({}, "demo", 7, {}, True)
+        events = asm.start()
+        for index, kind in enumerate(("reasoning", "content", "reasoning", "content")):
+            prefix = f"{index}行目"
+            events += asm.feed(Event(kind, prefix))
+            progress = asm.in_progress()
+            events.append(progress)
+            events += asm.feed(Event(kind, "の続き"))
+            events += asm.feed(Event(kind, "。"))
+            expected = prefix + "の続き。"
+            self.assertEqual(asm.snapshot()["output"][index]["content"][0]["text"], expected)
+            self.assertEqual(progress["response"]["output"][index]["content"][0]["text"], prefix)
+            self.assertEqual(progress["response"]["output"][index]["status"], "in_progress")
+        events += asm.finish({"finish": "stop"})
+        self.assertEqual([e["sequence_number"] for e in events], list(range(len(events))))
+        self.assertEqual(events[0]["response"]["output"], [])
+        done = [e for e in events if e["type"] == "response.output_item.done"]
+        self.assertEqual([e["output_index"] for e in done], list(range(4)))
+        self.assertEqual([e["item"] for e in done], collect(events)["output"])
+        for index, event in enumerate(done):
+            item = event["item"]
+            text = f"{index}行目の続き。"
+            self.assertEqual(item["content"][0]["text"], text)
+            if item["type"] == "reasoning":
+                encoded = item["encrypted_content"].removeprefix(ENCRYPTED_PREFIX)
+                self.assertEqual(json.loads(base64.b64decode(encoded)), {"text": text})
+
+    def test_long_arguments_and_following_whole_calls(self):
+        asm = Assembler({}, "demo", 0, {"edit": (None, "edit", "custom")}, False)
+        call = ToolCall("save", {"body": "長文📄" * 8192, "path": "文書.txt"})
+        args = json.dumps(call.arguments, ensure_ascii=False)
+        asm.feed(Event("tool_start", call=call))
+        deltas = []
+        for start in range(0, len(args), 3):
+            delta, = asm.feed(Event("tool_args", args[start:start + 3], call))
+            deltas.append(delta["delta"])
+            if start == 4095:
+                partial = asm.in_progress()["response"]["output"][0]
+        self.assertEqual("".join(deltas), args)
+        self.assertEqual(asm.feed(Event("tool_call", call=call))[0]["arguments"], args)
+        self.assertEqual(partial["arguments"], args[:4098])
+        asm.feed(Event("tool_call", call=ToolCall("save", {"body": "次"})))
+        asm.feed(Event("tool_call", call=ToolCall("edit", {"input": "更新"})))
+        first, second, third = collect(asm.finish({"finish": "stop"}))["output"]
+        self.assertEqual(first["arguments"], args)
+        self.assertEqual(json.loads(second["arguments"]), {"body": "次"})
+        self.assertEqual(third["input"], "更新")
+
+    def test_partial_output_survives_failure_and_length_limit(self):
+        for failure in (False, True):
+            for kind in ("content", "reasoning", "tool_args"):
+                with self.subTest(failure=failure, kind=kind):
+                    asm = Assembler({}, "demo", 0, {}, False)
+                    call = ToolCall("save", {})
+                    if kind == "tool_args":
+                        asm.feed(Event("tool_start", call=call))
+                    asm.feed(Event(kind, "断", call))
+                    asm.feed(Event(kind, "片", call))
+                    final = asm.failed("stopped") if failure else asm.finish({"finish": "length"})[-1]
+                    item, = final["response"]["output"]
+                    self.assertEqual(item["status"], "incomplete")
+                    text = item["arguments"] if kind == "tool_args" else item["content"][0]["text"]
+                    self.assertEqual(text, "断片")
 
 
 class ResponseToolHistory(unittest.TestCase):

@@ -102,6 +102,19 @@ class InklingBudget(unittest.TestCase):
 
 
 class InklingBoundaries(unittest.TestCase):
+    def test_extra_json_closer_in_explicit_tool_channel(self):
+        for tag in (wire.CONTENT_TOOL_JSON, wire.CONTENT_XML):
+            prefix = [wire.MSG_MODEL, tag]
+            for suffix in ("}", " \r\n}]"):
+                payload = CALL + suffix
+                for cut in range(len(payload) + 1):
+                    self.check_call(decode(prefix + [payload[:cut], payload[cut:], wire.END_MSG]))
+            for suffix in ("} 本文", "}" + CALL, ",", " other"):
+                events = decode(prefix + [CALL + suffix, wire.END_MSG])
+                self.assertFalse(any(e.kind == "tool_call" for e in events))
+            events = decode(prefix + [CALL + "}"], finish="length")
+            self.assertFalse(any(e.kind == "tool_call" for e in events))
+
     def check_call(self, events, hidden="", visible="", args=ARGS):
         self.assertEqual(text(events, "reasoning"), hidden)
         self.assertEqual(text(events, "content"), visible)

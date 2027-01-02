@@ -5,7 +5,7 @@ The socketpair drives the production handler directly with a CPU MockEngine.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -132,6 +132,41 @@ def close_fixture(handler, reader):
     reader.close()
     handler.wfile.close()
     handler.connection.close()
+
+
+class JsonWireEncoding(unittest.TestCase):
+    def test_regular_text_keeps_original_utf8_bytes(self):
+        data = {"text": "確認😀\n引用「\\ud83d」"}
+        self.assertEqual(api._json_bytes(data), json.dumps(data, ensure_ascii=False).encode())
+
+    def test_echoed_surrogates_do_not_break_json_or_sse(self):
+        model = "端末😀\ud83d 分割\udfff 文字列\\ud83d"
+        for method in ("_openai", "_responses", "_anthropic", "_responses_ready"):
+            for stream in (False, True):
+                with self.subTest(method=method, stream=stream):
+                    handler, reader, svc, _, req = handler_fixture("ok")
+                    self.addCleanup(close_fixture, handler, reader)
+                    svc.aliases = [model]
+                    del handler._json  # use the actual HTTP serializer
+                    handler.wfile.close()
+                    handler.wfile = BytesIO()
+                    req.update(model=model, stream=stream, max_tokens=8)
+                    if method == "_responses_ready":
+                        handler._responses_ready(req, [{"type": "response.completed", "response": {"model": model}}])
+                    elif method == "_responses":
+                        handler._responses(dict(input="go", model=model, stream=stream, max_output_tokens=16))
+                    else:
+                        getattr(handler, method)(req)
+                    body = handler.wfile.getvalue()
+                    self.assertIn("端末😀".encode(), body)
+                    if stream:
+                        frames = [json.loads(line[6:]) for line in body.splitlines() if line.startswith(b"data: {")]
+                        first = frames[0]
+                        data = first.get("response", first.get("message", first))
+                    else:
+                        self.assertIn(("Content-Length", str(len(body))), handler.sent_headers)
+                        data = json.loads(body)
+                    self.assertEqual(data["model"], model)
 
 
 class StreamBackpressure(unittest.TestCase):

@@ -58,12 +58,23 @@ def _safe_json_call(name: str, arguments) -> str:
     return ToolFrame(f"<tool_call>\n{payload}\n</tool_call>")
 
 
-def _parse_tool_body(header_name: str, body: str, kind: str) -> str:
+def _tool_json(raw: str, closed: bool):
+    # Only an explicit channel boundary permits discarding redundant JSON
+    # closers. Never trim braces inside a value or merge two objects.
+    if not closed or not raw.startswith("{"):
+        return json.loads(raw)
+    value, end = json.JSONDecoder().raw_decode(raw)
+    if raw[end:].strip(" \t\r\n}]"):
+        raise ValueError("unexpected data after tool object")
+    return value
+
+
+def _parse_tool_body(header_name: str, body: str, kind: str, *, closed: bool = False) -> str:
     raw = body.strip()
     fallback_name = header_name.strip()
     if kind == "tool_json":
         try:
-            obj = json.loads(raw)
+            obj = _tool_json(raw, closed)
         except ValueError:
             return raw
         if isinstance(obj, dict):
@@ -75,7 +86,7 @@ def _parse_tool_body(header_name: str, body: str, kind: str) -> str:
     # tool_text / content_xml: check if it is JSON or XML `<function=...>` / raw text
     if raw.startswith("{"):
         try:
-            obj = json.loads(raw)
+            obj = _tool_json(raw, closed)
             if isinstance(obj, dict):
                 name = str(obj.get("name") or fallback_name).strip()
                 args = obj.get("args") if "args" in obj else obj.get("arguments", {})
@@ -292,7 +303,7 @@ class InklingDialect:
 
     def _close_channel_typed(self, out: list[tuple[str, str]]) -> None:
         if self.state in ("tool_json", "tool_text"):
-            rendered = _parse_tool_body(self.header_acc, self.tool_acc, self.state)
+            rendered = _parse_tool_body(self.header_acc, self.tool_acc, self.state, closed=True)
             if rendered:
                 if isinstance(rendered, ToolFrame):
                     self.calls += 1

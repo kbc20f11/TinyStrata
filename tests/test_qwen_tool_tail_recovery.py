@@ -18,6 +18,23 @@ CALL = ("<tool_call>\n<function=read_shipment>\n"
 
 
 class TestFunctionEnvelope(unittest.TestCase):
+    def test_next_wrapper_cannot_replace_the_first_calls_arguments(self):
+        second = CALL.replace("read_shipment", "read_invoice").replace("LH-128-A", "INV-002")
+        body = CALL.removesuffix("</tool_call>") + "\r\n " + second
+        expected = [("read_shipment", {"id": "LH-128-A"}), ("read_invoice", {"id": "INV-002"})]
+        for streaming in (False, True):
+            for recover in (False, True):
+                for split in range(len(body) + 1):
+                    parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=streaming,
+                                          recover=recover, repair_tail=True)
+                    events = parser.feed(body[:split]) + parser.feed(body[split:]) + parser.finish("stop")
+                    calls = [ev.call for ev in events if ev.kind == "tool_call"]
+                    self.assertEqual([(c.name, c.arguments) for c in calls], expected, split)
+                    if streaming:
+                        for call in calls:
+                            data = "".join(e.text for e in events if e.kind == "tool_args" and e.call.id == call.id)
+                            self.assertEqual(json.loads(data), call.arguments)
+
     def parse(self, text, split, **kwargs):
         parser = OutputParser(thinking=False, tools=TOOLS, stream_tools=True, **kwargs)
         return parser.feed(text[:split]) + parser.feed(text[split:]) + parser.finish("stop")

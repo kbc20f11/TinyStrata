@@ -2516,14 +2516,18 @@ class OutputParser:
                     i = self._wrapped_call_end()
                     if i >= 0:
                         drop = len(CALL_END)
-                    if self.recover:                # a batch in one wrapper: the next call follows this one's
+                    if self.recover or CALL_START in self.buf:
                         f = self._function_end()    # </function> (or opens as <parameter=NAME>)
                         nxt = self.buf[f:].lstrip() if f >= 0 else ""
-                        if nxt.startswith(PARAM_START) and self._follower(nxt) == "param":
+                        if nxt.startswith(CALL_START):
+                            # A missing wrapper close must not bind the next
+                            # function's arguments to the current function.
+                            i, drop = f, 0
+                        elif self.recover and nxt.startswith(PARAM_START) and self._follower(nxt) == "param":
                             at = len(self.buf) - len(nxt)
                             self.buf = self.buf[:at] + FUNC_START + nxt[len(PARAM_START):]
                             nxt = self.buf[at:]
-                        if nxt.startswith(FUNC_START):
+                        if self.recover and nxt.startswith(FUNC_START):
                             i, drop, self.batch = f, 0, True
                 if self.stream_tools:
                     if i >= 0:
