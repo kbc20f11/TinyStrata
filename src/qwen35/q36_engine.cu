@@ -980,6 +980,23 @@ bool has_tiel_mmq_layout(const Model& model) {
     };
     return layers_with_type(kIq3Xxs) == 37 && layers_with_type(kIq4Xs) == 3;
 }
+
+// Limit the resident prefill route to the measured Qwen3.6 UD-IQ3_XXS
+// layout. Tiel shares the geometry but has different Expert quantizers.
+bool has_q36_resident_layout(const Model& model) {
+    constexpr int kIq2S = 22, kIq3S = 21, kIq4Xs = 23;
+    if (model.clover || model.g.n_expert != 256 || model.g.n_ff != 512 ||
+        model.top_k != 8 || model.layers.size() != 40 || !model.has_mtp)
+        return false;
+    int iq2_gate = 0, iq3_down = 0;
+    for (const Layer& layer : model.layers) {
+        if (layer.L.gu_type == kIq2S) ++iq2_gate;
+        else if (layer.L.gu_type != kIq3S) return false;
+        if (layer.L.d_type == kIq3S) ++iq3_down;
+        else if (layer.L.d_type != kIq4Xs) return false;
+    }
+    return iq2_gate == 39 && iq3_down == 37;
+}
 #endif
 
 float bf16_to_f32(uint16_t b) {
@@ -1432,6 +1449,7 @@ struct Engine {
     int mmq_min_t = 9; // Legacy/Clover keep T>kGemmT; new main-only Qwen mode protects short prompts.
     bool native_stream = false;       // stream full Expert layers, retaining native grouped arithmetic
     bool native_stream_auto = false;  // CUDA default: temporary staging only when hybrid VMM is available
+    bool resident_prefill_auto = false;
     bool stage_loan_requested = false, stage_loan = false, stage_loan_active = false, stage_loan_failed = false;
     unsigned long long stage_loan_attempts = 0, stage_loan_successes = 0;
     // Auto0 prefers the existing pair and retries one buffer only when
@@ -1786,6 +1804,9 @@ struct Engine {
         stage_loan_requested = native_stream_auto;
         if (const char* setting = std::getenv("TINYSTRATA_Q36_STAGE_LOAN"))
             stage_loan_requested = std::strcmp(setting, "1") == 0;
+        resident_prefill_auto = gpu_cc == 89 && native_stream_auto &&
+            !std::getenv("TINYSTRATA_Q36_STAGE_LOAN") && !std::getenv("TINYSTRATA_Q36_STAGE_BUFFERS") &&
+            has_q36_resident_layout(*m);
 #endif
         if (const char* setting = std::getenv("TINYSTRATA_Q36_STAGE_BUFFERS")) {
             if (std::strcmp(setting, "0") == 0) stage_buffers_requested = 0;
@@ -4106,8 +4127,12 @@ struct Engine {
                 // A complete layer transfer is not amortized by a short prompt.
                 // Only the automatic CUDA Qwen route uses this threshold;
                 // explicit streaming/Expert budgets retain their chosen path.
-                small_auto_native = rows < 512 && engine.native_stream_auto && engine.native_stream &&
-                    engine.expert_auto && engine.stage_loan && !engine.use_mmq && !engine.m->clover;
+                // ensure_kv() has already adjusted the live mapping. Only skip a
+                // loan if every layer (including MTP) still has all its slots.
+                // Never latch residency across requests or a KV resize.
+                small_auto_native = engine.native_stream && engine.auto_stage_cache() &&
+                    (rows < 512 || (engine.resident_prefill_auto && !engine.stage_loan_active &&
+                                    engine.expert_slot_count() == engine.total_experts()));
 #endif
                 if (rows <= engine.hybrid_t || small_auto_native) {
                     if (engine.stage_loan_active)
