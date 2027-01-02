@@ -262,8 +262,12 @@ def resolve_vision_executable(cfg: dict) -> Path | None:
 @lru_cache(maxsize=8)
 def _artifact_digest(path: str, size: int, modified_ns: int, changed_ns: int) -> str:
     """Hash a legacy managed artifact once per file identity, without loading weights."""
+    return _compute_digest(Path(path))
+
+
+def _compute_digest(path: Path) -> str:
     digest = hashlib.sha256()
-    with Path(path).open("rb") as source:
+    with path.open("rb") as source:
         for block in iter(lambda: source.read(4 * 1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -295,7 +299,7 @@ def migrate_managed_model(cfg: dict, config_path: str | Path) -> dict:
         return cfg
     # Unmarked configs predate provenance. A user might have reused a fixed
     # filename for a custom model. Claim only a matching prior download.
-    retained = old is not None and _matches_identity(current, old.size, old.sha256, verify=source != "managed")
+    retained = old is not None and _matches_identity(current, old.size, old.sha256, verify=source != "managed", fresh=True)
     if source is None and current.exists() and not retained:
         return {**cfg, "model_source": "local"}
     new = {**cfg, "args": list(cfg["args"]), "model_source": "managed"}
@@ -310,7 +314,7 @@ def migrate_managed_model(cfg: dict, config_path: str | Path) -> dict:
     return new
 
 
-def _matches_identity(path: Path, size: int, sha256: str, *, verify: bool = True) -> bool:
+def _matches_identity(path: Path, size: int, sha256: str, *, verify: bool = True, fresh: bool = False) -> bool:
     try:
         if not path.is_file():
             return False
@@ -320,7 +324,10 @@ def _matches_identity(path: Path, size: int, sha256: str, *, verify: bool = True
         if not verify:
             return True
         signature = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-        if _artifact_digest(str(path), *signature) != sha256:
+        # A legacy Inkling filename may refer to user weights. Same-length writes
+        # can share a Windows timestamp, so never infer ownership from a cached digest.
+        digest = _compute_digest(path) if fresh else _artifact_digest(str(path), *signature)
+        if digest != sha256:
             return False
         # Do not adopt a file modified during verification.
         after = path.stat()

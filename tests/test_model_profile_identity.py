@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -195,7 +196,11 @@ class SameArchitectureProfiles(unittest.TestCase):
             self.assertIsNone(model_setup.installed_model_path(self.profiles().get(INKLING).config))
             new.unlink()
 
+            # Exercise same-size replacement even when the file system timestamps
+            # have not advanced. Windows st_ctime is the creation time.
+            stamp = old.stat()
             old.write_bytes(b"!" * len(data))
+            os.utime(old, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             unproven = self.profiles().get(INKLING).config
             self.assertEqual(model_setup.model_path(unproven), old)
             self.assertEqual(unproven["model_source"], "local")
